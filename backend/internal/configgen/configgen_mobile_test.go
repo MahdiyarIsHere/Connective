@@ -3,6 +3,7 @@ package configgen
 import (
 	"encoding/json"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -231,10 +232,14 @@ func TestGenerateAndroidIranDirect(t *testing.T) {
 	if strings.Contains(dump, "process_name") {
 		t.Fatal("android iran config must never contain process_name")
 	}
+	// initial_path is emitted with forward slashes on every OS
+	// (rulesets.Path ToSlash — sing-box/Android paths), so the
+	// expectation must be slashified too: on Windows seedDir is
+	// C:\...\Temp\... and the raw string never appears in the JSON.
 	for _, want := range []string{
 		`"tag": "geoip-ir"`, `"tag": "geosite-ir"`,
-		`"initial_path": "` + seedDir + `/geoip-ir.srs"`,
-		`"initial_path": "` + seedDir + `/geosite-ir.srs"`,
+		`"initial_path": "` + filepath.ToSlash(filepath.Join(seedDir, "geoip-ir.srs")) + `"`,
+		`"initial_path": "` + filepath.ToSlash(filepath.Join(seedDir, "geosite-ir.srs")) + `"`,
 		`"detour": "proxy"`,
 		`"server": "178.22.122.100"`,
 		`"server": "cloudflare-dns.com"`,

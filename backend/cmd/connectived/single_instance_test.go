@@ -9,11 +9,24 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"connective/backend/internal/platform"
 )
+
+// Helper-process mode for TestLiveDaemonPid: re-execing the test
+// binary with a spoofed argv[0] gives a live process under any name
+// without copying a system sleep binary into TempDir (which broke
+// on noexec temp mounts and multicall binaries that dispatch on
+// argv[0] and exit immediately under a foreign name).
+func init() {
+	if os.Getenv("CONNECTIVED_TEST_HELPER_SLEEP") == "1" {
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	}
+}
 
 func TestAcquireInstanceLockExcludesSecondHolder(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "connectived.sock.pid")
@@ -39,9 +52,12 @@ func TestAcquireInstanceLockExcludesSecondHolder(t *testing.T) {
 // supersedes the real UI client and arms last-client self-shutdown),
 // and must ignore stale/garbage pidfiles and reused PIDs.
 func TestLiveDaemonPid(t *testing.T) {
-	sleep, err := exec.LookPath("sleep")
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("liveDaemonPid needs /proc")
+	}
+	self, err := os.Executable()
 	if err != nil {
-		t.Skip("no sleep binary")
+		t.Skip(err)
 	}
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "connectived.sock")
@@ -66,19 +82,35 @@ func TestLiveDaemonPid(t *testing.T) {
 	}
 
 	spawnNamed := func(name string) *exec.Cmd {
-		dst := filepath.Join(dir, name)
-		raw, err := os.ReadFile(sleep)
-		if err != nil {
-			t.Skip(err)
-		}
-		if err := os.WriteFile(dst, raw, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(dst, "30")
+		cmd := exec.Command(self)
+		// argv[0] is what /proc/<pid>/cmdline (and liveDaemonPid)
+		// sees; the binary actually exec'd is this test binary.
+		cmd.Args = []string{filepath.Join(dir, name)}
+		cmd.Env = append(os.Environ(), "CONNECTIVED_TEST_HELPER_SLEEP=1")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		// Wait until execve lands and cmdline shows the spoofed
+		// name — asserting before that races (empty cmdline reads
+		// as "ignored" for the wrong reason, and under parallel CI
+		// load the child can take seconds to be scheduled).
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			raw, rerr := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", cmd.Process.Pid))
+			if rerr == nil {
+				argv0 := strings.Split(string(raw), "\x00")[0]
+				if filepath.Base(argv0) == name {
+					return cmd
+				}
+			}
+			if platform.ProcessGone(cmd.Process.Pid) == nil {
+				t.Fatalf("helper %q exited before execve settled", name)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", cmd.Process.Pid))
+		t.Fatalf("helper %q cmdline never settled, cmdline=%q", name, raw)
 		return cmd
 	}
 
