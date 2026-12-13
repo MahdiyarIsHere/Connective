@@ -320,7 +320,7 @@ void main() {
     ];
     expect(code, 204,
         reason:
-            'connect-diag curl=$code state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(3).join(' | ')}');
+            'connect-diag curl=$code state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} active=${store.activeServerId} down=${store.stats.downTotal} ${diagLines.reversed.take(3).join(' | ')}');
     for (var i = 0; i < 15 && store.stats.downTotal <= 0; i++) {
       await tester.pump(const Duration(seconds: 1));
     }
