@@ -214,7 +214,7 @@ void main() {
     // Real traffic + real stats through the live core.
     var code = 0;
     for (var i = 0; i < 5 && code != 204; i++) {
-      code = await _curlProxy(mixedPort);
+      code = await tester.runAsync(() => _curlProxy(mixedPort)) ?? 0;
       if (code != 204) await tester.pump(const Duration(seconds: 2));
     }
     await store.refreshLogs();
@@ -253,7 +253,7 @@ void main() {
     }
     expect(recovered, isTrue,
         reason: 'failover did not move off $active (now=$now)');
-    expect(await _curlProxy(mixedPort), 204);
+    expect(await tester.runAsync(() => _curlProxy(mixedPort)), 204);
     await settle(tester);
 
     // Disconnect through the REAL button; cleanup verified below.
