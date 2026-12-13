@@ -122,10 +122,12 @@ void main() {
     if (store.connectionState != 'connected') {
       // Surface the daemon's own reason in CI annotations (raw logs
       // are not API-readable; the reporter greps these lines).
-      await store.refreshLogs();
       // ignore: avoid_print
       print('connect-diag state=${store.connectionState} '
           'err=${store.lastError}');
+      try {
+        await store.refreshLogs();
+      } catch (_) {}
       for (final e in store.logs) {
         if (e.message.contains('connect') ||
             e.message.contains('verification') ||

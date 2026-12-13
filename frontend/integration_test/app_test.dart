@@ -159,7 +159,7 @@ void main() {
     // Dashboard: empty state with the consolidated toolbar.
     expect(find.textContaining('No servers yet'), findsOneWidget);
     expect(find.byKey(const Key('dash-tun-toggle')), findsOneWidget);
-    expect(find.byKey(const Key('dash-update-all')), findsOneWidget);
+    expect(find.byKey(const Key('dash-add-subscription')), findsOneWidget);
 
     // Add subscription through the REAL dialog.
     await tester.tap(find.byKey(const Key('dash-add-subscription')));
