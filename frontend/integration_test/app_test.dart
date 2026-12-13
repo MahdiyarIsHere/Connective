@@ -340,7 +340,9 @@ void main() {
             'connect-diag stats down=${store.stats.downTotal} state=${store.connectionState} err=${store.lastError}');
     await settle(tester);
 
-    // Failover: kill the ACTIVE server process, expect recovery.
+    // Manual-only: kill the ACTIVE server process. No auto-switch
+    // may move the tunnel to the other server on its own; the
+    // state must land in error/disconnected on the chosen server.
     final active = store.activeServerId;
     expect(active, isNotEmpty,
         reason:
@@ -348,10 +350,6 @@ void main() {
     final aport = store.servers
         .firstWhere((s) => s.id == active)
         .port;
-    // Kill the exact child this test spawned for that port. The old
-    // ss|grep|pid scrape could match a neighbouring port, needs ss
-    // installed, and never confirmed the process actually died
-    // before expecting failover.
     final victim = ssByPort[aport];
     expect(victim, isNotNull,
         reason: 'connect-diag no spawned ss process for port $aport');
@@ -361,22 +359,38 @@ void main() {
       victim.kill(ProcessSignal.sigkill);
       return victim.exitCode;
     });
-    var recovered = false;
-    String? now;
-    for (var i = 0; i < 30 && !recovered; i++) {
+    var stopped = false;
+    for (var i = 0; i < 30 && !stopped; i++) {
       await tester.pump(const Duration(seconds: 2));
-      now = store.activeServerId;
-      recovered = now.isNotEmpty &&
-          now != active &&
-          store.connectionState == 'connected';
+      stopped = store.connectionState == 'error' ||
+          store.connectionState == 'disconnected';
+    }
+    expect(stopped, isTrue,
+        reason:
+            'connect-diag killed server state=${store.connectionState} active=${store.activeServerId} err=${store.lastError}');
+    expect(store.activeServerId, isNot(store.servers.firstWhere((s) => s.id != active).id),
+        reason: 'connect-diag auto-switched off $active to ${store.activeServerId}');
+
+    // Manual recovery: pick the other server and connect again.
+    final other = store.servers.firstWhere((s) => s.id != active);
+    await tester.runAsync(() => store.selectServer(other.id));
+    await settle(tester);
+    await tester.ensureVisible(find.byKey(const Key('connect-button')));
+    await settle(tester);
+    await tester.tap(find.byKey(const Key('connect-button')));
+    var recovered = false;
+    for (var i = 0; i < 15 && !recovered; i++) {
+      await tester.pump(const Duration(seconds: 2));
+      recovered = find.text('Connected').evaluate().isNotEmpty &&
+          store.activeServerId == other.id;
     }
     expect(recovered, isTrue,
         reason:
-            'connect-diag failover did not move off $active (now=$now) state=${store.connectionState} err=${store.lastError}');
+            'connect-diag manual recovery state=${store.connectionState} active=${store.activeServerId} err=${store.lastError}');
     final code2 = await tester.runAsync(() => _curlProxyRetry(mixedPort)) ?? 0;
     expect(code2, 204,
         reason:
-            'connect-diag curl-after-failover=$code2 state=${store.connectionState} err=${store.lastError}');
+            'connect-diag curl-after-manual-recovery=$code2 state=${store.connectionState} err=${store.lastError}');
     await settle(tester);
 
     // Disconnect through the REAL button; cleanup verified below.
