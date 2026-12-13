@@ -179,6 +179,48 @@ func TestTunInbound(t *testing.T) {
 	}
 }
 
+// Desktop TUN MTU must be clamped to 1280-9000 at render time (parity
+// with androidInbounds), even if a caller bypassed settings
+// validation: an out-of-range value must never reach sing-box verbatim.
+func TestTunMTUClamped(t *testing.T) {
+	s := mustParse(t, "trojan://pw@trojan.example.org:443#T")
+	cases := []struct{ in, want int }{
+		{0, 1500}, {-5, 1500}, {100, 1280}, {1279, 1280},
+		{1280, 1280}, {1500, 1500}, {9000, 9000},
+		{9001, 9000}, {1500000, 9000},
+	}
+	for _, tc := range cases {
+		opts := DefaultOptions()
+		opts.TunEnabled = true
+		opts.MTU = tc.in
+		raw, err := Generate(s, opts)
+		if err != nil {
+			t.Fatalf("MTU %d: %v", tc.in, err)
+		}
+		var cfg struct {
+			Inbounds []struct {
+				Type string `json:"type"`
+				MTU  int    `json:"mtu"`
+			} `json:"inbounds"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, in := range cfg.Inbounds {
+			if in.Type == "tun" {
+				found = true
+				if in.MTU != tc.want {
+					t.Errorf("MTU %d rendered as %d, want %d", tc.in, in.MTU, tc.want)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("MTU %d: tun inbound missing", tc.in)
+		}
+	}
+}
+
 func TestInvalidServerRejected(t *testing.T) {
 	bad := &servers.Server{Name: "bad"}
 	if _, err := Generate(bad, DefaultOptions()); err == nil {

@@ -452,6 +452,16 @@ func inbounds(opts Options) []any {
 		if mtu <= 0 {
 			mtu = 1500
 		}
+		// Defense in depth (mirrors androidInbounds): never render an
+		// out-of-range MTU verbatim, even if a caller bypassed
+		// settings.ValidateMTU. Bounds match settings.MinMTU/MaxMTU
+		// (1280-9000); literals keep configgen free of a settings import.
+		if mtu < 1280 {
+			mtu = 1280
+		}
+		if mtu > 9000 {
+			mtu = 9000
+		}
 		tun := map[string]any{
 			"type": "tun", "tag": "tun-in",
 			"interface_name": "connective0",
