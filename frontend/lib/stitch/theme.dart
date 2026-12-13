@@ -46,6 +46,8 @@ abstract final class C {
 
   static const stateChange = Duration(milliseconds: 120);
   static const tabSlide = Duration(milliseconds: 200);
+  static const liftDuration = Duration(milliseconds: 380);
+  static const liftCurve = Cubic(.42, .025, .19, 1.115);
   static const pulseRing = Duration(milliseconds: 2400);
 
   // transitionTimingFunction state-change: cubic-bezier(0.2, 0, 0, 1)

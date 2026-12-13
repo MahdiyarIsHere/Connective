@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../theme.dart';
+
 /// Move only the page area. Visited pages retain their filters and scroll state.
 class TabLift extends StatefulWidget {
   const TabLift({super.key, required this.index, required this.pages});
@@ -12,17 +14,16 @@ class TabLift extends StatefulWidget {
 }
 
 class _TabLiftState extends State<TabLift> with SingleTickerProviderStateMixin {
-  late final _travel = AnimationController(
-      vsync: this, value: 1, duration: const Duration(milliseconds: 380))
-    ..addStatusListener(_finish);
+  late final _travel =
+      AnimationController(vsync: this, value: 1, duration: C.liftDuration)
+        ..addStatusListener(_finish);
   late final _visited = <int>{widget.index};
   // Positions are in viewport heights. All visible pages share one translation.
   late Map<int, double> _starts = {widget.index: 0};
-  static const _curve = Cubic(.38, .02, .16, 1.065);
   bool _reduced = false;
 
   double _shift(int destination) =>
-      -_starts[destination]! * _curve.transform(_travel.value);
+      -_starts[destination]! * C.liftCurve.transform(_travel.value);
 
   void _finish(AnimationStatus status) {
     if (status == AnimationStatus.completed && _starts.length > 1) {

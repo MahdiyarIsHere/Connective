@@ -11,6 +11,7 @@ import '../widgets/common.dart';
 import '../widgets/flags.dart';
 import '../widgets/roaming_robot.dart';
 import '../../widgets/connection_robot.dart';
+import '../../widgets/dial_feedback.dart';
 import '../widgets/traffic_chart.dart';
 
 class _Server {
@@ -802,10 +803,15 @@ class _DashboardPageState extends State<DashboardPage> {
                 scale: _dialPressed && !MediaQuery.disableAnimationsOf(context)
                     ? .96
                     : 1,
-                duration: C.stateChange,
+                duration: motionDuration(
+                    context,
+                    _dialPressed
+                        ? const Duration(milliseconds: 80)
+                        : const Duration(milliseconds: 320)),
+                curve: _dialPressed ? Curves.easeOut : Curves.easeOutBack,
                 child: AnimatedContainer(
                     key: _dialKey,
-                    duration: C.stateChange,
+                    duration: motionDuration(context),
                     decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: _dialHovered
@@ -830,6 +836,9 @@ class _DashboardPageState extends State<DashboardPage> {
                                           shape: BoxShape.circle,
                                           border: Border.all(
                                               color: Colors.white12))))),
+                          Positioned.fill(
+                            child: DialFeedback(busy: busy, connected: connected),
+                          ),
                           Positioned.fill(
                               child: FractionallySizedBox(
                                   widthFactor: .74,
@@ -1343,24 +1352,39 @@ class _DashboardPageState extends State<DashboardPage> {
       if (out.isNotEmpty) out.add(const SizedBox(height: C.sm));
       final expanded = _sectionExpanded(sec, sections);
       out.add(_subHeader(sec, sections, expanded));
-      if (expanded) {
-        out.add(const SizedBox(height: C.sm));
-        if (visible.isEmpty) {
-          out.add(Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
-            child: Text('No servers in this subscription yet',
-                style: T.monoSm(color: context.palette.textSecondary)),
-          ));
-        }
-        for (final srv in visible) {
-          out.add(Padding(
-            key: ValueKey((sec.id, srv.id.isEmpty ? srv.name : srv.id)),
-            padding: const EdgeInsets.only(bottom: 6),
-            child: _serverRow(srv),
-          ));
-        }
-      }
+      out.add(TweenAnimationBuilder<double>(
+        key: ValueKey(('subscription-body', sec.id)),
+        tween: Tween(end: expanded ? 1.0 : 0.0),
+        duration: motionDuration(context, const Duration(milliseconds: 255)),
+        curve: Curves.easeOutCubic,
+        builder: (_, height, child) => height == 0
+            ? const SizedBox.shrink()
+            : ClipRect(
+                child: Align(
+                  heightFactor: height,
+                  alignment: Alignment.topCenter,
+                  child: IgnorePointer(ignoring: !expanded, child: child),
+                ),
+              ),
+        child: Builder(builder: (context) {
+          return Column(children: [
+            const SizedBox(height: C.sm),
+            if (visible.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: C.md, vertical: C.sm),
+                child: Text('No servers in this subscription yet',
+                    style: T.monoSm(color: context.palette.textSecondary)),
+              ),
+            for (final srv in visible)
+              Padding(
+                key: ValueKey((sec.id, srv.id.isEmpty ? srv.name : srv.id)),
+                padding: const EdgeInsets.only(bottom: 6),
+                child: _serverRow(srv),
+              ),
+          ]);
+        }),
+      ));
     }
     return out;
   }

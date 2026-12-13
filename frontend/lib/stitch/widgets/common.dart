@@ -915,18 +915,24 @@ class ConnectiveSidebar extends StatelessWidget {
                               ],
                             ),
                             const SizedBox(height: C.xl),
-                            for (var i = 0; i < navEntries.length; i++) ...[
-                              if (i > 0) const SizedBox(height: C.sm),
-                              _NavItem(
-                                entry: navEntries[i],
-                                active: i == currentIndex,
-                                labelOpacity: Interval(
-                                        .10 + i * .09, .73 + i * .09,
-                                        curve: Curves.easeOut)
-                                    .transform(t),
-                                onTap: () => onNavigate(i),
-                              ),
-                            ],
+                            Stack(children: [
+                              Positioned.fill(
+                                  child: _RailSelection(index: currentIndex)),
+                              Column(children: [
+                                for (var i = 0; i < navEntries.length; i++) ...[
+                                  if (i > 0) const SizedBox(height: C.sm),
+                                  _NavItem(
+                                    entry: navEntries[i],
+                                    active: i == currentIndex,
+                                    labelOpacity: Interval(
+                                            .10 + i * .09, .73 + i * .09,
+                                            curve: Curves.easeOut)
+                                        .transform(t),
+                                    onTap: () => onNavigate(i),
+                                  ),
+                                ],
+                              ]),
+                            ]),
                           ],
                         ),
                       ))),
@@ -1020,6 +1026,48 @@ class ConnectiveSidebar extends StatelessWidget {
   }
 }
 
+/// Measure the actual rows so the highlight follows text scaling and rail width.
+class _RailSelection extends StatelessWidget {
+  final int index;
+  const _RailSelection({required this.index});
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: LayoutBuilder(builder: (context, constraints) {
+          final stride = (constraints.maxHeight + C.sm) / navEntries.length;
+          return TweenAnimationBuilder<double>(
+            tween: Tween(end: index.toDouble()),
+            duration: motionDuration(context, C.liftDuration),
+            curve: C.liftCurve,
+            child: SizedBox(
+              height: stride - C.sm,
+              width: double.infinity,
+              child: DecoratedBox(
+                key: const Key('rail-selection'),
+                decoration: BoxDecoration(
+                  color: context.palette.accentTint,
+                  borderRadius: BorderRadius.circular(C.rDefault),
+                ),
+              ),
+            ),
+            builder: (_, position, child) {
+              final stretch = math.sin(position * math.pi).abs();
+              return Align(
+                alignment: Alignment.topCenter,
+                child: Transform.translate(
+                  offset: Offset(0, position * stride),
+                  child: Transform.scale(
+                      scaleX: 1 - .045 * stretch,
+                      scaleY: 1 + .24 * stretch,
+                      child: child),
+                ),
+              );
+            },
+          );
+        }),
+      );
+}
+
 class _NavItem extends StatelessWidget {
   final NavEntry entry;
   final bool active;
@@ -1044,11 +1092,9 @@ class _NavItem extends StatelessWidget {
               curve: C.easeStateChange,
               padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 9),
               decoration: BoxDecoration(
-                color: active
-                    ? context.palette.accentTint
-                    : (hovered
-                        ? context.palette.surfaceHover.withValues(alpha: 0.70)
-                        : Colors.transparent),
+                color: hovered && !active
+                    ? context.palette.surfaceHover.withValues(alpha: 0.70)
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(C.rDefault),
                 border: Border.all(color: Colors.transparent),
               ),
@@ -1075,18 +1121,21 @@ class _NavItem extends StatelessWidget {
                       )),
                   SizedBox(width: C.md * labelOpacity),
                   Flexible(
-                    child: Opacity(
-                      opacity: labelOpacity,
-                      child: Text(
-                        entry.label,
-                        style: T.labelLg(
-                            color: active
-                                ? context.palette.textPrimary
-                                : (hovered
-                                    ? context.palette.textPrimary
-                                    : context.palette.textSecondary)),
-                        softWrap: false,
-                        overflow: TextOverflow.clip,
+                    child: Transform.translate(
+                      offset: Offset(-9 * (1 - labelOpacity), 0),
+                      child: Opacity(
+                        opacity: labelOpacity,
+                        child: Text(
+                          entry.label,
+                          style: T.labelLg(
+                              color: active
+                                  ? context.palette.textPrimary
+                                  : (hovered
+                                      ? context.palette.textPrimary
+                                      : context.palette.textSecondary)),
+                          softWrap: false,
+                          overflow: TextOverflow.clip,
+                        ),
                       ),
                     ),
                   ),

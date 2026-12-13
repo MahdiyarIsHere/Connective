@@ -16,6 +16,7 @@ import '../../services/android_update_service.dart';
 import '../../state/app_store.dart';
 import '../../utils/country.dart';
 import '../../widgets/common.dart' as core_widgets;
+import '../../widgets/dial_feedback.dart';
 
 import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
@@ -976,6 +977,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         pointer: _pointer,
                         hovered: hovered,
                         pressed: pressed),
+                  ),
+                  Positioned.fill(
+                    child: DialFeedback(busy: _toggling, connected: _isConnected),
                   ),
                 ],
               ),
