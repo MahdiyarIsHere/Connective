@@ -34,6 +34,46 @@ jobs:
         with:
           persist-credentials: false
 
+      # Regression guard: the release-upload job has no checkout, so
+      # gh there cannot infer the repository from a git remote; every
+      # step invoking gh must pin the repo env (or pass --repo), or
+      # the upload dies with "not a git repository" after a long poll.
+      # Runs on PRs too, so a dropped env fails before a release tag.
+      - name: regression guard - gh steps pin repo env
+        shell: pwsh
+        run: |
+          $lines = Get-Content .github\workflows\windows.yml
+          # Built dynamically so this guard's own source does not
+          # match the patterns it audits.
+          $gh = 'g' + 'h'
+          $repoKey = 'GH_' + 'REPO:'
+          $repoVal = 'github' + '.repository'
+          $steps = @(); $cur = $null
+          foreach ($line in $lines) {
+            if ($line -match '^\s{6}- ') {
+              if ($null -ne $cur) { $steps += ,$cur }
+              $cur = @($line)
+            } elseif ($null -ne $cur) {
+              $cur += $line
+            }
+          }
+          if ($null -ne $cur) { $steps += ,$cur }
+          $checked = 0
+          foreach ($step in $steps) {
+            $text = $step -join "`n"
+            if ($text -match "(?m)(^\s*|=\s)$gh\s+release\b") {
+              $checked++
+              $pinned = ($text.Contains($repoKey) -and $text.Contains($repoVal)) -or ($text -match '--repo\b')
+              if (-not $pinned) {
+                $label = ($step | Select-Object -First 1).Trim()
+                Write-Host "::error::gh step without pinned repo env: $label"
+                exit 1
+              }
+            }
+          }
+          if ($checked -eq 0) { throw 'guard found no gh steps - audit pattern is stale' }
+          Write-Host "gh repo-env guard ok: $checked gh step(s) pinned"
+
       - name: load pinned versions
         shell: pwsh
         run: Get-Content .github\versions.env | Where-Object { $_ -match '=' -and $_ -notmatch '^\s*#' } | Out-File -FilePath $env:GITHUB_ENV -Append
