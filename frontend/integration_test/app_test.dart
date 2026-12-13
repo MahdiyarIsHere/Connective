@@ -278,22 +278,15 @@ Future<String> _singBox() async {
 }
 
 Future<int> _curlProxy(int port) async {
-  final client = HttpClient();
-  try {
-    client.findProxy = (_) => 'PROXY 127.0.0.1:$port';
-    client.connectionTimeout = const Duration(seconds: 10);
-    final req = await client.getUrl(Uri.parse('http://connectivitycheck.gstatic.com/generate_204'));
-    final resp = await req.close().timeout(
-        const Duration(seconds: 10));
-    await resp.drain();
-    return resp.statusCode;
-  } catch (e) {
-    // ignore: avoid_print
-    print('connect-diag curlerr $e');
-    return 0;
-  } finally {
-    client.close(force: true);
-  }
+  final res = await Process.run('curl', [
+    '-s', '-o', '/dev/null', '-w', '%{http_code}',
+    '--max-time', '10',
+    '-x', 'http://127.0.0.1:$port',
+    'http://connectivitycheck.gstatic.com/generate_204',
+  ]);
+  // ignore: avoid_print
+  print('connect-diag curlerr exit=${res.exitCode} out=${res.stdout} err=${res.stderr}');
+  return int.tryParse((res.stdout as String).trim()) ?? 0;
 }
 
 Future<void> _killPortOwner(int port) async {
