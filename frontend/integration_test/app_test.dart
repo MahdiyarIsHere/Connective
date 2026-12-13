@@ -308,7 +308,7 @@ void main() {
     // Real traffic + real stats through the live core.
     final code = await tester.runAsync(() => _curlProxyRetry(mixedPort)) ?? 0;
     final ssRes = await tester.runAsync(() => Process.run(
-        'bash', ['-c', 'ss -tlnp 2>/dev/null | grep -E "11848|17796|18688" || true']));
+        'bash', ['-c', 'ss -tlnp 2>/dev/null | grep -E "11848|17796|18688"; ps aux | grep -E "sing-box|connectived" | grep -v grep || true']));
     // ignore: avoid_print
     print('connect-diag ss ${ssRes?.stdout}');
     await store.refreshLogs();
