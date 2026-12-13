@@ -76,7 +76,7 @@ func loadSnapshot(path string) (map[string]string, bool) {
 		return nil, false
 	}
 	var f snapshotFile
-	if err := json.Unmarshal(raw, &f); err != nil || f.Values == nil {
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.Values) == 0 {
 		return nil, false
 	}
 	return f.Values, true

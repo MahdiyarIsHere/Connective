@@ -136,10 +136,21 @@ func (m *GSettingsManager) Apply(c Config) error {
 		{gsSchemaSOCKS, "host", host},
 		{gsSchemaSOCKS, "port", fmt.Sprint(c.Port)},
 	}
+	applied := 0
 	for _, s := range steps {
 		if err := set(s.schema, s.key, s.value); err != nil {
+			if applied == 0 {
+				// No backend at all (headless/CI, no gsettings
+				// schema): nothing was changed, so no snapshot
+				// may survive — Restore would otherwise try to
+				// write defaults through the same dead backend
+				// and fail disconnect cleanup.
+				m.prev = map[string]string{}
+				clearSnapshot(m.StatePath)
+			}
 			return err
 		}
+		applied++
 	}
 	m.active = true
 	return nil
