@@ -2,17 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../widgets/app_identity.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
-
-class _App {
-  final String name;
-  final String subtitle;
-  bool checked;
-  final String id;
-  _App(this.name, this.subtitle, this.checked, {this.id = ''});
-}
 
 /// code2.html — Connective Routing.
 class RoutingPage extends StatefulWidget {
@@ -41,15 +34,18 @@ class _RoutingPageState extends State<RoutingPage> {
   final TextEditingController _filter = TextEditingController();
   String _filterQ = '';
 
-  final List<_App> _apps = [
-    _App('chromium-browser', 'Running ×13 · chromium-browser', true),
-    _App('firefox-bin', 'Running ×13 · firefox-bin', false),
-    _App('ai.opencode', 'Running ×8 · ai.opencode', false),
-    _App('bwrap', 'Running ×7 · bwrap', false),
-    _App('cohesion', 'Running ×7 · cohesion', false),
-    _App('gdbus', 'Running ×7 · gdbus', false),
-    _App('bash', 'Running ×6 · bash', false),
-  ];
+  final _apps = <String, int>{
+    'chromium-browser': 13,
+    'firefox-bin': 13,
+    'ai.opencode': 8,
+    'bwrap': 7,
+    'cohesion': 7,
+    'gdbus': 7,
+    'bash': 6,
+  };
+  final _selected = {'chromium-browser'};
+  final _identities = <String, AppIdentity?>{};
+  int _generation = 0;
 
   // Live values (adapter) win over demo-local state when present.
   String get _routeModeNow => widget.state.liveRoutingMode ?? _routeMode;
@@ -58,13 +54,35 @@ class _RoutingPageState extends State<RoutingPage> {
   bool get _tunNow => widget.state.liveTun ?? _routingTun;
   bool get _killNow => widget.state.liveKillSwitch ?? _killswitch;
 
-  List<_App> get _appsNow {
-    final live = widget.state.liveApps;
-    if (live == null) return _apps;
-    return [
-      for (final a in live) _App(a.name, a.subtitle, a.checked, id: a.id),
-    ];
+  List<StitchAppRow> get _appsNow =>
+      widget.state.liveApps ??
+      [
+        for (final entry in _apps.entries)
+          StitchAppRow(
+              id: entry.key,
+              name: entry.key,
+              count: entry.value,
+              checked: _selected.contains(entry.key)),
+      ];
+
+  Future<void> _resolveApps(List<String> ids) async {
+    final generation = _generation;
+    for (final id in ids) {
+      _identities[id] = null;
+    }
+    final results = await AppIdentity.desktop(ids);
+    if (!mounted || generation != _generation) return;
+    setState(() => _identities.addAll(results));
   }
+
+  void _refreshApps() {
+    _generation++;
+    setState(_identities.clear);
+    widget.state.onRefreshApps?.call();
+  }
+
+  String _displayName(StitchAppRow app) =>
+      AppIdentity.desktopName(app.id, _identities[app.id]?.name ?? app.name);
 
   void _setRoute(String v) {
     // Iran Direct sends Iranian traffic outside the tunnel, which
@@ -123,11 +141,11 @@ class _RoutingPageState extends State<RoutingPage> {
     widget.state.onSplitModeChanged?.call(v);
   }
 
-  void _toggleApp(_App app, bool v) {
+  void _toggleApp(StitchAppRow app, bool v) {
     if (app.id.isNotEmpty && widget.state.onAppToggled != null) {
       widget.state.onAppToggled!(app.id, v);
     } else {
-      setState(() => app.checked = v);
+      setState(() => v ? _selected.add(app.id) : _selected.remove(app.id));
     }
   }
 
@@ -140,7 +158,8 @@ class _RoutingPageState extends State<RoutingPage> {
       return;
     }
     setState(() {
-      _apps.insert(0, _App(val, 'Custom rule · $val', true));
+      _apps.putIfAbsent(val, () => 0);
+      _selected.add(val);
       _addApp.clear();
     });
   }
@@ -459,8 +478,7 @@ class _RoutingPageState extends State<RoutingPage> {
                               HoverBuilder(
                                 builder: (context, hovered) => MotionTap(
                                   key: const Key('routing-refresh-apps'),
-                                  onTap: () =>
-                                      widget.state.onRefreshApps?.call(),
+                                  onTap: _refreshApps,
                                   child: AnimatedContainer(
                                     duration: motionDuration(context),
                                     padding: const EdgeInsets.symmetric(
@@ -535,12 +553,20 @@ class _RoutingPageState extends State<RoutingPage> {
   }
 
   Widget _appsList() {
-    final visible = _appsNow
-        .where(
-            (a) => _filterQ.isEmpty || a.name.toLowerCase().contains(_filterQ))
+    final apps = _appsNow;
+    final missing = [
+      for (final a in apps)
+        if (!_identities.containsKey(a.id)) a.id
+    ];
+    if (missing.isNotEmpty) unawaited(_resolveApps(missing));
+    final visible = apps
+        .where((a) =>
+            _filterQ.isEmpty ||
+            a.id.toLowerCase().contains(_filterQ) ||
+            _displayName(a).toLowerCase().contains(_filterQ))
         .toList();
     return Container(
-      constraints: const BoxConstraints(maxHeight: 288),
+      height: 288,
       decoration: BoxDecoration(
         color: context.palette.bg.withValues(alpha: 0.50),
         borderRadius: BorderRadius.circular(C.rDefault),
@@ -559,83 +585,94 @@ class _RoutingPageState extends State<RoutingPage> {
           ),
           child: Scrollbar(
             controller: _appsScroll,
-            child: SingleChildScrollView(
+            child: ListView.builder(
               controller: _appsScroll,
               padding: const EdgeInsets.all(C.sm),
-              child: Column(
-                children: [
-                  for (final app in visible)
-                    HoverBuilder(
-                      builder: (context, hovered) => MotionTap(
-                        pressedScale: .985,
-                        onTap: () => _toggleApp(app, !app.checked),
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: AnimatedContainer(
-                            duration: motionDuration(context),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: C.md, vertical: C.sm),
-                            decoration: BoxDecoration(
-                              color: hovered
-                                  ? context.palette.surfaceHover
-                                      .withValues(alpha: 0.70)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(C.rDefault),
+              itemCount: visible.length,
+              itemBuilder: (context, index) {
+                final app = visible[index];
+                return HoverBuilder(
+                  key: ValueKey(app.id),
+                  builder: (context, hovered) => MotionTap(
+                    pressedScale: .985,
+                    onTap: () => _toggleApp(app, !app.checked),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: AnimatedContainer(
+                        duration: motionDuration(context),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: C.md, vertical: C.sm),
+                        decoration: BoxDecoration(
+                          color: hovered
+                              ? context.palette.surfaceHover
+                                  .withValues(alpha: 0.70)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(C.rDefault),
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: Checkbox(
+                                value: app.checked,
+                                onChanged: (v) => _toggleApp(app, v ?? false),
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: VisualDensity.compact,
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(C.rXs)),
+                                side: BorderSide(
+                                    color: context.palette.textTertiary),
+                                fillColor:
+                                    WidgetStateProperty.resolveWith((states) {
+                                  if (states.contains(WidgetState.selected)) {
+                                    return context.palette.accent;
+                                  }
+                                  return context.palette.surfaceHover;
+                                }),
+                                checkColor: context.palette.onAccent,
+                              ),
                             ),
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: Checkbox(
-                                    value: app.checked,
-                                    onChanged: (v) =>
-                                        _toggleApp(app, v ?? false),
-                                    materialTapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(C.rXs)),
-                                    side: BorderSide(
-                                        color: context.palette.textTertiary),
-                                    fillColor: WidgetStateProperty.resolveWith(
-                                        (states) {
-                                      if (states
-                                          .contains(WidgetState.selected)) {
-                                        return context.palette.accent;
-                                      }
-                                      return context.palette.surfaceHover;
-                                    }),
-                                    checkColor: context.palette.onAccent,
-                                  ),
-                                ),
-                                const SizedBox(width: C.md),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(app.name,
-                                          style: T.monoMd(
-                                              color:
-                                                  context.palette.textPrimary)),
-                                      Text(app.subtitle,
+                            const SizedBox(width: C.md),
+                            AppLogo(_identities[app.id]?.icon, size: 28),
+                            const SizedBox(width: C.md),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(_displayName(app),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: T.labelLg(
+                                          color: context.palette.textPrimary)),
+                                  Tooltip(
+                                      message: app.id,
+                                      child: Text(app.id,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textDirection: TextDirection.ltr,
                                           style: T.monoSm(
                                               color: context
-                                                  .palette.textSecondary)),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                                                  .palette.textSecondary))),
+                                ],
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: C.sm),
+                            Text(
+                                app.count > 0
+                                    ? 'Running ×${app.count}'
+                                    : 'Configured',
+                                style: T.labelSm(
+                                    color: context.palette.textTertiary)),
+                          ],
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+                );
+              },
             ),
           ),
         ),

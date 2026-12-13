@@ -186,7 +186,7 @@ class AndroidBridge extends BackendClient {
       _methods.invokeMethod('vpn.requestConsent');
 
   /// Installed launchable apps for the split-tunnel picker
-  /// ([{packageName, label}]). Narrow legitimate subset: only apps with
+  /// ([{packageName, label, icon}]). Only apps with
   /// a LAUNCHER entry, no QUERY_ALL_PACKAGES permission.
   Future<List<Map<String, dynamic>>> installedApps() async {
     final out = await _methods.invokeMethod('android.apps');

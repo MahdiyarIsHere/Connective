@@ -10,6 +10,7 @@ import '../../models/stats.dart' show LogEntry;
 import '../../services/android_bridge.dart';
 import '../../services/android_update_service.dart';
 import '../../state/app_store.dart';
+import '../../widgets/app_identity.dart';
 
 import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
@@ -18,33 +19,18 @@ enum _SplitMode { off, bypass, only }
 
 class _PickerApp {
   const _PickerApp({
-    required this.name,
+    required this.identity,
     required this.packageId,
-    required this.icon,
-    required this.tileColor,
-    required this.tileAlpha,
-    required this.iconColor,
     required this.selected,
   });
-  final String name;
+  final AppIdentity identity;
+  String get name => identity.name;
   final String packageId;
-  final IconData icon;
-  final Color tileColor;
-
-  /// Static per row in the markup (the JS toggle only changes the check
-  /// box): first three rows use `bg-*-container/20`, the rest
-  /// `bg-surface-container`.
-  final double tileAlpha;
-  final Color iconColor;
   final bool selected;
 
   _PickerApp copyWith({bool? selected}) => _PickerApp(
-        name: name,
+        identity: identity,
         packageId: packageId,
-        icon: icon,
-        tileColor: tileColor,
-        tileAlpha: tileAlpha,
-        iconColor: iconColor,
         selected: selected ?? this.selected,
       );
 }
@@ -175,6 +161,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<_PickerApp> _manualApp(String pkg) async {
+    Map<String, dynamic>? info;
+    try {
+      info = await widget.bridge.appInfo(pkg);
+    } on PlatformException {
+      // Keep configured rules visible even when the package isn't accessible.
+    } on MissingPluginException {
+      // Older platform bridges can still add and remove package IDs.
+    }
+    return _PickerApp(
+        identity: AppIdentity.android(pkg, info),
+        packageId: pkg,
+        selected: true);
+  }
+
   Future<void> _loadApps() async {
     List<Map<String, dynamic>> installed = const [];
     try {
@@ -189,46 +190,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       for (final p in store.settings.splitApps) p.trim().toLowerCase()
     };
     final seen = <String>{};
-    const tileCycle = [
-      (AppColors.primaryContainer, 0.2, AppColors.primary),
-      (AppColors.secondaryContainer, 0.2, AppColors.secondary),
-      (AppColors.tertiaryContainer, 0.2, AppColors.tertiary),
-    ];
     final apps = <_PickerApp>[];
     for (final e in installed) {
       final pkg = ((e['packageName'] as String?) ?? '').trim().toLowerCase();
       if (pkg.isEmpty || !seen.add(pkg)) continue;
-      final i = apps.length;
-      final tile = i < tileCycle.length
-          ? tileCycle[i]
-          : (AppColors.surfaceContainer, 1.0, AppColors.onSurfaceVariant);
       apps.add(_PickerApp(
-        name: (e['label'] as String?)?.trim().isNotEmpty == true
-            ? e['label'] as String
-            : pkg,
+        identity: AppIdentity.android(pkg, e),
         packageId: pkg,
-        icon: Icons.apps,
-        tileColor: tile.$1,
-        tileAlpha: tile.$2,
-        iconColor: tile.$3,
         selected: configured.contains(pkg),
       ));
     }
     // Configured packages the launchable-apps query did not return
     // (still removable, shown by package id like the old picker).
-    for (final pkg in configured) {
-      if (seen.add(pkg)) {
-        apps.add(_PickerApp(
-          name: pkg,
-          packageId: pkg,
-          icon: Icons.apps,
-          tileColor: AppColors.surfaceContainer,
-          tileAlpha: 1,
-          iconColor: AppColors.onSurfaceVariant,
-          selected: true,
-        ));
-      }
-    }
+    apps.addAll(await Future.wait(configured.difference(seen).map(_manualApp)));
+    if (!mounted) return;
     setState(() {
       _apps = apps;
       _appsLoaded = true;
@@ -245,24 +220,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ? 'Bypass VPN for apps'
             : 'Only these apps use VPN',
         apps: _apps,
-        onAddPackage: (pkg) {
-          final norm = pkg.trim().toLowerCase();
-          store.setSplitAppSelected(norm, true);
-          if (_apps.any((a) => a.packageId == norm)) return;
-          setState(() {
-            _apps = [
-              ..._apps,
-              _PickerApp(
-                name: norm,
-                packageId: norm,
-                icon: Icons.apps,
-                tileColor: AppColors.surfaceContainer,
-                tileAlpha: 1,
-                iconColor: AppColors.onSurfaceVariant,
-                selected: true,
-              ),
-            ];
-          });
+        lookup: _manualApp,
+        onAddPackage: (app) {
+          store.setSplitAppSelected(app.packageId, true);
+          setState(() => _apps = [..._apps, app]);
         },
         onToggle: (app) {
           final sel = !app.selected;
@@ -1299,6 +1260,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 /// Split-tunneling app picker bottom sheet.
 class _AppPickerDialog extends StatefulWidget {
   const _AppPickerDialog({
+    required this.lookup,
     required this.title,
     required this.apps,
     required this.onToggle,
@@ -1312,7 +1274,8 @@ class _AppPickerDialog extends StatefulWidget {
   final VoidCallback onClose;
 
   /// Manual add-by-package-name (apps the launchable query hides).
-  final ValueChanged<String>? onAddPackage;
+  final Future<_PickerApp> Function(String pkg) lookup;
+  final ValueChanged<_PickerApp>? onAddPackage;
 
   @override
   State<_AppPickerDialog> createState() => _AppPickerDialogState();
@@ -1350,7 +1313,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
 
   /// Apps whose check box was ticked during this session (the markup adds
   /// `animate-radio-pop` only on toggle, not to the initial selection).
-  final Set<String> _poppedNames = {};
+  final Set<String> _poppedPackages = {};
 
   @override
   void initState() {
@@ -1361,7 +1324,10 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
   @override
   Widget build(BuildContext context) {
     final visible = _localApps
-        .where((a) => _query.isEmpty || a.name.toLowerCase().contains(_query))
+        .where((a) =>
+            _query.isEmpty ||
+            a.name.toLowerCase().contains(_query) ||
+            a.packageId.contains(_query))
         .toList();
     final selectedCount = _localApps.where((a) => a.selected).length;
 
@@ -1457,7 +1423,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
                 const SizedBox(width: AppSpacing.sm),
                 Pressable(
                   scale: 0.95,
-                  onTap: () {
+                  onTap: () async {
                     final pkg = _normalizePkg(_addCtrl.text);
                     if (pkg == null) {
                       setState(() => _addError =
@@ -1469,23 +1435,18 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
                           () => _addError = '"$pkg" is already in the list.');
                       return;
                     }
+                    final app = await widget.lookup(pkg);
+                    if (!context.mounted ||
+                        ModalRoute.of(context)?.isCurrent != true ||
+                        _localApps.any((a) => a.packageId == pkg)) {
+                      return;
+                    }
                     setState(() {
                       _addError = null;
-                      _localApps = [
-                        ..._localApps,
-                        _PickerApp(
-                          name: pkg,
-                          packageId: pkg,
-                          icon: Icons.apps,
-                          tileColor: AppColors.surfaceContainer,
-                          tileAlpha: 1,
-                          iconColor: AppColors.onSurfaceVariant,
-                          selected: true,
-                        ),
-                      ];
+                      _localApps.add(app);
                       _addCtrl.clear();
                     });
-                    widget.onAddPackage!(pkg);
+                    widget.onAddPackage!(app);
                   },
                   child: (context, hovered, pressed) => Text(
                     'Add',
@@ -1513,15 +1474,12 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
               ),
             ),
             clipBehavior: Clip.hardEdge,
-            child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  for (var i = 0; i < visible.length; i++) ...[
-                    if (i > 0) const CardDivider(),
-                    _appRow(visible[i]),
-                  ],
-                ],
-              ),
+            child: ListView.separated(
+              primary: false,
+              shrinkWrap: true,
+              itemCount: visible.length,
+              separatorBuilder: (_, __) => const CardDivider(),
+              itemBuilder: (_, i) => _appRow(visible[i]),
             ),
           ),
           const SizedBox(height: AppSpacing.md),
@@ -1564,7 +1522,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
       onTap: () {
         widget.onToggle(app);
         setState(() {
-          if (!app.selected) _poppedNames.add(app.name);
+          if (!app.selected) _poppedPackages.add(app.packageId);
           _localApps = _localApps
               .map(
                 (a) => a.packageId == app.packageId
@@ -1589,17 +1547,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
             Expanded(
               child: Row(
                 children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: app.tileColor.withValues(alpha: app.tileAlpha),
-                      borderRadius: AppRadius.baseAll,
-                    ),
-                    child: Center(
-                      child: Icon(app.icon, size: 15, color: app.iconColor),
-                    ),
-                  ),
+                  AppLogo(app.identity.icon, size: 32),
                   const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: Column(
@@ -1624,14 +1572,14 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
             const SizedBox(width: AppSpacing.sm),
             if (app.selected)
               TweenAnimationBuilder<double>(
-                key: ValueKey('check-${app.name}'),
+                key: ValueKey('check-${app.packageId}'),
                 tween: Tween(begin: 0, end: 1),
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 200),
                 builder: (context, t, child) {
                   final double scale;
-                  if (!_poppedNames.contains(app.name)) {
+                  if (!_poppedPackages.contains(app.packageId)) {
                     scale = 1;
                   } else if (t < 0.7) {
                     scale = 0.4 +

@@ -336,9 +336,7 @@ class StitchLiveState extends ConnectiveState {
           StitchAppRow(
             id: r.id,
             name: r.name,
-            subtitle: r.running
-                ? 'Running ×${r.count} · ${r.id}'
-                : 'Configured · ${r.id}',
+            count: r.running ? r.count : 0,
             checked: r.selected,
           ),
       ];

@@ -12,6 +12,7 @@ import 'package:connective/services/backend_client.dart';
 import 'package:connective/services/debug_log_store.dart';
 import 'package:connective/state/app_store.dart';
 import 'package:connective/theme/connective_theme.dart';
+import 'package:connective/widgets/app_identity.dart';
 import 'package:connective/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,9 +73,12 @@ class _FakeBridge extends AndroidBridge {
       };
   @override
   Future<List<Map<String, dynamic>>> installedApps() async => [
-        {'packageName': 'org.mozilla.firefox', 'label': 'Firefox'},
+        {'packageName': 'org.mozilla.firefox', 'label': 'Firefox', 'icon': 'AQI='},
         {'packageName': 'com.google.android.youtube', 'label': 'YouTube'},
       ];
+  @override
+  Future<Map<String, dynamic>?> appInfo(String packageName) async =>
+      {'packageName': packageName, 'label': 'Example Reader'};
 }
 
 class _FakeUpdateService extends AndroidUpdateService {
@@ -478,6 +482,14 @@ void main() {
     await _settle(tester);
     expect(store.settings.splitMode, 'bypass');
     expect(find.text('Firefox'), findsOneWidget);
+    expect(tester.widgetList<AppLogo>(find.byType(AppLogo)).first.bytes, [1, 2]);
+    final search = find.widgetWithText(TextField, 'Search installed apps');
+    await tester.enterText(search, 'org.mozilla');
+    await tester.pump();
+    expect(find.text('YouTube'), findsNothing);
+    expect(find.text('org.mozilla.firefox'), findsOneWidget);
+    await tester.enterText(search, '');
+    await tester.pump();
 
     // Tapping a row toggles membership in splitApps. `.last` targets
     // the picker row (the summary bar behind the sheet lists the
@@ -500,6 +512,7 @@ void main() {
     await tester.tap(find.text('Add'));
     await _settle(tester);
     expect(store.settings.splitApps, contains('com.example.app'));
+    expect(find.text('Example Reader'), findsWidgets);
 
     await _stopTimers(tester);
     store.dispose();

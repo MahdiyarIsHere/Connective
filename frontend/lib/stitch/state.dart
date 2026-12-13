@@ -67,12 +67,12 @@ class StitchLogRow {
 class StitchAppRow {
   final String id;
   final String name;
-  final String subtitle;
+  final int count;
   final bool checked;
   const StitchAppRow({
     required this.id,
     required this.name,
-    required this.subtitle,
+    required this.count,
     required this.checked,
   });
 }
