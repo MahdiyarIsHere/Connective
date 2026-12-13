@@ -218,10 +218,11 @@ void main() {
       if (code != 204) await tester.pump(const Duration(seconds: 2));
     }
     await store.refreshLogs();
-    final diagLines = [
-      for (final e in store.logs)
-        e.message.length > 160 ? e.message.substring(0, 160) : e.message,
-    ];
+    for (final e in store.logs.reversed.take(6)) {
+      // ignore: avoid_print
+      print('connect-diag log ${e.message.length > 180 ? e.message.substring(0, 180) : e.message}');
+    }
+    final diagLines = <String>[];
     expect(code, 204,
         reason:
             'connect-diag curl state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(5).join(' | ')}');
