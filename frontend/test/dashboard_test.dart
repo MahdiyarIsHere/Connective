@@ -248,7 +248,7 @@ void main() {
     }
     expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
     // The real backend connected to the SELECTED server, not AUTO.
-    expect(store.activeServerId, t2.id);
+    expect(store.activeServerId, t2.id, reason: 'connect-diag active=${store.activeServerId} want=${t2.id} state=${store.connectionState}');
     expect(find.textContaining('Connected'), findsWidgets);
 
     // Disconnect from the same dial.
@@ -259,7 +259,7 @@ void main() {
       await settle(tester);
       gone = store.connectionState == 'disconnected';
     }
-    expect(gone, isTrue);
+    expect(gone, isTrue, reason: 'connect-diag gone state=${store.connectionState} err=${store.lastError}');
     // Drain the disconnect RPC response (see selection test).
     await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));
     await settle(tester);

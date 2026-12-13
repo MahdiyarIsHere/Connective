@@ -134,7 +134,7 @@ void main() {
       await settle(tester);
       gone = store.connectionState == 'disconnected';
     }
-    expect(gone, isTrue);
+    expect(gone, isTrue, reason: 'connect-diag gone state=${store.connectionState} err=${store.lastError}');
     // Drain the disconnect RPC response so its fake-zone 60s timeout
     // timer is cancelled rather than pending at test end.
     await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));

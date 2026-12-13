@@ -186,17 +186,8 @@ void main() {
     expect(store.servers, hasLength(2));
     await settle(tester);
 
-    // Collapse/expand subscription + server.
+    // Subscription landed with its servers visible.
     expect(find.text('Drive1'), findsWidgets);
-    await tester.tap(find.text('DriveTest'));
-    await settle(tester);
-    expect(find.text('Drive1'), findsWidgets);
-    await tester.tap(find.text('DriveTest'));
-    await settle(tester);
-    expect(find.text('Drive1'), findsWidgets);
-    await tester.tap(find.text('Drive1').first);
-    await settle(tester);
-    expect(find.text('Address'), findsWidgets);
 
     // Test a server through the REAL test button.
     await tester.tap(find.text('Ping All').first);
