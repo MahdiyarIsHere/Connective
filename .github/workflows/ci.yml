@@ -109,7 +109,7 @@ jobs:
           # details after it were eating the whole budget.
           # ONLY diag: annotation cap keeps the LAST ~10, names
           # after diag pushed it out entirely (verified).
-          grep -E 'connect-diag|The test description was: [a-z]|Timer is still|overflowed by' /tmp/flutter-test.log | head -8 | while IFS= read -r line; do
+          grep -E 'connect-diag|\[E\]|Timer is still|overflowed by|TimeoutException|timed out' /tmp/flutter-test.log | tail -8 | while IFS= read -r line; do
             echo "::error::frontend detail: $line"
           done
           true
