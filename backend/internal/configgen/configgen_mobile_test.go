@@ -250,8 +250,12 @@ func TestGenerateAndroidIranDirect(t *testing.T) {
 	}
 	var cfg struct {
 		Route struct {
-			Final string           `json:"final"`
-			Rules []map[string]any `json:"rules"`
+			Final    string           `json:"final"`
+			Rules    []map[string]any `json:"rules"`
+			RuleSets []struct {
+				Tag         string `json:"tag"`
+				InitialPath string `json:"initial_path"`
+			} `json:"rule_set"`
 		} `json:"route"`
 		DNS struct {
 			Final string `json:"final"`
@@ -271,6 +275,27 @@ func TestGenerateAndroidIranDirect(t *testing.T) {
 	}
 	if direct != 2 {
 		t.Fatalf("want 2 iran direct rules (geoip+geosite), got %d: %v", direct, cfg.Route.Rules)
+	}
+	// Regression (Windows): initial_path must never carry backslash
+	// separators. On Windows filepath.Join(seedDir, ...) yields
+	// C:\...\geoip-ir.srs; sing-box/Android paths are forward-slash,
+	// so the parsed value itself — not just the substring searched
+	// above — is pinned slash-only, independent of how the expected
+	// string is constructed.
+	if len(cfg.Route.RuleSets) != 2 {
+		t.Fatalf("want 2 iran rule-sets, got %d: %+v", len(cfg.Route.RuleSets), cfg.Route.RuleSets)
+	}
+	wantInitialPath := map[string]string{
+		"geoip-ir":   filepath.ToSlash(filepath.Join(seedDir, "geoip-ir.srs")),
+		"geosite-ir": filepath.ToSlash(filepath.Join(seedDir, "geosite-ir.srs")),
+	}
+	for _, rs := range cfg.Route.RuleSets {
+		if strings.Contains(rs.InitialPath, `\`) {
+			t.Fatalf("rule-set %q initial_path must use forward slashes only, got %q", rs.Tag, rs.InitialPath)
+		}
+		if want, ok := wantInitialPath[rs.Tag]; !ok || rs.InitialPath != want {
+			t.Fatalf("rule-set %q initial_path = %q, want %q", rs.Tag, rs.InitialPath, want)
+		}
 	}
 	// Non-iran android configs stay rule_set-free.
 	raw, err = GenerateAndroid(testVLESSServer(), DefaultAndroidOptions())
