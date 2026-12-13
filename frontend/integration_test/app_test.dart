@@ -21,11 +21,55 @@ void main() {
   const clashPort = 17796;
   const b64 = 'YWVzLTEyOC1nY206Y29ubmVjdGl2ZS1lMmUtdGVzdA==';
 
-  late HttpServer subServer;
-  late List<Process> procs;
-  late AppStore store;
-  late Directory homeDir;
+  HttpServer? subServer;
+  final procs = <Process>[];
+  final ssByPort = <int, Process>{};
+  final cfgFiles = <File>[];
+  AppStore? storeOrNull;
+  Directory? homeDir;
   Process? backend;
+  // Bounded tail of child stdout/stderr. Draining is not optional:
+  // an undrained pipe fills (~64 KiB) and the child then blocks on
+  // write, hanging the drive with no diagnostic at all.
+  final childLog = <String>[];
+  final exited = <Process, int>{};
+
+  String logTail() {
+    final flat = childLog.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    return flat.length <= 500 ? flat : flat.substring(flat.length - 500);
+  }
+
+  void watchChild(Process proc, String label) {
+    for (final stream in [proc.stdout, proc.stderr]) {
+      stream.transform(utf8.decoder).listen((chunk) {
+        childLog.add('$label:$chunk');
+        while (childLog.join().length > 4000 && childLog.length > 1) {
+          childLog.removeAt(0);
+        }
+      }, onError: (_) {});
+    }
+    proc.exitCode.then((code) => exited[proc] = code);
+  }
+
+  Future<void> waitListening(int port, Process proc, String label) async {
+    for (var i = 0; i < 50; i++) {
+      final code = exited[proc];
+      if (code != null) {
+        throw StateError(
+            'connect-diag $label exited code=$code log=${logTail()}');
+      }
+      try {
+        final sock = await Socket.connect('127.0.0.1', port,
+            timeout: const Duration(milliseconds: 200));
+        await sock.close();
+        return;
+      } catch (_) {
+        await Future.delayed(const Duration(milliseconds: 200));
+      }
+    }
+    throw StateError(
+        'connect-diag $label never listened on $port log=${logTail()}');
+  }
 
   Future<Process> startSS(int port) async {
     final dir = Directory.systemTemp;
@@ -54,18 +98,24 @@ void main() {
       ],
       'route': {'final': 'direct'}
     }));
+    cfgFiles.add(cfg);
     final sb = await _singBox();
     final p = await Process.start(sb, ['run', '-c', cfg.path]);
     procs.add(p);
+    ssByPort[port] = p;
+    watchChild(p, 'ss$port');
+    // Returning before sing-box binds (or after it died on a port
+    // clash / bad config) made ping/connect fail far downstream
+    // with nothing pointing at the real cause.
+    await waitListening(port, p, 'ss$port');
     return p;
   }
 
   setUp(() async {
-    procs = [];
     await startSS(ss1Port);
     await startSS(ss2Port);
     subServer = await HttpServer.bind('127.0.0.1', subPort);
-    subServer.listen((req) async {
+    subServer!.listen((req) async {
       if (req.uri.path != '/sub') {
         req.response.statusCode = 404;
         await req.response.close();
@@ -80,7 +130,8 @@ void main() {
     });
     // Real backend with isolated HOME (no pollution of the real store).
     // Windows daemons ignore $HOME, so the data dir is pinned explicitly.
-    homeDir = await Directory.systemTemp.createTemp('drivehome');
+    final home = await Directory.systemTemp.createTemp('drivehome');
+    homeDir = home;
     final labHome = Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         Directory.systemTemp.path;
@@ -88,18 +139,30 @@ void main() {
         ? '$labHome/.local/share/connective/lab-bin/connectived.exe'
         : '$labHome/.local/share/connective/lab-bin/connectived';
     final dataDir = Platform.isWindows
-        ? '${homeDir.path}/data'
-        : '${homeDir.path}/.local/share/connective';
+        ? '${home.path}/data'
+        : '${home.path}/.local/share/connective';
     backend = await Process.start(daemonBin, [], environment: {
-      'HOME': homeDir.path,
+      'HOME': home.path,
       'CONNECTIVE_DATA_DIR': dataDir,
     });
+    watchChild(backend!, 'backend');
     final sock = '$dataDir/connectived.sock';
-    for (var i = 0; i < 50; i++) {
+    var sockReady = false;
+    for (var i = 0; i < 50 && !sockReady; i++) {
+      final code = exited[backend];
+      if (code != null) {
+        throw StateError(
+            'connect-diag backend exited code=$code log=${logTail()}');
+      }
       await Future.delayed(const Duration(milliseconds: 200));
-      if (await File(sock).exists()) break;
+      sockReady = await File(sock).exists();
     }
-    store = AppStore();
+    if (!sockReady) {
+      throw StateError(
+          'connect-diag backend socket never appeared log=${logTail()}');
+    }
+    final store = AppStore();
+    storeOrNull = store;
     await store.boot(sock);
     await store.updateSettings(store.settings.copyWith(
       tunEnabled: false,
@@ -114,18 +177,22 @@ void main() {
   });
 
   tearDown(() async {
-    try {
-      if (store.connectionState == 'connected' ||
-          store.connectionState == 'degraded') {
-        await store.toggleConnection();
-      }
-    } catch (_) {}
-    try {
-      for (final s in List.of(store.subscriptions)) {
-        await store.removeSubscription(s.id);
-      }
-    } catch (_) {}
-    store.dispose();
+    final store = storeOrNull;
+    if (store != null) {
+      try {
+        if (store.connectionState == 'connected' ||
+            store.connectionState == 'degraded') {
+          await store.toggleConnection();
+        }
+      } catch (_) {}
+      try {
+        for (final s in List.of(store.subscriptions)) {
+          await store.removeSubscription(s.id);
+        }
+      } catch (_) {}
+      store.dispose();
+      storeOrNull = null;
+    }
     backend?.kill(ProcessSignal.sigterm);
     for (final p in procs) {
       try {
@@ -139,10 +206,20 @@ void main() {
         p.kill(ProcessSignal.sigkill);
       } catch (_) {}
     }
-    await subServer.close(force: true);
+    await subServer?.close(force: true);
+    subServer = null;
     try {
-      await homeDir.delete(recursive: true);
+      await homeDir?.delete(recursive: true);
     } catch (_) {}
+    homeDir = null;
+    for (final cfg in cfgFiles) {
+      try {
+        await cfg.delete();
+      } catch (_) {}
+    }
+    cfgFiles.clear();
+    ssByPort.clear();
+    procs.clear();
   });
 
   Future<void> settle(WidgetTester t) async {
@@ -152,6 +229,7 @@ void main() {
   }
 
   testWidgets('full acceptance flow', (tester) async {
+    final store = storeOrNull!;
     await tester.pumpWidget(
         app.ConnectiveApp(store: store, launcher: null));
     await settle(tester);
@@ -162,6 +240,9 @@ void main() {
     expect(find.byKey(const Key('dash-add-subscription')), findsOneWidget);
 
     // Add subscription through the REAL dialog.
+    await tester
+        .ensureVisible(find.byKey(const Key('dash-add-subscription')));
+    await settle(tester);
     await tester.tap(find.byKey(const Key('dash-add-subscription')));
     await settle(tester);
     await tester.enterText(
@@ -172,24 +253,37 @@ void main() {
     await tester.tap(find.text('Save'));
     await settle(tester);
 
-    // The new subscription lands below the fold: bring it into view.
-    await tester.drag(
-        find.byKey(const Key('dash-scroll')), const Offset(0, -350));
-    await settle(tester);
+    // Save is async (backend round-trip): wait for the row to exist
+    // instead of tapping whatever sync icon happens to be first in
+    // the tree before the subscription has even landed.
+    for (var i = 0; i < 20 && store.subscriptions.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(store.subscriptions, isNotEmpty,
+        reason:
+            'connect-diag no subscription after Save err=${store.lastError}');
+    final subId = store.subscriptions.first.id;
 
-    // Update now through the REAL update button.
-    await tester.tap(find.byIcon(Icons.sync).first);
+    // Update now through the REAL (keyed) update button.
+    final updateBtn = find.byKey(Key('dash-sub-update-$subId'));
+    await tester.ensureVisible(updateBtn);
+    await settle(tester);
+    await tester.tap(updateBtn);
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(seconds: 1));
       if (store.servers.length == 2) break;
     }
-    expect(store.servers, hasLength(2));
+    expect(store.servers, hasLength(2),
+        reason:
+            'connect-diag servers=${store.servers.length} err=${store.lastError}');
     await settle(tester);
 
     // Subscription landed with its servers visible.
     expect(find.text('Drive1'), findsWidgets);
 
     // Test a server through the REAL test button.
+    await tester.ensureVisible(find.text('Ping All').first);
+    await settle(tester);
     await tester.tap(find.text('Ping All').first);
     for (var i = 0; i < 30; i++) {
       await tester.pump(const Duration(seconds: 1));
@@ -212,11 +306,7 @@ void main() {
     await settle(tester);
 
     // Real traffic + real stats through the live core.
-    var code = 0;
-    for (var i = 0; i < 5 && code != 204; i++) {
-      code = await tester.runAsync(() => _curlProxy(mixedPort)) ?? 0;
-      if (code != 204) await tester.pump(const Duration(seconds: 2));
-    }
+    final code = await tester.runAsync(() => _curlProxyRetry(mixedPort)) ?? 0;
     await store.refreshLogs();
     final diagLines = [
       for (final e in store.logs)
@@ -230,18 +320,36 @@ void main() {
     ];
     expect(code, 204,
         reason:
-            'connect-diag curl state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(3).join(' | ')}');
-    await tester.pump(const Duration(seconds: 3));
+            'connect-diag curl=$code state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(3).join(' | ')}');
+    for (var i = 0; i < 15 && store.stats.downTotal <= 0; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(store.stats.downTotal, greaterThan(0),
+        reason:
+            'connect-diag stats down=${store.stats.downTotal} state=${store.connectionState} err=${store.lastError}');
     await settle(tester);
-    expect(store.stats.downTotal, greaterThan(0));
 
     // Failover: kill the ACTIVE server process, expect recovery.
     final active = store.activeServerId;
-    expect(active, isNotEmpty);
+    expect(active, isNotEmpty,
+        reason:
+            'connect-diag no active server state=${store.connectionState} err=${store.lastError}');
     final aport = store.servers
         .firstWhere((s) => s.id == active)
         .port;
-    await _killPortOwner(aport);
+    // Kill the exact child this test spawned for that port. The old
+    // ss|grep|pid scrape could match a neighbouring port, needs ss
+    // installed, and never confirmed the process actually died
+    // before expecting failover.
+    final victim = ssByPort[aport];
+    expect(victim, isNotNull,
+        reason: 'connect-diag no spawned ss process for port $aport');
+    victim!.kill(ProcessSignal.sigterm);
+    await victim.exitCode.timeout(const Duration(seconds: 5),
+        onTimeout: () {
+      victim.kill(ProcessSignal.sigkill);
+      return victim.exitCode;
+    });
     var recovered = false;
     String? now;
     for (var i = 0; i < 30 && !recovered; i++) {
@@ -252,8 +360,12 @@ void main() {
           store.connectionState == 'connected';
     }
     expect(recovered, isTrue,
-        reason: 'failover did not move off $active (now=$now)');
-    expect(await tester.runAsync(() => _curlProxy(mixedPort)), 204);
+        reason:
+            'connect-diag failover did not move off $active (now=$now) state=${store.connectionState} err=${store.lastError}');
+    final code2 = await tester.runAsync(() => _curlProxyRetry(mixedPort)) ?? 0;
+    expect(code2, 204,
+        reason:
+            'connect-diag curl-after-failover=$code2 state=${store.connectionState} err=${store.lastError}');
     await settle(tester);
 
     // Disconnect through the REAL button; cleanup verified below.
@@ -279,7 +391,16 @@ Future<String> _singBox() async {
   if (await File(direct).exists()) return direct;
   final finder = Platform.isWindows ? 'where' : 'which';
   final res = await Process.run(finder, ['sing-box']);
-  return (res.stdout as String).trim();
+  // `where` can print several paths; Process.start('') on a miss
+  // fails with an opaque error far from the actual cause.
+  final first = (res.stdout as String)
+      .split(RegExp(r'\r?\n'))
+      .map((l) => l.trim())
+      .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+  if (first.isEmpty) {
+    throw StateError('connect-diag sing-box not found (lab-bin or PATH)');
+  }
+  return first;
 }
 
 Future<int> _curlProxy(int port) async {
@@ -301,12 +422,16 @@ Future<int> _curlProxy(int port) async {
   }
 }
 
-Future<void> _killPortOwner(int port) async {
-  final res = await Process.run(
-      'bash', ['-c', 'ss -tlnp 2>/dev/null | grep :$port']);
-  final out = res.stdout as String;
-  final m = RegExp(r'pid=(\d+)').firstMatch(out);
-  if (m != null) {
-    Process.killPid(int.parse(m.group(1)!));
+/// generate_204 through the proxy is the one external dependency in
+/// the drive; a single transient failure there should not fail the
+/// whole acceptance flow. A dead core still fails every attempt.
+Future<int> _curlProxyRetry(int port) async {
+  var code = 0;
+  for (var attempt = 0; attempt < 5 && code != 204; attempt++) {
+    if (attempt > 0) {
+      await Future.delayed(const Duration(seconds: 1));
+    }
+    code = await _curlProxy(port);
   }
+  return code;
 }
