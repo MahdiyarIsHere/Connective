@@ -111,8 +111,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "$HOME\.local\share\connective\lab-bin" | Out-Null
           Copy-Item C:\dist\connectived.exe "$HOME\.local\share\connective\lab-bin\connectived.exe" -Force
-          $sbdir = "$HOME\.local\share\connective\lab-bin\sing-box-$env:SINGBOX_VERSION-windows-amd64"
-          New-Item -ItemType Directory -Force -Path $sbdir | Out-Null
+          # Flat next to connectived.exe (TrustedBinary shipped layout).
+          $sbdir = "$HOME\.local\share\connective\lab-bin"
           Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v$env:SINGBOX_VERSION/sing-box-$env:SINGBOX_VERSION-windows-amd64.zip" -OutFile C:\sblab.zip
           $hash = (Get-FileHash C:\sblab.zip -Algorithm SHA256).Hash.ToLower()
           if ($hash -ne $env:SINGBOX_WINDOWS_SHA256) { throw "sing-box zip sha256 mismatch: $hash" }

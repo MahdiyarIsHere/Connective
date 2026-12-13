@@ -64,8 +64,9 @@ jobs:
           curl -sfL -o /tmp/sb.tar.gz \
             "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"
           echo "${SINGBOX_LINUX_SHA256}  /tmp/sb.tar.gz" | sha256sum -c -
-          mkdir -p ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64
-          tar -xzf /tmp/sb.tar.gz -C ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64 \
+          # Flat next to connectived: TrustedBinary (bug13) rejects
+          # a subdir corePath, which silently kept TUN on in the lab.
+          tar -xzf /tmp/sb.tar.gz -C ~/.local/share/connective/lab-bin \
             --strip-components=1
       - name: analyze
         working-directory: frontend
@@ -152,8 +153,9 @@ jobs:
           curl -sfL -o /tmp/sb.tar.gz \
             "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"
           echo "${SINGBOX_LINUX_SHA256}  /tmp/sb.tar.gz" | sha256sum -c -
-          mkdir -p ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64
-          tar -xzf /tmp/sb.tar.gz -C ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64 \
+          # Flat next to connectived: TrustedBinary (bug13) rejects
+          # a subdir corePath, which silently kept TUN on in the lab.
+          tar -xzf /tmp/sb.tar.gz -C ~/.local/share/connective/lab-bin \
             --strip-components=1
       - name: linux build deps + xvfb
         run: |

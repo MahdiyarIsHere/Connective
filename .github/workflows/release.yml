@@ -98,11 +98,12 @@ jobs:
         run: |
           mkdir -p ~/.local/share/connective/lab-bin
           cp /tmp/dist/connectived ~/.local/share/connective/lab-bin/connectived
-          mkdir -p ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64
-          tar -xzf /tmp/sb.tar.gz -C ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64 \
+          # Flat next to connectived: TrustedBinary (bug13) rejects
+          # a subdir corePath, which silently kept TUN on in the lab.
+          tar -xzf /tmp/sb.tar.gz -C ~/.local/share/connective/lab-bin \
             --strip-components=1
           test -x ~/.local/share/connective/lab-bin/connectived
-          test -x ~/.local/share/connective/lab-bin/sing-box-${SINGBOX_VERSION}-linux-amd64/sing-box
+          test -x ~/.local/share/connective/lab-bin/sing-box
 
       - name: frontend checks
         working-directory: frontend

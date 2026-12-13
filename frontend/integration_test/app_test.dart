@@ -265,11 +265,9 @@ Future<String> _singBox() async {
   final home = Platform.environment['HOME'] ??
       Platform.environment['USERPROFILE'] ??
       Directory.systemTemp.path;
-  final dir = Platform.isWindows
-      ? 'sing-box-1.14.1-windows-amd64'
-      : 'sing-box-1.14.1-linux-amd64';
+  // Flat next to connectived (TrustedBinary shipped-layout gate).
   final bin = Platform.isWindows ? 'sing-box.exe' : 'sing-box';
-  final direct = '$home/.local/share/connective/lab-bin/$dir/$bin';
+  final direct = '$home/.local/share/connective/lab-bin/$bin';
   if (await File(direct).exists()) return direct;
   final finder = Platform.isWindows ? 'where' : 'which';
   final res = await Process.run(finder, ['sing-box']);

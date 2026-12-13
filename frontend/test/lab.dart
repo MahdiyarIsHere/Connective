@@ -77,12 +77,14 @@ class Lab {
   String get daemonBin =>
       Platform.isWindows ? '$labBin/connectived.exe' : '$labBin/connectived';
 
+  // Flat next to the daemon: the daemon's TrustedBinary gate
+  // (bug13) only trusts binaries shipped next to connectived (or
+  // root-owned), so a versioned subdir corePath makes every
+  // settings.update in the lab reject — TUN stays on and every
+  // proxy-only connect fails. Mirror the shipped layout exactly.
   String get singBox {
-    final dir = Platform.isWindows
-        ? 'sing-box-1.14.1-windows-amd64'
-        : 'sing-box-1.14.1-linux-amd64';
     final bin = Platform.isWindows ? 'sing-box.exe' : 'sing-box';
-    return '$labBin/$dir/$bin';
+    return '$labBin/$bin';
   }
 
   // Pinned sing-box artifacts (keep in sync with .github/versions.env).
@@ -141,10 +143,11 @@ class Lab {
       } finally {
         client.close();
       }
-      final dest = Directory('$labBin/$dirName');
+      final dest = Directory(labBin);
       await dest.create(recursive: true);
       final r = isWin
-          ? await Process.run('tar', ['-xf', archiveFile.path, '-C', dest.path])
+          ? await Process.run('tar',
+              ['-xf', archiveFile.path, '-C', dest.path, '--strip-components=1'])
           : await Process.run(
               'tar', ['-xzf', archiveFile.path, '-C', dest.path, '--strip-components=1']);
       if (r.exitCode != 0) {
