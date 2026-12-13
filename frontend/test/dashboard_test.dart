@@ -23,6 +23,17 @@ void main() {
     await lab.start();
     store = AppStore();
     await store.boot(lab.sock);
+    // Point the daemon's outbound-verification probe at the lab's own
+    // HTTP server. The default probe (plus the daemon's hard-coded
+    // gstatic/cloudflare/example fallbacks, raced concurrently with
+    // first-success-wins) needs external DNS + egress through the
+    // loopback shadowsocks servers; where that is unavailable or
+    // slow, verifyOutbound fails, the daemon resets the machine,
+    // and the connect test sees a bare `disconnected` with no error
+    // even though the core and selected server are fine. The lab
+    // /sub endpoint answers 200 with a body, which the probe accepts,
+    // and the local primary wins the race before any external
+    // fallback can fail the connect.
     await store.updateSettings(store.settings.copyWith(
       tunEnabled: false,
       killSwitch: false,
@@ -31,6 +42,7 @@ void main() {
       corePath: lab.singBox,
       healthIntervalSec: 30,
       updateOnStart: false,
+      connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
     ));
   });
 
@@ -237,29 +249,68 @@ void main() {
     await tester.runAsync(() => store.selectServer(t2.id));
     await settle(tester);
 
-    // Connect from the dial.
+    // Regression guard: verification must probe the lab endpoint,
+    // not an external URL (see setUp). Losing this is what left the
+    // state stuck at `disconnected` after a failed verify.
+    expect(
+        store.settings.connectionTestUrl, 'http://127.0.0.1:${lab.subPort}/sub',
+        reason: 'connect-diag probe=${store.settings.connectionTestUrl}');
+
+    // Connect from the dial (scroll it into view first: a tap on an
+    // off-screen dial silently misses and the state never leaves
+    // `disconnected`).
+    await tester.ensureVisible(find.byKey(const Key('connect-button')));
+    await settle(tester);
     await tester.tap(find.byKey(const Key('connect-button')));
     var connected = false;
-    for (var i = 0; i < 15 && !connected; i++) {
+    // 30s, matching the app/store connect tests: core start +
+    // outbound verification legitimately outlasts 15s on slow or
+    // loaded runners (verify alone budgets 2x10s probe rounds).
+    for (var i = 0; i < 30 && !connected; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(seconds: 1)));
       await settle(tester);
       connected = store.connectionState == 'connected' ||
           store.connectionState == 'degraded';
     }
-    expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
+    if (!connected) {
+      // Carry the daemon's own reason in the failure (the reporter
+      // greps connect-diag lines; raw logs are not readable in CI).
+      try {
+        await tester.runAsync(() => store.refreshLogs());
+      } catch (_) {}
+      final lines = [
+        for (final e in store.logs)
+          if (e.message.contains('verification failed') ||
+              e.message.contains('no working path') ||
+              e.message.contains('connect failed'))
+            e.message,
+      ];
+      final first = lines.isEmpty ? '' : lines.first;
+      expect(connected, isTrue,
+          reason: 'connect-diag state=${store.connectionState} '
+              'err=${store.lastError} '
+              'probe=${store.settings.connectionTestUrl} '
+              '${first.length > 350 ? first.substring(0, 350) : first}');
+    }
     // The real backend connected to the SELECTED server, not AUTO.
-    expect(store.activeServerId, t2.id, reason: 'connect-diag active=${store.activeServerId} want=${t2.id} state=${store.connectionState}');
+    expect(store.activeServerId, t2.id,
+        reason:
+            'connect-diag active=${store.activeServerId} want=${t2.id} state=${store.connectionState}');
     expect(find.textContaining('Connected'), findsWidgets);
 
     // Disconnect from the same dial.
+    await tester.ensureVisible(find.byKey(const Key('connect-button')));
+    await settle(tester);
     await tester.tap(find.byKey(const Key('connect-button')));
     var gone = false;
-    for (var i = 0; i < 12 && !gone; i++) {
+    for (var i = 0; i < 20 && !gone; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(seconds: 1)));
       await settle(tester);
       gone = store.connectionState == 'disconnected';
     }
-    expect(gone, isTrue, reason: 'connect-diag gone state=${store.connectionState} err=${store.lastError}');
+    expect(gone, isTrue,
+        reason:
+            'connect-diag gone state=${store.connectionState} err=${store.lastError}');
     // Drain the disconnect RPC response (see selection test).
     await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));
     await settle(tester);
