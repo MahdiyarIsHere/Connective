@@ -105,11 +105,12 @@ class HoneyDialog extends StatelessWidget {
                         height: ConnectiveTheme.s32,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: t.surfaceHover,
+                          color: t.accentTint,
                           borderRadius:
                               BorderRadius.circular(ConnectiveTheme.rMd),
                         ),
-                        child: Icon(icon, size: ConnectiveTheme.s18, color: t.textSecondary),
+                        child: Icon(icon,
+                            size: ConnectiveTheme.s18, color: t.accent),
                       ),
                       const SizedBox(width: ConnectiveTheme.s12),
                       Expanded(
@@ -122,8 +123,8 @@ class HoneyDialog extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: t.body.copyWith(
-                                fontSize: ConnectiveTheme.fs16,
-                                fontWeight: FontWeight.w600,
+                                fontSize: ConnectiveTheme.fs18,
+                                fontWeight: FontWeight.w700,
                                 color: t.textPrimary,
                               ),
                             ),
@@ -150,7 +151,8 @@ class HoneyDialog extends StatelessWidget {
                     ],
                   ),
                 ),
-                Container(height: ConnectiveTheme.borderWidth, color: t.divider),
+                Container(
+                    height: ConnectiveTheme.borderWidth, color: t.divider),
                 Flexible(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(
@@ -162,8 +164,10 @@ class HoneyDialog extends StatelessWidget {
                     child: child,
                   ),
                 ),
-                Container(height: ConnectiveTheme.borderWidth, color: t.divider),
-                Padding(
+                Container(
+                    height: ConnectiveTheme.borderWidth, color: t.divider),
+                Container(
+                  color: t.surfaceHover,
                   padding: const EdgeInsets.fromLTRB(
                     ConnectiveTheme.s20,
                     ConnectiveTheme.s12,

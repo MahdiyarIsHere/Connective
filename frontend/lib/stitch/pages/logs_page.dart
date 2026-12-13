@@ -138,121 +138,119 @@ class _LogsPageState extends State<LogsPage> {
       title: 'Logs',
       state: widget.state,
       onNavigate: widget.onNavigate,
-      child: SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 1024 - 57),
-          child: Padding(
-            padding: const EdgeInsets.all(C.lg),
-            child: SizedBox(
-              height: 1024 - 57 - 32,
-              child: Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DarkTextField(
-                            controller: _search,
-                            hint: 'Filter logs',
-                            search: true,
-                            keyboardType: TextInputType.text,
-                            onChanged: (_) => _filterLogs(),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+        child: Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: DarkTextField(
+                      controller: _search,
+                      hint: 'Filter logs',
+                      search: true,
+                      keyboardType: TextInputType.text,
+                      onChanged: (_) => _filterLogs(),
+                    ),
+                  ),
+                  const SizedBox(width: C.md),
+                  _levelSelect(),
+                  const SizedBox(width: C.sm),
+                  _iconButton(Icons.refresh, 'Refresh logs',
+                      () => widget.state.onRefreshLogs?.call(),
+                      hoverBorderPrimary: true),
+                  const SizedBox(width: C.sm),
+                  _iconButton(Icons.content_copy_outlined, 'Copy logs',
+                      () => _copyLogs(visibleLogs),
+                      hoverBorderPrimary: true),
+                  const SizedBox(width: C.sm),
+                  _iconButton(Icons.delete_outline, 'Clear logs', _clearLogs,
+                      danger: true),
+                ],
+              ),
+              const SizedBox(height: C.md),
+              Row(
+                children: [
+                  Text('Secrets are redacted before they reach this view.',
+                      style: T.bodySm(color: context.palette.textSecondary)),
+                  const Spacer(),
+                  Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                          color: context.palette.success,
+                          shape: BoxShape.circle)),
+                  const SizedBox(width: C.xs),
+                  Text(
+                      (q.isNotEmpty || _level != 'all')
+                          ? 'Filtered · ${visibleLogs.length} entries'
+                          : 'Live · ${_rows.length} entries',
+                      style: T.monoSm(color: context.palette.textSecondary)),
+                ],
+              ),
+              const SizedBox(height: C.md),
+              Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(children: [
+                    for (final field in const [
+                      ('Time', 88.0),
+                      ('Level', 84.0),
+                      ('Message', 100.0)
+                    ])
+                      SizedBox(
+                          width: field.$2,
+                          child: Text(field.$1,
+                              style: T.labelLg(
+                                  color: context.palette.textSecondary))),
+                  ])),
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: context.palette.surfaceHover,
+                    borderRadius: BorderRadius.circular(C.rDefault),
+                    border: Border.all(color: context.palette.border),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(C.rDefault),
+                    child: (_cleared && _rows.isEmpty)
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(C.lg),
+                              child: Text('Log buffer cleared',
+                                  style: T.monoSm(
+                                      color: context.palette.textSecondary),
+                                  textAlign: TextAlign.center),
+                            ),
+                          )
+                        : ScrollbarTheme(
+                            data: ScrollbarThemeData(
+                              thumbColor: WidgetStateProperty.resolveWith(
+                                  (states) =>
+                                      states.contains(WidgetState.hovered)
+                                          ? context.palette.textTertiary
+                                          : context.palette.border),
+                              thickness: WidgetStateProperty.all(6),
+                              radius: const Radius.circular(6),
+                            ),
+                            child: Scrollbar(
+                              controller: _logScroll,
+                              child: ListView.separated(
+                                controller: _logScroll,
+                                itemCount: visibleLogs.length,
+                                separatorBuilder: (_, __) => Container(
+                                    height: 1, color: context.palette.border),
+                                itemBuilder: (context, i) =>
+                                    _logRow(visibleLogs[i]),
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: C.md),
-                        _levelSelect(),
-                        const SizedBox(width: C.sm),
-                        _iconButton(Icons.refresh, 'Refresh logs',
-                            () => widget.state.onRefreshLogs?.call(),
-                            hoverBorderPrimary: true),
-                        const SizedBox(width: C.sm),
-                        _iconButton(Icons.content_copy_outlined, 'Copy logs',
-                            () => _copyLogs(visibleLogs),
-                            hoverBorderPrimary: true),
-                        const SizedBox(width: C.sm),
-                        _iconButton(
-                            Icons.delete_outline, 'Clear logs', _clearLogs,
-                            danger: true),
-                      ],
-                    ),
-                    const SizedBox(height: C.md),
-                    Row(
-                      children: [
-                        Text(
-                            'Secrets are redacted before they reach this view.',
-                            style:
-                                T.bodySm(color: context.palette.textSecondary)),
-                        const Spacer(),
-                        Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                                color: context.palette.success,
-                                shape: BoxShape.circle)),
-                        const SizedBox(width: C.xs),
-                        Text(
-                            (q.isNotEmpty || _level != 'all')
-                                ? 'Filtered · ${visibleLogs.length} entries'
-                                : 'Live · ${_rows.length} entries',
-                            style:
-                                T.monoSm(color: context.palette.textSecondary)),
-                      ],
-                    ),
-                    const SizedBox(height: C.md),
-                    // log feed: flex-1 max-h-[680px] in the HTML
-                    SizedBox(
-                      height: 680,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: context.palette.bg.withValues(alpha: 0.70),
-                          borderRadius: BorderRadius.circular(C.rDefault),
-                          border: Border.all(color: context.palette.border),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(C.rDefault),
-                          child: (_cleared && _rows.isEmpty)
-                              ? Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(C.lg),
-                                    child: Text('Log buffer cleared',
-                                        style: T.monoSm(
-                                            color:
-                                                context.palette.textSecondary),
-                                        textAlign: TextAlign.center),
-                                  ),
-                                )
-                              : ScrollbarTheme(
-                                  data: ScrollbarThemeData(
-                                    thumbColor: WidgetStateProperty.resolveWith(
-                                        (states) =>
-                                            states.contains(WidgetState.hovered)
-                                                ? context.palette.textTertiary
-                                                : context.palette.border),
-                                    thickness: WidgetStateProperty.all(6),
-                                    radius: const Radius.circular(6),
-                                  ),
-                                  child: Scrollbar(
-                                    controller: _logScroll,
-                                    child: ListView.separated(
-                                      controller: _logScroll,
-                                      itemCount: visibleLogs.length,
-                                      separatorBuilder: (_, __) => Container(
-                                          height: 1,
-                                          color: context.palette.border),
-                                      itemBuilder: (context, i) =>
-                                          _logRow(visibleLogs[i]),
-                                    ),
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
-                    const Expanded(child: SizedBox.shrink()),
-                  ],
+                  ),
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -352,12 +350,14 @@ class _LogsPageState extends State<LogsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 56,
+            width: 76,
             child: Text(log.time,
                 style: T.monoSm(color: context.palette.textSecondary)),
           ),
           const SizedBox(width: C.md),
           Container(
+            width: 72,
+            alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
             decoration: BoxDecoration(
                 color: bg,

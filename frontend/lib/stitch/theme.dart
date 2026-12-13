@@ -42,7 +42,7 @@ abstract final class C {
   static const rSm = 6.0;
   static const rDefault = 8.0;
   static const rMd = 10.0;
-  static const rLg = 12.0;
+  static const rLg = 14.0;
 
   static const stateChange = Duration(milliseconds: 120);
   static const tabSlide = Duration(milliseconds: 200);
@@ -64,17 +64,17 @@ abstract final class T {
   static TextStyle displayLgMobile({required Color color}) =>
       _sg(20, 26, -0.25, FontWeight.w700, color);
   static TextStyle headlineLg({required Color color}) =>
-      _sg(20, 26, -0.25, FontWeight.w600, color);
+      _sg(21, 28, -0.45, FontWeight.w700, color);
   static TextStyle headlineMd({required Color color}) =>
-      _sg(16, 22, -0.15, FontWeight.w600, color);
+      _sg(17, 24, -0.3, FontWeight.w700, color);
   static TextStyle titleMd({required Color color}) =>
-      _inter(15, 21, 0, FontWeight.w600, color);
+      _inter(14, 20, 0, FontWeight.w600, color);
   static TextStyle bodyMd({required Color color}) =>
       _inter(14, 20, 0, FontWeight.w400, color);
   static TextStyle bodySm({required Color color}) =>
       _inter(13, 18, 0, FontWeight.w400, color);
   static TextStyle labelLg({required Color color}) =>
-      _inter(14, 20, 0, FontWeight.w500, color);
+      _inter(13, 18, 0, FontWeight.w600, color);
   static TextStyle labelSm({required Color color}) =>
       _inter(12, 16, 0.2, FontWeight.w500, color);
   static TextStyle monoLg({required Color color}) =>
@@ -112,7 +112,8 @@ abstract final class T {
           letterSpacing: ls,
           fontWeight: w,
           color: color,
-          fontFamily: 'JetBrains Mono',
+          fontFeatures: const [FontFeature.tabularFigures()],
+          fontFamily: 'Vazirmatn',
           fontFamilyFallback: _stitchMonoFallback);
 }
 

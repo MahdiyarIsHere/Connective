@@ -94,12 +94,12 @@ class _SettingsPageState extends State<SettingsPage> {
       state: widget.state,
       onNavigate: widget.onNavigate,
       child: SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 1024 - 57),
-          child: Padding(
-            padding: const EdgeInsets.all(C.lg),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 1024 - 57 - 32),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1480),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
               child: IntrinsicHeight(
                   child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -112,10 +112,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text('General & Startup',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
-                              const SizedBox(height: C.sm),
+                              const SectionHeading(
+                                  Icons.tune_rounded, 'General & Startup'),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   if (widget.state.onThemeChanged != null)
@@ -193,17 +192,19 @@ class _SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: C.md),
+                        const SizedBox(height: 18),
                         Panel(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Row(
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 8,
                                 children: [
-                                  Text('Proxy Core & Ports',
-                                      style: T.headlineMd(
-                                          color: context.palette.textPrimary)),
-                                  const Spacer(),
+                                  const SectionHeading(
+                                      Icons.lan_outlined, 'Proxy Core & Ports'),
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: C.sm, vertical: 2),
@@ -222,7 +223,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: C.sm),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   SettingRow(
@@ -300,7 +301,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: C.md),
+                  const SizedBox(width: 18),
                   Expanded(
                     // HTML: flex flex-col justify-between (Maintenance at bottom)
                     child: Column(
@@ -311,10 +312,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text('Subscriptions & Updates',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
-                              const SizedBox(height: C.sm),
+                              const SectionHeading(Icons.sync_rounded,
+                                  'Subscriptions & Updates'),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   SettingRow(
@@ -407,7 +407,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: C.md),
+                        const SizedBox(height: 18),
                         Panel(
                           danger: true,
                           child: Column(
@@ -416,7 +416,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               Text('Maintenance',
                                   style: T.headlineMd(
                                       color: context.palette.danger)),
-                              const SizedBox(height: C.sm),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   SettingRow(

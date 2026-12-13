@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'dart:ui' as dartui;
+import '../../widgets/connection_robot.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -119,8 +119,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
   double _bucketAngle = 20;
   Offset _bucketPos = const Offset(56, -34);
 
-  double _pupilR = 5;
-  String _mouthD = 'M-9 -102 Q0 -95 9 -102';
   String _armLd = 'M-42 -58 Q-68 -36 -58 -14';
   String _armRd = 'M42 -58 Q68 -36 58 -14';
   Offset _handL = const Offset(-58, -14);
@@ -262,8 +260,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     _bucketOpacity = 0;
     _bubble = '🦾 arms & legs!';
     _bubbleVisible = true;
-    _mouthD = 'M-9 -102 Q0 -94 9 -102';
-    _pupilR = 5;
 
     _limbScale = 0.05;
     _limbOpacity = 0;
@@ -287,8 +283,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     _mode = _Mode.scared;
     _brushOpacity = 0;
     _bubble = '😱 EEK!';
-    _mouthD = 'M-7 -100 Q0 -90 7 -100 Q0 -110 -7 -100';
-    _pupilR = 2.4;
     _armLd = 'M-42 -58 Q-70 -96 -54 -116';
     _handL = const Offset(-54, -116);
     _armRd = 'M42 -58 Q70 -96 54 -116';
@@ -550,8 +544,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
                           bucketOpacity: _bucketOpacity,
                           bucketPos: _bucketPos,
                           bucketAngle: _bucketAngle,
-                          pupilR: _pupilR,
-                          mouthD: _mouthD,
                           eyesX: _eyesX,
                         ),
                       ),
@@ -624,8 +616,6 @@ class _RoamPainter extends CustomPainter {
   final Offset brushPos;
   final double bucketOpacity, bucketAngle;
   final Offset bucketPos;
-  final double pupilR;
-  final String mouthD;
   final double eyesX;
 
   _RoamPainter({
@@ -649,8 +639,6 @@ class _RoamPainter extends CustomPainter {
     required this.bucketOpacity,
     required this.bucketAngle,
     required this.bucketPos,
-    required this.pupilR,
-    required this.mouthD,
     required this.eyesX,
   });
 
@@ -663,29 +651,7 @@ class _RoamPainter extends CustomPainter {
     canvas.scale(scale);
     canvas.translate(-65, -82);
 
-    Shader linear(Offset a, Offset b, List<Color> colors,
-            [List<double>? stops]) =>
-        dartui.Gradient.linear(
-            a,
-            b,
-            colors,
-            stops ??
-                List<double>.generate(
-                    colors.length, (i) => i / (colors.length - 1)));
-    final bodyPaint = Paint()
-      ..shader = linear(
-          const Offset(-62, -180),
-          const Offset(62, -56),
-          const [Color(0xFF43464C), Color(0xFF232529), Color(0xFF121315)],
-          const [0, .5, 1]);
-
-    // shadow ellipse (200,304) rx46
-    canvas.drawOval(
-        Rect.fromCenter(center: const Offset(200, 304), width: 92, height: 16),
-        Paint()
-          ..shader = dartui.Gradient.radial(const Offset(200, 304), 46,
-              const [Color(0xA6000000), Color(0x00000000)]));
-
+    final bodyPaint = Paint()..color = const Color(0xffdfedff);
     // rr-body transform
     canvas.save();
     if (sweatScale) {
@@ -806,107 +772,11 @@ class _RoamPainter extends CustomPainter {
       canvas.restore();
     }
 
-    // head translate(0,56)
-    canvas.save();
-    canvas.translate(0, 56);
-    canvas.drawLine(
-        const Offset(0, -176),
-        const Offset(0, -199),
-        Paint()
-          ..color = const Color(0xFF2C2E33)
-          ..strokeWidth = 3
-          ..strokeCap = StrokeCap.round);
-    canvas.drawCircle(
-        const Offset(0, -205),
-        13,
-        Paint()
-          ..shader = dartui.Gradient.radial(const Offset(0, -205), 13,
-              const [Color(0x8C44FF9C), Color(0x0044FF9C)]));
-    canvas.drawCircle(
-        const Offset(0, -205), 5.5, Paint()..color = const Color(0xFF44FF9C));
-    canvas.drawCircle(const Offset(-1.6, -206.6), 1.8,
-        Paint()..color = const Color(0xB3FFFFFF));
-    for (final ex in [-61.0, 61.0]) {
-      canvas.drawCircle(Offset(ex, -122), 9.5, bodyPaint);
-      canvas.drawCircle(
-          Offset(ex, -122),
-          9.5,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..color = const Color(0xFF08080A));
-    }
-    canvas.drawCircle(
-        const Offset(0, -118),
-        62,
-        Paint()
-          ..shader = linear(const Offset(0, -180), const Offset(0, -56),
-              const [Color(0xFF3D4046), Color(0xFF232529), Color(0xFF131416)]));
-    canvas.drawCircle(
-        const Offset(0, -118),
-        62,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4
-          ..color = const Color(0xFF08080A));
-    final outer = RRect.fromRectAndRadius(
-        const Rect.fromLTWH(-52, -162, 104, 70), const Radius.circular(33));
-    canvas.drawRRect(outer, Paint()..color = const Color(0xFF0A0A0C));
-    canvas.drawRRect(
-        outer,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..color = const Color(0xFF3A3D43).withValues(alpha: .7));
-    final inner = RRect.fromRectAndRadius(
-        const Rect.fromLTWH(-49, -159, 98, 64), const Radius.circular(30));
-    canvas.drawRRect(
-        inner,
-        Paint()
-          ..shader = linear(const Offset(0, -159), const Offset(0, -95),
-              const [Color(0xFF16171C), Color(0xFF030304)]));
-    canvas.save();
-    canvas.clipRRect(inner);
-    // eyes translate(eyesX,-127)
-    canvas.save();
-    canvas.translate(eyesX, -127);
-    for (final ex in [-21.0, 21.0]) {
-      canvas.save();
-      canvas.translate(ex, 0);
-      canvas.drawOval(
-          Rect.fromCenter(center: Offset.zero, width: 35, height: 39),
-          Paint()
-            ..shader = dartui.Gradient.radial(
-                const Offset(-1.75, -3.9),
-                13.65,
-                const [Color(0xFFFDFDF8), Color(0xFFE4E5DE), Color(0xFFA9ABA6)],
-                const [0, .5, 1]));
-      canvas.drawCircle(
-          Offset.zero,
-          11,
-          Paint()
-            ..shader = dartui.Gradient.radial(
-                Offset.zero,
-                11,
-                const [Color(0xFF06431F), Color(0xFF3DF28F), Color(0xFF050505)],
-                const [0, .5, 1]));
-      canvas.drawCircle(
-          Offset.zero, pupilR, Paint()..color = const Color(0xFF060706));
-      canvas.drawCircle(const Offset(-3.5, -4.5), 2.6,
-          Paint()..color = const Color(0xE6FFFFFF));
-      canvas.restore();
-    }
+    canvas.translate(-85, -126);
+    BlobPainter(sweatScale ? RobotPose.disconnected : RobotPose.connected, 0,
+            Offset(eyesX / 4, 0), 1, sweatScale)
+        .paint(canvas, const Size.square(170));
     canvas.restore();
-    // mouth
-    canvas.drawPath(
-        _svgPath(mouthD),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..strokeCap = StrokeCap.round
-          ..color = const Color(0xFF44FF9C));
-    canvas.restore();
-    canvas.restore(); // head
-
-    canvas.restore(); // body
   }
 
   @override

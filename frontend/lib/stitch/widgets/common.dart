@@ -184,7 +184,7 @@ class Panel extends StatelessWidget {
   const Panel(
       {super.key,
       required this.child,
-      this.padding = const EdgeInsets.all(C.lg),
+      this.padding = const EdgeInsets.all(20),
       this.danger = false});
 
   @override
@@ -195,45 +195,49 @@ class Panel extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: context.palette.surface,
-        borderRadius: BorderRadius.circular(C.rMd),
+        borderRadius: BorderRadius.circular(C.rLg),
+        boxShadow: [
+          BoxShadow(
+              color: context.palette.scrim.withValues(
+                  alpha: Theme.of(context).brightness == Brightness.dark
+                      ? .13
+                      : .035),
+              offset: const Offset(0, 3),
+              blurRadius: 10)
+        ],
         border: Border.all(color: borderColor),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(C.rMd),
+        borderRadius: BorderRadius.circular(C.rLg),
         child: Padding(padding: padding, child: child),
       ),
     );
   }
 }
 
-/// Inner recessed group: bg-surface-dim/55 border-on-surface/10 rounded,
-/// rows divided by divide-on-surface/10.
+class SectionHeading extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  const SectionHeading(this.icon, this.title, {super.key});
+  @override
+  Widget build(BuildContext context) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 19, color: context.palette.textSecondary),
+        const SizedBox(width: 10),
+        Text(title, style: T.headlineMd(color: context.palette.textPrimary)),
+      ]);
+}
+
 class InnerGroup extends StatelessWidget {
   final List<Widget> children;
-  final double opacity;
-  const InnerGroup({super.key, required this.children, this.opacity = 0.55});
-
+  const InnerGroup({super.key, required this.children});
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: context.palette.bg.withValues(alpha: opacity),
-        borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(C.rDefault),
-        child: Column(
-          children: [
-            for (var i = 0; i < children.length; i++) ...[
-              if (i > 0) Container(height: 1, color: context.palette.border),
-              children[i],
-            ],
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Column(children: [
+        for (final row in children) ...[
+          Divider(height: 1, color: context.palette.border),
+          row
+        ],
+      ]);
 }
 
 /// Title + subtitle pair used in every settings/routing row.
@@ -283,7 +287,7 @@ class SettingRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.all(C.md),
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 2),
       child: Row(
         children: [
           if (icon != null) ...[
@@ -726,58 +730,29 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                         Row(
                           children: [
                             Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: context.palette.accentTint,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                    color: context.palette.accent
-                                        .withValues(alpha: 0.40)),
-                              ),
-                              alignment: Alignment.center,
-                              child: Icon(Icons.all_inclusive,
-                                  size: 18, color: context.palette.accent),
-                            ),
+                                width: 38,
+                                height: 38,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                    color: context.palette.accent,
+                                    borderRadius: BorderRadius.circular(12)),
+                                child: Icon(Icons.all_inclusive_rounded,
+                                    size: 23, color: context.palette.onAccent)),
                             SizedBox(width: C.md * t),
                             Expanded(
-                              child: Opacity(
-                                opacity: t,
-                                child: Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text('Connective',
-                                          style: T.headlineMd(
-                                              color:
-                                                  context.palette.textPrimary),
-                                          softWrap: false,
-                                          overflow: TextOverflow.clip),
-                                    ),
-                                    const SizedBox(width: C.md),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: C.sm, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: context.palette.surfaceHover,
-                                        borderRadius:
-                                            BorderRadius.circular(C.rSm),
-                                        border: Border.all(
-                                            color: context.palette.border),
-                                      ),
-                                      child: Text('v6.0',
-                                          style: T.monoSm(
-                                              color: context
-                                                  .palette.textSecondary)),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
+                                child: Opacity(
+                                    opacity: t,
+                                    child: Text('Connective',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.clip,
+                                        style: T.headlineMd(
+                                            color:
+                                                context.palette.textPrimary)))),
                           ],
                         ),
                         const SizedBox(height: C.xl),
                         for (var i = 0; i < navEntries.length; i++) ...[
-                          if (i > 0) const SizedBox(height: C.xs),
+                          if (i > 0) const SizedBox(height: C.sm),
                           _NavItem(
                             entry: navEntries[i],
                             active: i == widget.currentIndex,
@@ -928,7 +903,7 @@ class _NavItem extends StatelessWidget {
             child: AnimatedContainer(
               duration: C.stateChange,
               curve: C.easeStateChange,
-              padding: const EdgeInsets.all(C.sm),
+              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 9),
               decoration: BoxDecoration(
                 color: active
                     ? context.palette.accentTint
@@ -936,10 +911,7 @@ class _NavItem extends StatelessWidget {
                         ? context.palette.surfaceHover.withValues(alpha: 0.70)
                         : Colors.transparent),
                 borderRadius: BorderRadius.circular(C.rDefault),
-                border: Border.all(
-                    color: active
-                        ? context.palette.accentBorder
-                        : Colors.transparent),
+                border: Border.all(color: Colors.transparent),
               ),
               child: Row(
                 children: [
@@ -1092,80 +1064,31 @@ class ConnectiveHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: C.xl, vertical: C.md),
-      decoration: BoxDecoration(
-        color: context.palette.surface,
-        border: Border(bottom: BorderSide(color: context.palette.border)),
-      ),
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
       child: Row(
         children: [
           Text(title, style: T.headlineLg(color: context.palette.textPrimary)),
-          const SizedBox(width: C.md),
-          Container(width: 1, height: 20, color: context.palette.border),
-          const SizedBox(width: C.md),
+          const SizedBox(width: 20),
           Expanded(
-            child: ListenableBuilder(
-              listenable: state,
-              builder: (context, _) {
-                final s = state;
-                return Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: C.md, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: s.isConnected
-                            ? context.palette.success.withValues(alpha: 0.20)
-                            : context.palette.neutralChip,
-                        borderRadius: BorderRadius.circular(C.rSm),
-                        border: Border.all(
-                          color: s.isConnected
-                              ? context.palette.success.withValues(alpha: 0.40)
-                              : context.palette.border,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: s.isConnected
-                                  ? context.palette.success
-                                  : Colors.transparent,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: C.xs),
-                          Text(
-                            s.isConnected ? 'Protected' : 'Disconnected',
-                            style: T.monoSm(
-                                color: s.isConnected
-                                    ? context.palette.success
-                                    : context.palette.textSecondary),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: C.sm),
-                    Flexible(
-                      child: Text(
-                        s.isConnected
-                            ? '${s.activeNode} · ${s.activeMs}'
-                            : '${s.activeNode} · Standby',
-                        style: T.monoMd(color: context.palette.textPrimary),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-          const Spacer(),
+              child: ListenableBuilder(
+                  listenable: state,
+                  builder: (context, _) => Row(children: [
+                        Icon(Icons.circle,
+                            size: 7,
+                            color: state.isConnected
+                                ? context.palette.success
+                                : context.palette.textTertiary),
+                        const SizedBox(width: 7),
+                        Flexible(
+                            child: Text(
+                                state.isConnected
+                                    ? 'Protected · ${state.activeNode} · ${state.activeMs}'
+                                    : 'Disconnected · ${state.activeNode}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: T.bodySm(
+                                    color: context.palette.textSecondary))),
+                      ]))),
           for (final w in leadingActions) ...[w, const SizedBox(width: C.sm)],
           TunPill(state: state),
         ],

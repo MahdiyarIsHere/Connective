@@ -183,12 +183,12 @@ class _RoutingPageState extends State<RoutingPage> {
       state: widget.state,
       onNavigate: widget.onNavigate,
       child: SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 1024 - 57),
-          child: Padding(
-            padding: const EdgeInsets.all(C.lg),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 1024 - 57 - 32),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1480),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
               child: IntrinsicHeight(
                   child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -202,10 +202,9 @@ class _RoutingPageState extends State<RoutingPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Routing mode',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
-                              const SizedBox(height: C.sm),
+                              const SectionHeading(
+                                  Icons.alt_route_rounded, 'Routing mode'),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   RadioOption(
@@ -243,10 +242,9 @@ class _RoutingPageState extends State<RoutingPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('TUN',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
-                              const SizedBox(height: C.sm),
+                              const SectionHeading(
+                                  Icons.shield_outlined, 'TUN'),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   SettingRow(
@@ -302,10 +300,8 @@ class _RoutingPageState extends State<RoutingPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text('DNS',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
-                              const SizedBox(height: C.sm),
+                              const SectionHeading(Icons.dns_outlined, 'DNS'),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   RadioOption(
@@ -328,10 +324,10 @@ class _RoutingPageState extends State<RoutingPage> {
                                 ],
                               ),
                               const SizedBox(height: C.sm),
-                              Text('Kill switch',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
-                              const SizedBox(height: C.sm),
+                              const SectionHeading(
+                                  Icons.power_settings_new_rounded,
+                                  'Kill switch'),
+                              const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
                                   SettingRow(
@@ -380,9 +376,8 @@ class _RoutingPageState extends State<RoutingPage> {
                         children: [
                           Row(
                             children: [
-                              Text('Split tunneling',
-                                  style: T.headlineMd(
-                                      color: context.palette.textPrimary)),
+                              const SectionHeading(
+                                  Icons.call_split_rounded, 'Split tunneling'),
                               const Spacer(),
                               Container(
                                 padding: const EdgeInsets.symmetric(

@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 
 import '../../l10n/l10n_ext.dart';
 import '../state.dart';
@@ -12,7 +10,7 @@ import '../widgets/bento.dart';
 import '../widgets/common.dart';
 import '../widgets/flags.dart';
 import '../widgets/roaming_robot.dart';
-import '../widgets/robot.dart';
+import '../../widgets/connection_robot.dart';
 import '../widgets/traffic_chart.dart';
 
 class _Server {
@@ -73,7 +71,7 @@ class _DashboardPageState extends State<DashboardPage> {
   // its thumb drags the page instead of this list.
   final ScrollController _serverScroll = ScrollController();
   final ValueNotifier<Offset?> _pointer = ValueNotifier<Offset?>(null);
-  final GlobalKey<VpnRobotState> _robotKey = GlobalKey();
+  final GlobalKey<ConnectionRobotState> _robotKey = GlobalKey();
   final GlobalKey<RoamingRobotOverlayState> _roamingKey = GlobalKey();
   final GlobalKey _dialKey = GlobalKey();
   final Map<String, GlobalKey> _panelKeys = {
@@ -87,17 +85,17 @@ class _DashboardPageState extends State<DashboardPage> {
         id: 'connection',
         title: 'Connection',
         defaultSpan: 5,
-        defaultHeight: 384),
+        defaultHeight: 352),
     BentoItemState(
         id: 'traffic',
         title: 'Live Traffic',
         defaultSpan: 7,
-        defaultHeight: 384),
+        defaultHeight: 352),
     // No suggestion/quick-switch panel: manual selection lives in the
     // Servers panel (subscriptions + manual servers). Servers takes
     // the full second row.
     BentoItemState(
-        id: 'servers', title: 'Servers', defaultSpan: 12, defaultHeight: 432),
+        id: 'servers', title: 'Servers', defaultSpan: 12, defaultHeight: 454),
   ]);
 
   // live traffic stats (initial HTML values)
@@ -123,9 +121,7 @@ class _DashboardPageState extends State<DashboardPage> {
   // HTML initial hint is 'Connected — click to disconnect' (static DOM);
   // the JS renderConnectionState() rewrite to 'click button to ...'
   // only happens after the first toggle / node switch.
-  bool _hintButtonWord = false;
   Timer? _toggleTimer;
-  String? _connectingHint;
 
   // servers
   final List<_Server> _demoServers = [
@@ -169,6 +165,7 @@ class _DashboardPageState extends State<DashboardPage> {
   double _lidDeg = 0;
   String? _dialBubble;
   bool _sweat = false;
+  bool _dialFocus = false;
   bool _dialHovered = false;
   bool _dialPressed = false;
 
@@ -209,12 +206,11 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   void _toggleConnection() {
-    if (_toggling) return;
+    if (_toggling || s.toggling) return;
     // Live: the store owns the state machine; the robot press is the
     // only local feedback (connecting chrome comes from robotMode).
     if (s.onToggleConnection != null) {
       _robotKey.currentState?.press();
-      _hintButtonWord = true;
       s.onToggleConnection!();
       return;
     }
@@ -222,7 +218,6 @@ class _DashboardPageState extends State<DashboardPage> {
     _robotKey.currentState?.press();
     setState(() {
       s.robotMode = RobotMode.connecting;
-      _connectingHint = s.isConnected ? 'Disconnecting...' : 'Connecting...';
     });
     s.poke();
     _toggleTimer = Timer(const Duration(milliseconds: 480), () {
@@ -230,13 +225,11 @@ class _DashboardPageState extends State<DashboardPage> {
       _toggling = false;
       final next = !s.isConnected;
       setState(() {
-        _connectingHint = null;
         if (!next) {
           _statDown = '0.0 KB/s';
           _statUp = '0.0 KB/s';
         }
       });
-      _hintButtonWord = true;
       s.isConnected = next;
       s.robotMode = next ? RobotMode.connected : RobotMode.disconnected;
       s.poke();
@@ -244,7 +237,6 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   void _switchToNode(String name, String ms, String flag, {String id = ''}) {
-    _hintButtonWord = true;
     if (id.isNotEmpty && s.onServerConnect != null) {
       s.onServerConnect!(id);
       return;
@@ -255,34 +247,6 @@ class _DashboardPageState extends State<DashboardPage> {
 
   String get _modeHelperText {
     return 'Manual — ${s.activeNode} pinned';
-  }
-
-  String get _orbHintText {
-    if (s.isLive) {
-      if (s.toggling) {
-        return s.busyDisconnecting ? 'Disconnecting...' : 'Connecting...';
-      }
-      return s.isConnected
-          ? 'Connected — click button to disconnect'
-          : 'Disconnected — click button to connect';
-    }
-    if (_connectingHint != null) return _connectingHint!;
-    if (!_hintButtonWord) return 'Connected — click to disconnect';
-    return s.isConnected
-        ? 'Connected — click button to disconnect'
-        : 'Disconnected — click button to connect';
-  }
-
-  Color get _orbHintColor {
-    if (_connectingHint != null) {
-      // JS only changes text during connecting; class from last render stays.
-      return s.isConnected
-          ? context.palette.success
-          : context.palette.textSecondary;
-    }
-    return s.isConnected
-        ? context.palette.success
-        : context.palette.textSecondary;
   }
 
   void _pingAll() {
@@ -464,7 +428,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 child: SingleChildScrollView(
                   key: const Key('dash-scroll'),
                   child: Padding(
-                    padding: const EdgeInsets.all(C.lg),
+                    padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -718,254 +682,244 @@ class _DashboardPageState extends State<DashboardPage> {
 
   // ---------------------------------------------------------------- connection
   Widget _connectionPanel() {
+    final t = context.palette;
     return _panelWithKey(
-      'connection',
-      Panel(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _dial(),
-                const SizedBox(width: C.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          FlagView(code: s.activeFlag, width: 24),
-                          const SizedBox(width: C.sm),
-                          Expanded(
-                              child: Text(s.activeNode,
+        'connection',
+        Panel(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _dial()),
+                  Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 12),
+                      child: Row(children: [
+                        FlagView(code: s.activeFlag, width: 30),
+                        const SizedBox(width: 12),
+                        Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              Text(s.activeNode,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: T.headlineLg(
-                                      color: context.palette.textPrimary))),
-                          _latencyChip(),
-                        ],
-                      ),
-                      const SizedBox(height: C.sm),
-                      Text(
-                          s.isLive
-                              ? s.activeProtocolLine
-                              : 'VLESS / REALITY · EU-West',
-                          style:
-                              T.monoMd(color: context.palette.textSecondary)),
-                      const SizedBox(height: C.sm),
-                      Text(_orbHintText, style: T.bodySm(color: _orbHintColor)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: C.md),
-            Container(height: 1, color: context.palette.border),
-            const SizedBox(height: C.md),
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Server selection',
-                          style: T.titleMd(color: context.palette.textPrimary)),
-                      Text(_modeHelperText,
-                          style:
-                              T.bodySm(color: context.palette.textSecondary)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
+                                  style: T.headlineMd(color: t.textPrimary)),
+                              Text(
+                                  s.isLive
+                                      ? s.activeProtocolLine
+                                      : 'VLESS / REALITY · EU-West',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: T.bodySm(color: t.textSecondary)),
+                            ])),
+                        const SizedBox(width: 8),
+                        _latencyChip(),
+                      ])),
+                ])));
   }
 
   Widget _latencyChip() {
-    return HoverBuilder(
-      builder: (context, hovered) {
-        return Stack(
-          clipBehavior: Clip.none,
+    return Tooltip(
+      preferBelow: false,
+      message:
+          "Latency Breakdown\n${s.isLive ? s.latencyBreakdownText : 'TCP: 42 ms · TLS: 55 ms'}",
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.xs),
+        decoration: BoxDecoration(
+          color: context.palette.surfaceHover.withValues(alpha: 0.80),
+          borderRadius: BorderRadius.circular(C.rSm),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: C.md, vertical: C.xs),
+              width: 8,
+              height: 8,
               decoration: BoxDecoration(
-                color: context.palette.surfaceHover.withValues(alpha: 0.80),
-                borderRadius: BorderRadius.circular(C.rSm),
-                border: Border.all(color: context.palette.border),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                        color: s.isConnected
-                            ? context.palette.success
-                            : context.palette.textTertiary,
-                        shape: BoxShape.circle),
-                  ),
-                  const SizedBox(width: C.xs),
-                  Text(s.activeMs,
-                      style: T.monoMd(
-                          color: s.isConnected
-                              ? context.palette.success
-                              : context.palette.textSecondary)),
-                ],
-              ),
+                  color: s.isConnected
+                      ? context.palette.success
+                      : context.palette.textTertiary,
+                  shape: BoxShape.circle),
             ),
-            if (hovered)
-              Positioned(
-                right: 0,
-                top: 34,
-                child: Container(
-                  width: 192,
-                  padding: const EdgeInsets.all(C.sm),
-                  decoration: BoxDecoration(
-                    color: context.palette.neutralChip.withValues(alpha: 0.95),
-                    borderRadius: BorderRadius.circular(C.rDefault),
-                    border: Border.all(
-                        color: context.palette.textPrimary
-                            .withValues(alpha: 0.15)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('Latency Breakdown',
-                          style: T.labelSm(color: context.palette.textPrimary)),
-                      const SizedBox(height: 2),
-                      Text(
-                          s.isLive
-                              ? s.latencyBreakdownText
-                              : 'TCP: 42 ms · TLS: 55 ms',
-                          style:
-                              T.monoSm(color: context.palette.textSecondary)),
-                    ],
-                  ),
-                ),
-              ),
+            const SizedBox(width: C.xs),
+            Text(s.activeMs,
+                style: T.monoMd(
+                    color: s.isConnected
+                        ? context.palette.success
+                        : context.palette.textSecondary)),
           ],
-        );
-      },
+        ),
+      ),
     );
   }
 
   Widget _dial() {
-    final mode = s.robotMode;
-    final borderColor =
-        _dialHovered ? context.palette.accent : context.palette.border;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _dialHovered = true),
-      onExit: (_) => setState(() => _dialHovered = false),
-      child: Focus(
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent &&
-              (event.logicalKey == LogicalKeyboardKey.enter ||
-                  event.logicalKey == LogicalKeyboardKey.space)) {
-            _toggleConnection();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: GestureDetector(
-          key: const Key('connect-button'),
-          onTap: _toggleConnection,
-          onTapDown: (_) => setState(() => _dialPressed = true),
-          onTapUp: (_) => setState(() => _dialPressed = false),
-          onTapCancel: () => setState(() => _dialPressed = false),
-          onLongPress: () => _roamingKey.currentState?.triggerEscape(),
-          child: AnimatedScale(
-            scale: _dialPressed ? 0.97 : (_dialHovered ? 1.02 : 1),
-            duration: C.stateChange,
-            curve: C.easeStateChange,
-            child: Padding(
-              padding: EdgeInsets.only(top: _dialPressed ? 1 : 0),
-              child: AnimatedContainer(
-                key: _dialKey,
+    final busy = s.toggling || _toggling;
+    final connected = s.isConnected;
+    final action = busy
+        ? ((s.isLive ? s.busyDisconnecting : connected)
+            ? 'Disconnecting…'
+            : 'Connecting…')
+        : connected
+            ? 'Disconnect'
+            : 'Connect';
+    final pose = switch (s.robotMode) {
+      RobotMode.connected => RobotPose.connected,
+      RobotMode.connecting => RobotPose.connecting,
+      RobotMode.disconnected => RobotPose.disconnected
+    };
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ink = dark ? const Color(0xff202f45) : const Color(0xff192e4c);
+    final button = Semantics(
+        button: true,
+        enabled: !busy,
+        label: '$action · ${s.activeNode}',
+        excludeSemantics: true,
+        onTap: busy ? null : _toggleConnection,
+        child: FocusableActionDetector(
+          enabled: !busy,
+          mouseCursor:
+              busy ? SystemMouseCursors.progress : SystemMouseCursors.click,
+          onShowFocusHighlight: (value) => setState(() => _dialFocus = value),
+          onShowHoverHighlight: (value) => setState(() => _dialHovered = value),
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
+              _toggleConnection();
+              return null;
+            })
+          },
+          child: GestureDetector(
+            key: const Key('connect-button'),
+            behavior: HitTestBehavior.opaque,
+            onTap: busy ? null : _toggleConnection,
+            onTapDown: (_) => setState(() => _dialPressed = true),
+            onTapUp: (_) => setState(() => _dialPressed = false),
+            onTapCancel: () => setState(() => _dialPressed = false),
+            onLongPress: () => _roamingKey.currentState?.triggerEscape(),
+            child: AnimatedScale(
+                scale: _dialPressed ? .96 : 1,
                 duration: C.stateChange,
-                curve: C.easeStateChange,
-                width: 136,
-                height: 136,
-                padding: const EdgeInsets.all(C.sm),
-                decoration: BoxDecoration(
-                  color: context.palette.accentTint,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: borderColor),
-                ),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
+                child: AnimatedContainer(
+                    key: _dialKey,
+                    duration: C.stateChange,
+                    decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: context.palette.surface,
-                        border: Border.all(color: context.palette.border),
-                      ),
-                      child: Stack(
-                        fit: StackFit.expand,
+                        color: _dialHovered
+                            ? const Color(0xff19365b)
+                            : const Color(0xff10223c),
+                        border: Border.all(
+                            width: 2,
+                            color: _dialFocus
+                                ? Colors.white
+                                : connected
+                                    ? const Color(0xff68dfbb)
+                                    : const Color(0xff80b7ff))),
+                    child: Stack(
+                        clipBehavior: Clip.none,
+                        alignment: Alignment.center,
                         children: [
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: VpnRobot(
-                                key: _robotKey,
-                                mode: mode,
-                                pointerGlobal: _pointer,
-                                bentoEvents: s.bentoEvent,
-                                sweatVisible: _sweat,
-                                opacity: _dialHidden ? 0 : 1,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_dialBubble != null)
-                      Positioned(
-                        top: -12,
-                        left: 0,
-                        right: 0,
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: context.palette.neutralChip,
-                              borderRadius: BorderRadius.circular(C.rDefault),
-                              border: Border.all(
-                                  color: context.palette.accent
-                                      .withValues(alpha: 0.40)),
-                            ),
-                            child: Text(_dialBubble!,
-                                style: T.monoSm(
-                                    color: context.palette.textPrimary)),
-                          ),
-                        ),
-                      ),
-                    Positioned(
-                      bottom: -4,
-                      right: -8,
-                      child: IgnorePointer(
-                          child:
-                              DialToolbox(open: _toolboxOpen, lidDeg: _lidDeg)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+                          Positioned.fill(
+                              child: Padding(
+                                  padding: const EdgeInsets.all(5),
+                                  child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                              color: Colors.white12))))),
+                          Positioned.fill(
+                              child: FractionallySizedBox(
+                                  widthFactor: .74,
+                                  heightFactor: .74,
+                                  alignment: const Alignment(0, -.58),
+                                  child: Opacity(
+                                      opacity: _dialHidden ? 0 : 1,
+                                      child: ConnectionRobot(
+                                          key: _robotKey,
+                                          pose: pose,
+                                          pointer: _pointer,
+                                          events: s.bentoEvent,
+                                          sweat: _sweat)))),
+                          Align(
+                              alignment: const Alignment(0, .67),
+                              child: FractionallySizedBox(
+                                  widthFactor: .61,
+                                  child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
+                                                Icons
+                                                    .power_settings_new_rounded,
+                                                size: 15,
+                                                color: Colors.white),
+                                            const SizedBox(width: 5),
+                                            Text(action,
+                                                style: T.labelLg(
+                                                    color: Colors.white))
+                                          ])))),
+                          if (_dialBubble != null)
+                            Positioned(
+                                top: -10,
+                                left: 0,
+                                right: 0,
+                                child: Center(
+                                    child: Text(_dialBubble!,
+                                        style: T.monoSm(color: Colors.white)))),
+                          Positioned(
+                              bottom: 0,
+                              right: 0,
+                              child: IgnorePointer(
+                                  child: DialToolbox(
+                                      open: _toolboxOpen, lidDeg: _lidDeg))),
+                        ]))),
           ),
-        ),
-      ),
-    );
+        ));
+    return Container(
+        padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
+        decoration:
+            BoxDecoration(color: ink, borderRadius: BorderRadius.circular(11)),
+        child: Row(children: [
+          Expanded(
+              child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(children: [
+                      Icon(
+                          connected
+                              ? Icons.verified_user_outlined
+                              : Icons.shield_outlined,
+                          color: connected
+                              ? const Color(0xff68ebc2)
+                              : const Color(0xffbcd3f4),
+                          size: 17),
+                      const SizedBox(width: 7),
+                      Text('Connection',
+                          style: T.labelLg(color: const Color(0xffbcd3f4)))
+                    ])),
+                const SizedBox(height: 8),
+                FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(connected ? 'Connected' : 'Disconnected',
+                        style: T.headlineLg(color: Colors.white))),
+                Text(_modeHelperText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: T.bodySm(color: const Color(0xffc0cee0))),
+              ])),
+          const SizedBox(width: 8),
+          Expanded(
+              child: Center(
+                  child: ConstrainedBox(
+                      constraints:
+                          const BoxConstraints(maxHeight: 200, maxWidth: 200),
+                      child: AspectRatio(aspectRatio: 1, child: button)))),
+        ]));
   }
 
   // ------------------------------------------------------------------- traffic
@@ -979,68 +933,33 @@ class _DashboardPageState extends State<DashboardPage> {
           children: [
             LayoutBuilder(
               builder: (context, constraints) {
-                // Narrow panel: dot-only legends + ellipsized title
-                // instead of overflowing the header row.
-                final showLegendLabels = constraints.maxWidth >= 520;
-                return Row(
-                  children: [
-                    Flexible(
-                      child: Text('Live Traffic',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              T.headlineMd(color: context.palette.textPrimary)),
-                    ),
-                    const SizedBox(width: C.sm),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: C.sm, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: s.isConnected
-                            ? context.palette.success.withValues(alpha: 0.20)
-                            : context.palette.neutralChip,
-                        borderRadius: BorderRadius.circular(C.rSm),
-                        border: Border.all(
-                            color: s.isConnected
-                                ? context.palette.success
-                                    .withValues(alpha: 0.30)
-                                : context.palette.border),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                                color: s.isConnected
-                                    ? context.palette.success
-                                    : context.palette.textTertiary,
-                                shape: BoxShape.circle),
-                          ),
-                          const SizedBox(width: C.xs),
-                          Text(s.isConnected ? 'Live' : 'Paused',
-                              style: T.monoSm(
-                                  color: s.isConnected
-                                      ? context.palette.success
-                                      : context.palette.textSecondary)),
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    _legendDot(context.palette.success, 'Upload',
-                        showLabel: showLegendLabels),
-                    SizedBox(width: showLegendLabels ? C.lg : C.sm),
-                    _legendDot(context.palette.chartDown, 'Download',
-                        showLabel: showLegendLabels),
+                final t = context.palette;
+                return Row(children: [
+                  const Expanded(
+                      child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: SectionHeading(
+                                  Icons.show_chart_rounded, 'Live Traffic')))),
+                  if (constraints.maxWidth > 600) ...[
+                    _legendDot(t.chartDown, 'Download'),
+                    const SizedBox(width: 16),
+                    _legendDot(t.chartUp, 'Upload'),
+                    const SizedBox(width: 18),
                   ],
-                );
+                  Text(s.isConnected ? 'Live' : 'Paused',
+                      style: T.labelSm(
+                          color: s.isConnected ? t.success : t.textSecondary)),
+                ]);
               },
             ),
-            const SizedBox(height: C.md),
-            _statCards(),
-            const SizedBox(height: C.md),
+            const SizedBox(height: 16),
             Expanded(child: _chartBox()),
+            const SizedBox(height: 16),
+            Divider(height: 1, color: context.palette.border),
+            const SizedBox(height: 14),
+            _statCards(),
           ],
         ),
       ),
@@ -1063,31 +982,21 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  Widget _statCard(String label, String value, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
-      decoration: BoxDecoration(
-        color: context.palette.bg.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: T.labelSm(color: context.palette.textSecondary)),
-          Text(value,
-              style: T.headlineMd(color: color),
-              overflow: TextOverflow.ellipsis),
-        ],
-      ),
-    );
-  }
+  Widget _statCard(String label, String value, Color color) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(label, style: T.bodySm(color: context.palette.textSecondary)),
+            const SizedBox(height: 2),
+            FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(value, style: T.monoLg(color: color))),
+          ]);
 
   Widget _statCards() {
     final cards = [
       _statCard('Downlink', _downText, context.palette.chartDown),
-      _statCard('Uplink', _upText, context.palette.success),
+      _statCard('Uplink', _upText, context.palette.chartUp),
       _statCard('Session', s.isLive ? s.sessionText : '1.82 GB',
           context.palette.textPrimary),
       _statCard('Uptime', s.isLive ? s.uptimeText : '1h 09m',
@@ -1099,14 +1008,17 @@ class _DashboardPageState extends State<DashboardPage> {
         final rows = <Widget>[];
         for (var i = 0; i < cards.length; i += perRow) {
           final slice = cards.sublist(i, math.min(i + perRow, cards.length));
-          rows.add(Row(
-            children: [
-              for (var j = 0; j < slice.length; j++) ...[
-                if (j > 0) const SizedBox(width: C.sm),
-                Expanded(child: slice[j]),
-              ],
-            ],
-          ));
+          rows.add(SizedBox(
+              height: 46,
+              child: Row(
+                children: [
+                  for (var j = 0; j < slice.length; j++) ...[
+                    if (j > 0)
+                      VerticalDivider(width: 24, color: context.palette.border),
+                    Expanded(child: slice[j]),
+                  ],
+                ],
+              )));
         }
         return Column(children: [
           for (var i = 0; i < rows.length; i++) ...[
@@ -1151,13 +1063,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
       // Nothing (lines, labels, tooltip) may paint outside the card.
       clipBehavior: Clip.antiAlias,
-      padding:
-          const EdgeInsets.only(left: C.md, right: C.md, top: C.sm, bottom: 4),
-      decoration: BoxDecoration(
-        color: context.palette.bg.withValues(alpha: 0.70),
-        borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: context.palette.border),
-      ),
+      decoration: BoxDecoration(color: context.palette.surface),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final plotWidth = constraints.maxWidth - axisWidth - C.sm;
@@ -1444,8 +1350,7 @@ class _DashboardPageState extends State<DashboardPage> {
           children: [
             Row(
               children: [
-                Text('Servers',
-                    style: T.headlineMd(color: context.palette.textPrimary)),
+                const SectionHeading(Icons.dns_outlined, 'Servers'),
                 const SizedBox(width: C.sm),
                 Container(
                   padding:
@@ -1465,7 +1370,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     children: [
                       Flexible(
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 448),
+                          constraints: const BoxConstraints(maxWidth: 320),
                           child: DarkTextField(
                             key: const Key('dash-search'),
                             controller: _search,
@@ -1586,14 +1491,9 @@ class _DashboardPageState extends State<DashboardPage> {
                 ],
               ),
             ),
-            Container(height: 1, color: context.palette.border),
-            const SizedBox(height: C.md),
-            Container(
-              constraints: const BoxConstraints(maxHeight: 268),
-              decoration: BoxDecoration(
-                color: context.palette.bg.withValues(alpha: 0.50),
-                borderRadius: BorderRadius.circular(C.rDefault),
-              ),
+            const SizedBox(height: 10),
+            Divider(height: 1, color: context.palette.border),
+            Expanded(
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(C.rDefault),
                 child: Scrollbar(
@@ -1636,18 +1536,18 @@ class _DashboardPageState extends State<DashboardPage> {
             padding: EdgeInsets.symmetric(
                 horizontal: compact ? C.sm : C.md, vertical: C.xs),
             decoration: BoxDecoration(
-              border: Border(
-                  bottom: BorderSide(
-                      color:
-                          active ? context.palette.accent : Colors.transparent,
-                      width: 2)),
-            ),
+                color: active
+                    ? context.palette.accentTint
+                    : hovered
+                        ? context.palette.surfaceHover
+                        : null,
+                borderRadius: BorderRadius.circular(7)),
             child: Text(label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: T.labelLg(
                     color: active
-                        ? context.palette.textPrimary
+                        ? context.palette.accent
                         : (hovered
                             ? context.palette.textPrimary
                             : context.palette.textSecondary))),
