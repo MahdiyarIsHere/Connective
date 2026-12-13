@@ -22,7 +22,22 @@ jobs:
         with:
           persist-credentials: false
       - name: load pinned versions
-        run: grep -v ^# .github/versions.env >> "$GITHUB_ENV"
+        run: |
+          # Only KEY=value lines reach $GITHUB_ENV: blank lines,
+          # indented comments and junk make the runner reject the
+          # env file, and a CRLF edit would poison values with \r
+          # (grep -v ^# passed all three through).
+          sed -nE 's/\r$//; s/[[:space:]]+$//; s/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]].*)$/\1/p' \
+            .github/versions.env >> "$GITHUB_ENV"
+          # Fail closed: a missing/empty/duplicated pin must not
+          # silently fall back to a floating latest toolchain.
+          for k in GO_VERSION; do
+            n=$(grep -Ec "^[[:space:]]*$k=[^[:space:]]" .github/versions.env || true)
+            if [ "$n" != 1 ]; then
+              echo "::error::pin $k must appear exactly once in .github/versions.env (found $n)"
+              exit 1
+            fi
+          done
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -49,7 +64,22 @@ jobs:
         with:
           persist-credentials: false
       - name: load pinned versions
-        run: grep -v ^# .github/versions.env >> "$GITHUB_ENV"
+        run: |
+          # Only KEY=value lines reach $GITHUB_ENV: blank lines,
+          # indented comments and junk make the runner reject the
+          # env file, and a CRLF edit would poison values with \r
+          # (grep -v ^# passed all three through).
+          sed -nE 's/\r$//; s/[[:space:]]+$//; s/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]].*)$/\1/p' \
+            .github/versions.env >> "$GITHUB_ENV"
+          # Fail closed: a missing/empty/duplicated pin must not
+          # silently fall back to a floating latest toolchain.
+          for k in GO_VERSION FLUTTER_VERSION SINGBOX_VERSION SINGBOX_LINUX_SHA256; do
+            n=$(grep -Ec "^[[:space:]]*$k=[^[:space:]]" .github/versions.env || true)
+            if [ "$n" != 1 ]; then
+              echo "::error::pin $k must appear exactly once in .github/versions.env (found $n)"
+              exit 1
+            fi
+          done
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           channel: stable
@@ -87,7 +117,13 @@ jobs:
               echo "# Frontend tests (linux) — exit $code"
               echo
               echo "## Failures"
-              grep -A1 'The test description was:' /tmp/flutter-test.log | grep -v '^--$' | sed 's/^/- /' || true
+              awk '
+                /The test description was:/ {
+                  if (getline > 0) {
+                    sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")
+                    if (length($0) && !seen[$0]++) print "- " $0
+                  }
+                }' /tmp/flutter-test.log || true
               echo
               echo '## Log tail'
               echo '```'
@@ -103,13 +139,37 @@ jobs:
         # step itself did not surface via the annotations API in
         # testing; a later succeeding step's do (verified probe).
         run: |
-          # CI reporter format: no [E] markers — names live in
-          # "The test description was:" blocks.
-          # Diag FIRST: annotations cap at ~10 per step, names and
-          # details after it were eating the whole budget.
-          # ONLY diag: annotation cap keeps the LAST ~10, names
-          # after diag pushed it out entirely (verified).
-          grep -E 'connect-diag|\[E\]|Timer is still|overflowed by|TimeoutException|timed out' /tmp/flutter-test.log | tail -8 | while IFS= read -r line; do
+          # CI reporter format: no [E] markers — the failing name
+          # is on the line AFTER "The test description was:"
+          # (matching it on the same line never fired); diag lines
+          # carry the reason. One pass, log order, deduped, capped
+          # under the ~10-annotation budget.
+          # Never fail this step: under -eo pipefail a no-match
+          # grep, a missing log (earlier step failed) or head
+          # closing the pipe (SIGPIPE) used to fail the reporter
+          # itself and bury the annotations it exists to surface.
+          if [ ! -f /tmp/flutter-test.log ]; then
+            echo "::error::frontend: no test log (an earlier step failed)"
+            exit 0
+          fi
+          detail=$(awk '
+            function emit(s) { if (!(s in seen)) { seen[s] = 1; print substr(s, 1, 500) } }
+            /connect-diag|\[E\]|Timer is still|overflowed by|TimeoutException|timed out/ { emit($0); next }
+            /The test description was:/ {
+              if (getline > 0) {
+                sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")
+                if (length($0)) emit("failed: " $0)
+              }
+            }' /tmp/flutter-test.log | tail -8) || true
+          if [ -z "$detail" ]; then
+            echo "::error::frontend: no failure detail parsed (see step summary log tail)"
+            exit 0
+          fi
+          printf '%s\n' "$detail" | while IFS= read -r line; do
+            # Workflow-command escaping: % and CR in log text
+            # would otherwise mangle/truncate the annotation.
+            line=${line//%/%25}
+            line=${line//$'\r'/%0D}
             echo "::error::frontend detail: $line"
           done
           true
@@ -133,7 +193,22 @@ jobs:
         with:
           persist-credentials: false
       - name: load pinned versions
-        run: grep -v ^# .github/versions.env >> "$GITHUB_ENV"
+        run: |
+          # Only KEY=value lines reach $GITHUB_ENV: blank lines,
+          # indented comments and junk make the runner reject the
+          # env file, and a CRLF edit would poison values with \r
+          # (grep -v ^# passed all three through).
+          sed -nE 's/\r$//; s/[[:space:]]+$//; s/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]].*)$/\1/p' \
+            .github/versions.env >> "$GITHUB_ENV"
+          # Fail closed: a missing/empty/duplicated pin must not
+          # silently fall back to a floating latest toolchain.
+          for k in GO_VERSION FLUTTER_VERSION SINGBOX_VERSION SINGBOX_LINUX_SHA256; do
+            n=$(grep -Ec "^[[:space:]]*$k=[^[:space:]]" .github/versions.env || true)
+            if [ "$n" != 1 ]; then
+              echo "::error::pin $k must appear exactly once in .github/versions.env (found $n)"
+              exit 1
+            fi
+          done
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -166,7 +241,22 @@ jobs:
       - name: report integration failure
         if: failure()
         run: |
-          grep -E 'connect-diag curlerr|connect-diag curl state|Expected:|Actual:' /tmp/integration.log | tail -8 | while IFS= read -r line; do
+          # Never fail this step (see frontend reporter): missing
+          # log, no match, or SIGPIPE from head under -eo pipefail
+          # used to fail the reporter and bury its annotations.
+          if [ ! -f /tmp/integration.log ]; then
+            echo "::error::integration: no test log (an earlier step failed)"
+            exit 0
+          fi
+          detail=$(grep -E 'connect-diag curlerr|connect-diag curl state|connect-diag|Expected:|Actual:|EXCEPTION' /tmp/integration.log \
+            | grep -Ev '^--$|^[[:space:]]*$' | cut -c1-500 | tail -8) || true
+          if [ -z "$detail" ]; then
+            echo "::error::integration: no failure detail parsed (see step log)"
+            exit 0
+          fi
+          printf '%s\n' "$detail" | while IFS= read -r line; do
+            line=${line//%/%25}
+            line=${line//$'\r'/%0D}
             echo "::error::integration detail: $line"
           done
           true
