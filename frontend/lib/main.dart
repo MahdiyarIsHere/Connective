@@ -461,6 +461,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
       final v = prefs.getBool('minimizeToTray') ?? false;
       _stitchState.trayMode = v;
       if (v) await _initTray();
+      if (mounted) _stitchState.poke();
     } catch (_) {
       // Headless/test: tray is optional desktop integration.
     }
@@ -507,7 +508,8 @@ class _ConnectiveAppState extends State<ConnectiveApp>
       await trayManager.setIcon(
           Platform.isWindows ? 'assets/tray.ico' : 'assets/tray.png');
       iconSet = true;
-      await trayManager.setToolTip('Connective');
+      // AppIndicator has no tooltip method in tray_manager 0.5.x.
+      if (!Platform.isLinux) await trayManager.setToolTip('Connective');
       trayManager.addListener(this);
       listenerAdded = true;
       _trayActive = true;
@@ -572,6 +574,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
       // Menu-less tray must never count as hideable: _trayMenuReady
       // gates every hide path, and init treats this as init failure.
       _trayMenuReady = false;
+      if (!_closing) _showWindow();
       widget.store.lastError = 'Tray menu unavailable: $e';
       widget.store.notifyListeners();
     }
@@ -584,8 +587,17 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   }
 
   void _showWindow() {
-    unawaited(windowManager.show());
-    unawaited(windowManager.focus());
+    unawaited(_restoreWindow());
+  }
+
+  Future<void> _restoreWindow() async {
+    try {
+      // show checks for minimization and awaits native restore first.
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (e) {
+      debugPrint('Tray restore failed: $e');
+    }
   }
 
   /// Left-click (and right-click) open the tray options menu —

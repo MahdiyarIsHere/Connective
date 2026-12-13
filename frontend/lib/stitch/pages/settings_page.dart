@@ -142,12 +142,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   SettingRow(
                                     title: 'Minimize to system tray',
-                                    // Windows: close always exits; the
-                                    // tray catches minimize instead
-                                    // (main.dart shouldHideToTrayOnClose).
                                     subtitle: Platform.isWindows
-                                        ? 'Keep tunnel active in background when minimized (right-click tray: Connect/Disconnect, Exit)'
-                                        : 'Keep tunnel active in background when window closes',
+                                        ? 'Minimize to keep running. Close exits Connective.'
+                                        : 'Keep running when minimized or closed. Use the tray menu to restore or exit.',
                                     trailing: _sw(_minTrayNow, () {
                                       final v = !_minTrayNow;
                                       setState(() => _minTray = v);
@@ -218,15 +215,14 @@ class _SettingsPageState extends State<SettingsPage> {
                                               _portDebounce?.cancel();
                                               _portDebounce = Timer(
                                                   const Duration(
-                                                      milliseconds: 600),
-                                                  () {
+                                                      milliseconds: 600), () {
                                                 final n =
                                                     int.tryParse(v.trim());
                                                 if (n != null &&
                                                     n > 0 &&
                                                     n <= 65535) {
-                                                  widget.state
-                                                      .onMixedPortChanged
+                                                  widget
+                                                      .state.onMixedPortChanged
                                                       ?.call(n);
                                                 }
                                               });
@@ -397,8 +393,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                         'Reconnects the tunnel to clear resolver state (brief drop)',
                                     trailing: PillButton(
                                         label: 'Reconnect + flush',
-                                        onPressed: () => widget.state.onFlushDns
-                                            ?.call()),
+                                        onPressed: () =>
+                                            widget.state.onFlushDns?.call()),
                                   ),
                                   SettingRow(
                                     title: 'Reset all settings',
