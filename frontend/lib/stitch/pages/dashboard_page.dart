@@ -12,6 +12,7 @@ import '../widgets/flags.dart';
 import '../widgets/roaming_robot.dart';
 import '../../widgets/connection_robot.dart';
 import '../../widgets/dial_feedback.dart';
+import '../../widgets/flip_stat.dart';
 import '../widgets/traffic_chart.dart';
 
 class _Server {
@@ -745,7 +746,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   shape: BoxShape.circle),
             ),
             const SizedBox(width: C.xs),
-            Text(s.activeMs,
+            FlipStat(s.activeMs,
                 style: T.monoMd(
                     color: s.isConnected
                         ? context.palette.success
@@ -1005,9 +1006,7 @@ class _DashboardPageState extends State<DashboardPage> {
               ? const Duration(milliseconds: 240)
               : C.stateChange;
 
-  Widget _statCard(String label, String value, Color color,
-          {bool rate = false}) =>
-      Column(
+  Widget _statCard(String label, String value, Color color) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1015,22 +1014,13 @@ class _DashboardPageState extends State<DashboardPage> {
             const SizedBox(height: 2),
             FittedBox(
                 fit: BoxFit.scaleDown,
-                child: rate && !MediaQuery.disableAnimationsOf(context)
-                    ? TweenAnimationBuilder<double>(
-                        key: ValueKey(value),
-                        duration: const Duration(milliseconds: 220),
-                        curve: _settle,
-                        tween: Tween(begin: 2, end: 0),
-                        builder: (_, y, child) => Transform.translate(
-                            offset: Offset(0, y), child: child),
-                        child: Text(value, style: T.monoLg(color: color)))
-                    : Text(value, style: T.monoLg(color: color))),
+                child: FlipStat(value, style: T.monoLg(color: color))),
           ]);
 
   Widget _statCards() {
     final cards = [
-      _statCard('Downlink', _downText, context.palette.chartDown, rate: true),
-      _statCard('Uplink', _upText, context.palette.chartUp, rate: true),
+      _statCard('Downlink', _downText, context.palette.chartDown),
+      _statCard('Uplink', _upText, context.palette.chartUp),
       _statCard('Session', s.isLive ? s.sessionText : '1.82 GB',
           context.palette.textPrimary),
       _statCard('Uptime', s.isLive ? s.uptimeText : '1h 09m',
@@ -1769,7 +1759,7 @@ class _DashboardPageState extends State<DashboardPage> {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(srv.msText, style: T.monoMd(color: context.palette.success)),
+          FlipStat(srv.msText, style: T.monoMd(color: context.palette.success)),
           const SizedBox(width: C.md),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: 2),
@@ -1790,7 +1780,7 @@ class _DashboardPageState extends State<DashboardPage> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(srv.msText, style: T.monoMd(color: msColor)),
+        FlipStat(srv.msText, style: T.monoMd(color: msColor)),
         const SizedBox(width: C.md),
         HoverBuilder(
           builder: (context, hovered) => GestureDetector(

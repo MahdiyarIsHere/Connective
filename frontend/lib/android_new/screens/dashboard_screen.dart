@@ -17,6 +17,7 @@ import '../../state/app_store.dart';
 import '../../utils/country.dart';
 import '../../widgets/common.dart' as core_widgets;
 import '../../widgets/dial_feedback.dart';
+import '../../widgets/flip_stat.dart';
 
 import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
@@ -1041,10 +1042,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
         child: Column(
           children: [
-            Text(
-              value,
-              style: AppText.monoMd(color)
-                  .copyWith(fontFeatures: AppText.tabularNums),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: FlipStat(value,
+                  style: AppText.monoMd(color)
+                      .copyWith(fontFeatures: AppText.tabularNums)),
             ),
             Text(label, style: AppText.labelSm(AppColors.onSurfaceVariant)),
           ],
@@ -1548,7 +1550,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           else
             Row(
               children: [
-                Text(
+                FlipStat(
                   '${s.ms} ms',
                   style: AppText.monoSm(
                     s.status == _ServerStatus.degraded
