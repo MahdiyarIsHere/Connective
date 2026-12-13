@@ -1,11 +1,16 @@
 name: android-prototype
 
 # Android-specific checks that ci.yml cannot express: GOOS=android
-# cross-compile of every Android-reused package + vet. The desktop
-# Go suite and the full Flutter analyze/test suite (including the
-# Android channel tests) run in ci.yml on the same triggers — this
-# workflow used to duplicate both wholesale (triple maintenance,
-# drifted pins); what remains here is only what is android-only.
+# cross-compile of every Android-reused package + vet, for both
+# ABIs the AAR is bound for (gomobile -target
+# android/arm64,android/amd64 in scripts/build-android-libs.sh).
+# GOARCH must be named explicitly: without it the runner's amd64
+# is used and the primary device ABI (arm64) is never checked.
+# The desktop Go suite and the full Flutter analyze/test suite
+# (including the Android channel tests) run in ci.yml on the same
+# triggers — this workflow used to duplicate both wholesale
+# (triple maintenance, drifted pins); what remains here is only
+# what is android-only.
 # No device, no Play, no release: the APK itself is built locally
 # (see docs/ANDROID_PROTOTYPE.md) because it needs the SDK + NDK +
 # the two AARs from scripts/build-android-libs.sh. A successful
@@ -29,6 +34,36 @@ jobs:
   backend-android:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Single list for build + vet so the two cannot drift apart
+      # again (vet used to cover 4 of the 14 build packages, and
+      # rulesets — imported by mobile/engine.go — was missing
+      # from both). Word-split intentionally in the run steps.
+      ANDROID_PACKAGES: >-
+        ./mobile/... ./internal/configgen/... ./internal/apps/...
+        ./internal/platform/... ./internal/connection/...
+        ./internal/selector/... ./internal/tester/...
+        ./internal/settings/... ./internal/stats/...
+        ./internal/subscriptions/... ./internal/servers/...
+        ./internal/persistence/... ./internal/logging/...
+        ./internal/monitor/... ./internal/rulesets/...
+      # Same list minus platform: `go vet` also type-checks test
+      # files, and platform's untagged tuncheck_test.go calls
+      # OtherTunInterfaces/sysClassNetDir, which exist only in
+      # tuncheck_linux.go/tuncheck_windows.go — platform tests do
+      # not compile for GOOS=android at all. Platform non-test
+      # code is still build-checked below for both ABIs, and
+      # ci.yml vets it for linux. Drop this exclusion (vet
+      # $ANDROID_PACKAGES) once platform gains an android/other
+      # tuncheck implementation or the test is build-tagged.
+      ANDROID_VET_PACKAGES: >-
+        ./mobile/... ./internal/configgen/... ./internal/apps/...
+        ./internal/connection/... ./internal/selector/...
+        ./internal/tester/... ./internal/settings/...
+        ./internal/stats/... ./internal/subscriptions/...
+        ./internal/servers/... ./internal/persistence/...
+        ./internal/logging/... ./internal/monitor/...
+        ./internal/rulesets/...
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -38,17 +73,28 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-      - name: GOOS=android compile (reused packages)
+      # CGO_ENABLED=0 explicitly: no NDK on the runner, and an
+      # inherited CGO_ENABLED=1 would make the cross-compile try
+      # the host gcc instead of failing/passing deterministically.
+      - name: GOOS=android compile (reused packages, arm64+amd64)
         working-directory: backend
         run: |
-          GOOS=android go build \
-            ./mobile/... ./internal/configgen/... \
-            ./internal/apps/... ./internal/platform/... \
-            ./internal/connection/... ./internal/selector/... \
-            ./internal/tester/... ./internal/settings/... \
-            ./internal/stats/... ./internal/subscriptions/... \
-            ./internal/servers/... ./internal/persistence/... \
-            ./internal/logging/... ./internal/monitor/...
-      - name: vet android-touched packages
+          for arch in arm64 amd64; do
+            echo "== android/$arch build"
+            # shellcheck disable=SC2086 # intentional word-split
+            GOOS=android GOARCH="$arch" CGO_ENABLED=0 \
+              go build $ANDROID_PACKAGES
+          done
+      # GOOS=android is the point of this step: without it vet ran
+      # for linux/amd64, duplicating ci.yml's `go vet ./...` and
+      # never checking the android file selection (!windows files,
+      # android-included tests) at all.
+      - name: vet android-touched packages (arm64+amd64)
         working-directory: backend
-        run: go vet ./mobile/... ./internal/configgen/... ./internal/apps/... ./internal/platform/...
+        run: |
+          for arch in arm64 amd64; do
+            echo "== android/$arch vet"
+            # shellcheck disable=SC2086 # intentional word-split
+            GOOS=android GOARCH="$arch" CGO_ENABLED=0 \
+              go vet $ANDROID_VET_PACKAGES
+          done
