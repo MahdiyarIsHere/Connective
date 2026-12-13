@@ -87,11 +87,13 @@ void main() {
   }
 
   /// Flush pending fake-zone timers before teardown (debounces etc.).
-  /// 90s: tap-triggered DaemonClient calls create 60s timeout timers
-  /// in the fake zone; pumping past 60s fires them harmlessly if the
-  /// RPC response hasn't drained before the test ends.
+  /// 150s: tap-triggered DaemonClient calls create timeout timers in
+  /// the fake zone — connection.connect's is 120s (see
+  /// daemon_client.dart), so the pump must pass 120s, not just the
+  /// old 60s sizing; firing them is harmless if the RPC response
+  /// hasn't drained before the test ends (guarded handlers absorb).
   Future<void> flushTimers(WidgetTester tester) async {
-    await tester.pump(const Duration(seconds: 90));
+    await tester.pump(const Duration(seconds: 150));
   }
 
   testWidgets('dashboard shows backend state and connects', (tester) async {

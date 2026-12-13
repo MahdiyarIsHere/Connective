@@ -99,12 +99,14 @@ void main() {
   }
 
   Future<void> flushTimers(WidgetTester tester) async {
-    // 90s: tap-triggered DaemonClient calls create their 60s timeout
-    // timers in the fake zone; if the RPC response hasn't drained
-    // (real-zone socket) by test end they read as pending timers.
-    // Pumping past 60s fires them harmlessly (the store's guarded
-    // handlers absorb the timeout).
-    await tester.pump(const Duration(seconds: 90));
+    // 150s: tap-triggered DaemonClient calls create their timeout
+    // timers in the fake zone — connection.connect's is 120s (see
+    // daemon_client.dart), so the old 90s pump (sized for the 60s
+    // timers) left it pending at test end. If the RPC response
+    // hasn't drained (real-zone socket) by then it reads as a
+    // pending timer; pumping past 120s fires it harmlessly (the
+    // store's guarded handlers absorb the timeout).
+    await tester.pump(const Duration(seconds: 150));
   }
 
   Future<void> seedLab(WidgetTester tester) async {
