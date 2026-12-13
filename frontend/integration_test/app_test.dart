@@ -6,13 +6,18 @@ import 'package:connective/state/app_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+// Loopback destinations bypass the proxy. Only the two test servers map
+// this documentation address to the local HTTP fixture, so a successful
+// probe proves the selected server actually carried the request.
+const _probeUrl = 'http://192.0.2.1/generate_204';
+
 /// Phase-4 acceptance drive: REAL app window + REAL backend + REAL core.
 /// Runs on the Linux desktop (flutter test integration_test -d linux).
 /// Backend is proxy-only loopback; no privileges, no system changes.
 ///
 /// Flow mirrors spec §32: launch → backend → IPC → subscription →
-/// collapse/expand → servers → test → AUTO → connect → traffic/stats →
-/// failover → disconnect → cleanup → persistence.
+/// servers → test → manual selection → connect → traffic/stats →
+/// outage → manual recovery → disconnect → cleanup.
 void main() {
   const ss1Port = 18688;
   const ss2Port = 18689;
@@ -96,7 +101,18 @@ void main() {
       'outbounds': [
         {'type': 'direct', 'tag': 'direct'}
       ],
-      'route': {'final': 'direct'}
+      'route': {
+        'rules': [
+          {
+            'ip_cidr': ['192.0.2.1/32'],
+            'action': 'route',
+            'outbound': 'direct',
+            'override_address': '127.0.0.1',
+            'override_port': subPort,
+          }
+        ],
+        'final': 'direct',
+      }
     }));
     cfgFiles.add(cfg);
     final sb = await _singBox();
@@ -116,6 +132,11 @@ void main() {
     await startSS(ss2Port);
     subServer = await HttpServer.bind('127.0.0.1', subPort);
     subServer!.listen((req) async {
+      if (req.uri.path == '/generate_204') {
+        req.response.statusCode = HttpStatus.noContent;
+        await req.response.close();
+        return;
+      }
       if (req.uri.path != '/sub') {
         req.response.statusCode = 404;
         await req.response.close();
@@ -171,10 +192,13 @@ void main() {
       clashApiPort: clashPort,
       corePath: await _singBox(),
       testConcurrency: 5,
-      connectionTestUrl: 'http://127.0.0.1:$subPort/sub',
-      healthIntervalSec: 3600,
+      connectionTestUrl: _probeUrl,
+      // Allow two failed health checks well inside the recovery deadline.
+      healthIntervalSec: 5,
       updateOnStart: false,
     ));
+    expect(store.settings.connectionTestUrl, _probeUrl,
+        reason: 'connect-diag test settings rejected: ${store.lastError}');
   });
 
   tearDown(() async {
@@ -282,7 +306,7 @@ void main() {
     // Subscription landed with its servers visible.
     expect(find.text('Drive1'), findsWidgets);
 
-    // Test a server through the REAL test button.
+    // Both local servers must complete a real delay test through the menu.
     final tests = find.byKey(const Key('dash-test-all'));
     await tester.ensureVisible(tests);
     await settle(tester);
@@ -291,9 +315,11 @@ void main() {
     await tester.tap(find.text('Real delay test'));
     for (var i = 0; i < 30; i++) {
       await tester.pump(const Duration(seconds: 1));
-      if (store.servers.any((s) => s.latencyMs >= 0)) break;
+      if (store.servers.every((s) => s.latencyMs >= 0)) break;
     }
-    expect(store.servers.any((s) => s.latencyMs >= 0), isTrue, reason: 'connect-diag latency ${store.servers.map((s) => s.latencyMs)}');
+    expect(store.servers.map((s) => s.latencyMs),
+        allOf(hasLength(2), everyElement(greaterThanOrEqualTo(0))),
+        reason: 'connect-diag delay test failed: ${store.lastError}');
 
     // Manual-only: pick Drive1 first, connect never invents a target.
     final drive1 = store.servers.firstWhere((s) => s.name == 'Drive1');
@@ -437,7 +463,7 @@ Future<int> _curlProxy(int port) async {
   try {
     client.findProxy = (_) => 'PROXY 127.0.0.1:$port';
     client.connectionTimeout = const Duration(seconds: 10);
-    final req = await client.getUrl(Uri.parse('http://connectivitycheck.gstatic.com/generate_204'));
+    final req = await client.getUrl(Uri.parse(_probeUrl));
     final resp = await req.close().timeout(
         const Duration(seconds: 10));
     await resp.drain();
@@ -451,9 +477,7 @@ Future<int> _curlProxy(int port) async {
   }
 }
 
-/// generate_204 through the proxy is the one external dependency in
-/// the drive; a single transient failure there should not fail the
-/// whole acceptance flow. A dead core still fails every attempt.
+/// Allow for the local proxy starting up. A dead core fails every attempt.
 Future<int> _curlProxyRetry(int port) async {
   var code = 0;
   for (var attempt = 0; attempt < 5 && code != 204; attempt++) {
