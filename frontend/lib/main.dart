@@ -21,6 +21,8 @@ import 'pages/routing_page.dart';
 import 'pages/settings_page.dart';
 import 'stitch/live_state.dart';
 import 'stitch/pages/logs_page.dart' as stitch_logs;
+import 'stitch/widgets/common.dart' show DesktopFrame;
+import 'stitch/widgets/tab_lift.dart';
 import 'services/android_bridge.dart';
 import 'services/android_update_service.dart';
 import 'services/backend_launcher.dart';
@@ -707,10 +709,11 @@ class _ConnectiveAppState extends State<ConnectiveApp>
             child: Stack(
               children: [
                 Scaffold(
-                  // The Stitch pages carry their own collapsible rail
-                  // (ConnectivePageShell), so the shell only switches
-                  // pages; each page's onNavigate drives selectPage.
-                  body: _ScreenSwitcher(index: _index, pages: pages),
+                  body: DesktopFrame(
+                      currentIndex: _index,
+                      state: _stitchState,
+                      onNavigate: selectPage,
+                      child: TabLift(index: _index, pages: pages)),
                 ),
                 if (_closing) const _ClosingOverlay(),
               ],
@@ -719,119 +722,6 @@ class _ConnectiveAppState extends State<ConnectiveApp>
         ),
       );
     }
-  }
-}
-
-/// Keeps every visited page mounted (so scroll position, filter text and
-/// focus survive) while switching with a 120ms cross-fade (fade only,
-/// no slide). Pages never overlap interactively: the outgoing page is
-/// pointer-ignored for the duration of the fade.
-class _ScreenSwitcher extends StatefulWidget {
-  final int index;
-  final List<Widget> pages;
-
-  const _ScreenSwitcher({required this.index, required this.pages});
-
-  @override
-  State<_ScreenSwitcher> createState() => _ScreenSwitcherState();
-}
-
-class _ScreenSwitcherState extends State<_ScreenSwitcher>
-    with TickerProviderStateMixin {
-  late final AnimationController _in;
-  late final AnimationController _out;
-  late int _current;
-  int? _outgoing;
-  final Set<int> _mounted = <int>{};
-
-  @override
-  void initState() {
-    super.initState();
-    _current = widget.index;
-    _mounted.add(_current);
-    _in = AnimationController(
-      vsync: this,
-      duration: ConnectiveMotion.pageEnter,
-      value: 1,
-    );
-    _out = AnimationController(
-      vsync: this,
-      duration: ConnectiveMotion.pageExit,
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant _ScreenSwitcher oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.index == _current) return;
-    final reduce = ConnectiveMotion.reduced(context);
-    setState(() {
-      _outgoing = _current;
-      _current = widget.index;
-      _mounted.add(_current);
-    });
-    if (reduce) {
-      _out.value = 0;
-      _in.value = 1;
-      setState(() => _outgoing = null);
-      return;
-    }
-    // 120ms cross-fade only: outgoing fades out while incoming fades
-    // in, simultaneously (no slide, no sequential wait).
-    _in.forward(from: 0);
-    _out.forward(from: 0).then((_) {
-      if (!mounted) return;
-      setState(() => _outgoing = null);
-    });
-  }
-
-  @override
-  void dispose() {
-    _in.dispose();
-    _out.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final inCurve = CurvedAnimation(parent: _in, curve: ConnectiveMotion.enter);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        for (var i = 0; i < widget.pages.length; i++)
-          if (i == _outgoing)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: AnimatedBuilder(
-                  animation: _out,
-                  child: widget.pages[i],
-                  builder: (context, child) => Opacity(
-                    opacity: (1 -
-                            ConnectiveMotion.exit
-                                .transform(_out.value.clamp(0.0, 1.0)))
-                        .clamp(0.0, 1.0),
-                    child: child,
-                  ),
-                ),
-              ),
-            )
-          else if (i == _current)
-            Positioned.fill(
-              child: AnimatedBuilder(
-                animation: inCurve,
-                child: widget.pages[i],
-                builder: (context, child) => Opacity(
-                  opacity: inCurve.value.clamp(0.0, 1.0),
-                  child: child,
-                ),
-              ),
-            )
-          else if (_mounted.contains(i))
-            Positioned.fill(
-              child: Offstage(offstage: true, child: widget.pages[i]),
-            ),
-      ],
-    );
   }
 }
 

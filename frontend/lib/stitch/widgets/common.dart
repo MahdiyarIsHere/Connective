@@ -686,25 +686,23 @@ const navEntries = <NavEntry>[
   NavEntry('Logs', Icons.terminal),
 ];
 
-/// Left rail: w-16 collapsed, w-56 expanded, 200ms width transition.
-/// Expansion is driven ONLY by the small toggle button at the foot of
-/// the rail (state.sidebarExpanded) — hovering the rail never expands
-/// it.
-class ConnectiveSidebar extends StatefulWidget {
+/// One stationary rail for the entire desktop, including the preview.
+class DesktopFrame extends StatefulWidget {
   final int currentIndex;
   final ConnectiveState state;
   final ValueChanged<int> onNavigate;
-  const ConnectiveSidebar(
+  final Widget child;
+  const DesktopFrame(
       {super.key,
       required this.currentIndex,
       required this.state,
-      required this.onNavigate});
-
+      required this.onNavigate,
+      required this.child});
   @override
-  State<ConnectiveSidebar> createState() => _ConnectiveSidebarState();
+  State<DesktopFrame> createState() => _DesktopFrameState();
 }
 
-class _ConnectiveSidebarState extends State<ConnectiveSidebar>
+class _DesktopFrameState extends State<DesktopFrame>
     with SingleTickerProviderStateMixin {
   // One controller drives width + label opacity together (200ms,
   // ease-tab-slide), so they can never fight each other. It follows
@@ -715,8 +713,7 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
       vsync: this,
       duration: C.tabSlide,
       value: widget.state.sidebarExpanded ? 1 : 0);
-  late final Animation<double> _curve =
-      CurvedAnimation(parent: _ctrl, curve: C.easeTabSlide);
+  late final _curve = _ctrl.drive(CurveTween(curve: C.easeTabSlide));
   bool _reduced = false;
 
   @override
@@ -733,7 +730,7 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
   }
 
   @override
-  void didUpdateWidget(covariant ConnectiveSidebar oldWidget) {
+  void didUpdateWidget(covariant DesktopFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state) {
       oldWidget.state.removeListener(_syncFromState);
@@ -778,184 +775,247 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _curve,
-      builder: (context, _) {
-        final t = _curve.value;
-        return SizedBox(
-          width: 64 + 160 * t,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: context.palette.surface,
-              border: Border(right: BorderSide(color: context.palette.border)),
-            ),
-            child: ClipRect(
-              child: Column(
-                children: [
-                  Expanded(
-                      child: SingleChildScrollView(
-                          primary: false,
-                          child: Padding(
-                            padding: const EdgeInsets.all(C.md),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                        width: 38,
-                                        height: 38,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                            color: context.palette.accent,
-                                            borderRadius:
-                                                BorderRadius.circular(12)),
-                                        child: Icon(Icons.all_inclusive_rounded,
-                                            size: 23,
-                                            color: context.palette.onAccent)),
-                                    SizedBox(width: C.md * t),
-                                    Expanded(
-                                        child: Opacity(
-                                            opacity: t,
-                                            child: Text('Connective',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.clip,
-                                                style: T.headlineMd(
-                                                    color: context.palette
-                                                        .textPrimary)))),
-                                  ],
-                                ),
-                                const SizedBox(height: C.xl),
-                                for (var i = 0; i < navEntries.length; i++) ...[
-                                  if (i > 0) const SizedBox(height: C.sm),
-                                  _NavItem(
-                                    entry: navEntries[i],
-                                    active: i == widget.currentIndex,
-                                    labelOpacity: t,
-                                    onTap: () => widget.onNavigate(i),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ))),
-                  // Explicit expand/collapse toggle: the only way the
-                  // rail changes width (hover never does). IconButton
-                  // gives keyboard focus + tooltip for free.
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: C.sm),
-                    child: Center(
-                      child: IconButton(
-                        key: const Key('sidebar-toggle'),
-                        tooltip: widget.state.sidebarExpanded
-                            ? 'Collapse sidebar'
-                            : 'Expand sidebar',
-                        iconSize: 18,
-                        color: context.palette.textSecondary,
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(36, 36),
-                          padding: EdgeInsets.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: _toggle,
-                        icon: Transform.rotate(
-                          angle: (t < .5 ? t : t - 1) * math.pi,
-                          child: Icon(t < .5
-                              ? Icons.chevron_right
-                              : Icons.chevron_left),
-                        ),
-                      ),
-                    ),
-                  ),
-                  ListenableBuilder(
-                    listenable: widget.state,
-                    builder: (context, _) {
-                      final s = widget.state;
-                      return Container(
-                        margin: const EdgeInsets.all(C.sm),
-                        padding: const EdgeInsets.all(C.sm),
-                        decoration: BoxDecoration(
-                          color: context.palette.surfaceHover
-                              .withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(C.rDefault),
-                          border: Border.all(color: context.palette.border),
-                        ),
-                        child: Row(
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(left: 6),
-                              child: AnimatedContainer(
-                                duration: motionDuration(context),
-                                width: 10,
-                                height: 10,
-                                decoration: BoxDecoration(
-                                  color: s.isConnected
-                                      ? context.palette.success
-                                      : context.palette.textTertiary,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: C.md),
-                            Expanded(
-                              child: Opacity(
-                                opacity: t,
-                                child: ClipRect(
-                                    child: OverflowBox(
-                                  alignment: Alignment.centerLeft,
-                                  fit: OverflowBoxFit.deferToChild,
-                                  // Keep the expanded text layout as the rail clips it.
-                                  minWidth: 162,
-                                  maxWidth: 162,
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(s.activeNode,
-                                          style: T.titleMd(
-                                              color:
-                                                  context.palette.textPrimary),
-                                          overflow: TextOverflow.ellipsis),
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              s.isConnected
-                                                  ? 'Protected'
-                                                  : 'Disconnected',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: T.monoSm(
-                                                  color: s.isConnected
-                                                      ? context.palette.success
-                                                      : context.palette
-                                                          .textSecondary),
-                                            ),
-                                          ),
-                                          const SizedBox(width: C.xs),
-                                          Text('VLESS',
-                                              style: T.monoSm(
-                                                  color: context
-                                                      .palette.textSecondary)),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                )),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ],
+    return Material(
+      type: MaterialType.transparency,
+      child: ConnectiveBackground(
+        child: AnimatedBuilder(
+          animation: _curve,
+          child: widget.child,
+          builder: (context, content) {
+            final rail = ConnectiveSidebar(
+              t: _curve.value,
+              currentIndex: widget.currentIndex,
+              state: widget.state,
+              onNavigate: widget.onNavigate,
+            );
+            return Stack(fit: StackFit.expand, children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                rail,
+                Expanded(child: content!),
+              ]),
+              // Hit-test the entire button, including the part outside the rail.
+              Positioned(
+                left: rail.width - 20,
+                top: 49,
+                child: HoverBuilder(builder: _edgeButton),
               ),
+            ]);
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _edgeButton(BuildContext context, bool hovered) {
+    final palette = context.palette;
+    return AnimatedScale(
+      scale: hovered && !_reduced ? 1.09 : 1,
+      duration: motionDuration(context),
+      curve: Curves.easeOutBack,
+      child: IconButton(
+        key: const Key('sidebar-toggle'),
+        tooltip: widget.state.sidebarExpanded
+            ? 'Collapse sidebar'
+            : 'Expand sidebar',
+        onPressed: _toggle,
+        style: IconButton.styleFrom(
+          fixedSize: const Size.square(36),
+          minimumSize: const Size.square(36),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: AnimatedContainer(
+          duration: motionDuration(context),
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: hovered ? palette.accent : palette.surface,
+            border:
+                Border.all(color: hovered ? palette.accent : palette.border),
+            boxShadow: [
+              BoxShadow(
+                color: palette.scrim.withValues(alpha: .13),
+                offset: const Offset(0, 2),
+                blurRadius: 5,
+              ),
+            ],
+          ),
+          child: Transform.rotate(
+            angle: _curve.value * math.pi,
+            child: Icon(
+              Icons.chevron_right_rounded,
+              size: 19,
+              color: hovered ? palette.onAccent : palette.textSecondary,
             ),
           ),
-        );
-      },
+        ),
+      ),
+    );
+  }
+}
+
+class ConnectiveSidebar extends StatelessWidget {
+  final int currentIndex;
+  final ConnectiveState state;
+  final ValueChanged<int> onNavigate;
+  final double t;
+  const ConnectiveSidebar(
+      {super.key,
+      required this.currentIndex,
+      required this.state,
+      required this.onNavigate,
+      required this.t});
+
+  double get width => 64 + 160 * t;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          border: Border(right: BorderSide(color: context.palette.border)),
+        ),
+        child: ClipRect(
+          child: Column(
+            children: [
+              Expanded(
+                  child: SingleChildScrollView(
+                      primary: false,
+                      child: Padding(
+                        padding: const EdgeInsets.all(C.md),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                    width: 38,
+                                    height: 38,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                        color: context.palette.accent,
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                    child: Icon(Icons.all_inclusive_rounded,
+                                        size: 23,
+                                        color: context.palette.onAccent)),
+                                SizedBox(width: C.md * t),
+                                Expanded(
+                                    child: Opacity(
+                                        opacity: t,
+                                        child: Text('Connective',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.clip,
+                                            style: T.headlineMd(
+                                                color: context
+                                                    .palette.textPrimary)))),
+                              ],
+                            ),
+                            const SizedBox(height: C.xl),
+                            for (var i = 0; i < navEntries.length; i++) ...[
+                              if (i > 0) const SizedBox(height: C.sm),
+                              _NavItem(
+                                entry: navEntries[i],
+                                active: i == currentIndex,
+                                labelOpacity: Interval(
+                                        .10 + i * .09, .73 + i * .09,
+                                        curve: Curves.easeOut)
+                                    .transform(t),
+                                onTap: () => onNavigate(i),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ))),
+              ListenableBuilder(
+                listenable: state,
+                builder: (context, _) {
+                  final s = state;
+                  return Container(
+                    margin: const EdgeInsets.all(C.sm),
+                    padding: const EdgeInsets.all(C.sm),
+                    decoration: BoxDecoration(
+                      color:
+                          context.palette.surfaceHover.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(C.rDefault),
+                      border: Border.all(color: context.palette.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: AnimatedContainer(
+                            duration: motionDuration(context),
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: s.isConnected
+                                  ? context.palette.success
+                                  : context.palette.textTertiary,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: C.md),
+                        Expanded(
+                          child: Opacity(
+                            opacity: t,
+                            child: ClipRect(
+                                child: OverflowBox(
+                              alignment: Alignment.centerLeft,
+                              fit: OverflowBoxFit.deferToChild,
+                              // Keep the expanded text layout as the rail clips it.
+                              minWidth: 162,
+                              maxWidth: 162,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(s.activeNode,
+                                      style: T.titleMd(
+                                          color: context.palette.textPrimary),
+                                      overflow: TextOverflow.ellipsis),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          s.isConnected
+                                              ? 'Protected'
+                                              : 'Disconnected',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: T.monoSm(
+                                              color: s.isConnected
+                                                  ? context.palette.success
+                                                  : context
+                                                      .palette.textSecondary),
+                                        ),
+                                      ),
+                                      const SizedBox(width: C.xs),
+                                      Text('VLESS',
+                                          style: T.monoSm(
+                                              color: context
+                                                  .palette.textSecondary)),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            )),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1040,9 +1100,7 @@ class _NavItem extends StatelessWidget {
   }
 }
 
-/// Full page chrome shared by all four HTML files:
-/// collapsible rail + top status strip + scrollable content area
-/// inside the min-h-[1024px] gradient shell.
+/// Also supports single-page embeds without a parent desktop frame.
 class ConnectivePageShell extends StatelessWidget {
   final int currentIndex;
   final String title;
@@ -1062,82 +1120,55 @@ class ConnectivePageShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      type: MaterialType.transparency,
-      child: ConnectiveBackground(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ConnectiveSidebar(
-                currentIndex: currentIndex,
-                state: state,
-                onNavigate: onNavigate),
-            Expanded(
-              child: Column(
-                children: [
-                  ConnectiveHeader(
-                      title: title,
-                      state: state,
-                      leadingActions: headerActions),
-                  // Update sign on every tab (dashboard/routing/
-                  // settings/logs share this shell). The builder
-                  // returns zero-footprint when quiet, so this slot
-                  // costs nothing until an update is available —
-                  // including right after a manual "Check Now" on
-                  // the Settings tab.
-                  state.updateBannerBuilder?.call() ?? const SizedBox.shrink(),
-                  // Error banner on EVERY tab (bug47): previously
-                  // lastError was only rendered inside the dashboard,
-                  // so failures from routing/settings/logs were
-                  // invisible where they happened.
-                  if (state.errorText != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: C.md, vertical: C.xs),
-                      color: context.palette.danger.withValues(alpha: 0.85),
-                      child: Row(
-                        children: [
-                          Icon(Icons.error_outline,
-                              size: 16, color: context.palette.danger),
-                          const SizedBox(width: C.sm),
-                          Expanded(
-                            child: Text(
-                              state.errorText!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: T.bodySm(color: context.palette.onAccent),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: state.onDismissError,
-                            child: const Text('Dismiss'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  Expanded(
-                      child: ClipRect(
-                          child: TweenAnimationBuilder<double>(
-                    key: ValueKey(currentIndex),
-                    tween: Tween(
-                        begin: MediaQuery.disableAnimationsOf(context)
-                            ? 0.0
-                            : 10.0,
-                        end: 0.0),
-                    duration: motionDuration(context, C.tabSlide),
-                    curve: Curves.easeOutCubic,
-                    child: child,
-                    builder: (_, offset, content) => Transform.translate(
-                        offset: Offset(0, offset), child: content),
-                  ))),
-                ],
+    final content = Column(children: [
+      ConnectiveHeader(
+          title: title, state: state, leadingActions: headerActions),
+      // Update sign on every tab (dashboard/routing/
+      // settings/logs share this shell). The builder
+      // returns zero-footprint when quiet, so this slot
+      // costs nothing until an update is available —
+      // including right after a manual "Check Now" on
+      // the Settings tab.
+      state.updateBannerBuilder?.call() ?? const SizedBox.shrink(),
+      // Error banner on EVERY tab (bug47): previously
+      // lastError was only rendered inside the dashboard,
+      // so failures from routing/settings/logs were
+      // invisible where they happened.
+      if (state.errorText != null)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.xs),
+          color: context.palette.danger.withValues(alpha: 0.85),
+          child: Row(
+            children: [
+              Icon(Icons.error_outline,
+                  size: 16, color: context.palette.danger),
+              const SizedBox(width: C.sm),
+              Expanded(
+                child: Text(
+                  state.errorText!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: T.bodySm(color: context.palette.onAccent),
+                ),
               ),
-            ),
-          ],
+              TextButton(
+                onPressed: state.onDismissError,
+                child: const Text('Dismiss'),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      Expanded(child: child),
+    ]);
+    if (context.findAncestorWidgetOfExactType<DesktopFrame>() != null) {
+      return content;
+    }
+    return DesktopFrame(
+        currentIndex: currentIndex,
+        state: state,
+        onNavigate: onNavigate,
+        child: content);
   }
 }
 

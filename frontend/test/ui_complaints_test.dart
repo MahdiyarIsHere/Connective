@@ -68,7 +68,10 @@ void main() {
       expect(sidebarWidth(tester), 64);
 
       // Expand via the button; hovering away must not collapse it.
-      await tester.tap(find.byKey(const Key('sidebar-toggle')));
+      final toggle = find.byKey(const Key('sidebar-toggle'));
+      final edge = tester.getRect(find.byType(ConnectiveSidebar)).right;
+      expect(tester.getRect(toggle).right, greaterThan(edge + 8));
+      await tester.tapAt(Offset(edge + 7, tester.getCenter(toggle).dy));
       await pumpFrames(tester);
       expect(sidebarWidth(tester), 224);
       expect(state.sidebarExpanded, isTrue);
