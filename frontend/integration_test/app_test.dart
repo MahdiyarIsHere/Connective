@@ -291,6 +291,13 @@ void main() {
     }
     expect(store.servers.any((s) => s.latencyMs >= 0), isTrue, reason: 'connect-diag latency ${store.servers.map((s) => s.latencyMs)}');
 
+    // Manual-only: pick Drive1 first, connect never invents a target.
+    final drive1 = store.servers.firstWhere((s) => s.name == 'Drive1');
+    await tester.runAsync(() => store.selectServer(drive1.id));
+    await settle(tester);
+    expect(store.selectedServerId, drive1.id,
+        reason: 'connect-diag select err=${store.lastError}');
+
     // Connect through the REAL dashboard button.
     await tester.ensureVisible(find.byKey(const Key('connect-button')));
     await settle(tester);
