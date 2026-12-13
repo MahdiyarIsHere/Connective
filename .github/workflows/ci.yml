@@ -110,7 +110,10 @@ jobs:
           done
           # Golden diff percentages + pending-timer/overflow lines:
           # distinguishes pixel drift from dialogs not opening.
-          grep -E 'Pixel test failed|Timer is still pending|overflowed by|Golden "|Expected:|Actual:|Which:|EXCEPTION|Test failed|connect failed|connect-diag|SocketException|TimeoutException' /tmp/flutter-test.log | while IFS= read -r line; do
+          grep -E 'connect-diag' /tmp/flutter-test.log | head -5 | while IFS= read -r line; do
+            echo "::error::frontend detail: $line"
+          done
+          grep -E 'Pixel test failed|Timer is still pending|overflowed by|Golden "|Expected:|Actual:|Which:|EXCEPTION|Test failed|connect failed|SocketException|TimeoutException' /tmp/flutter-test.log | while IFS= read -r line; do
             echo "::error::frontend detail: $line"
           done
           # Flutter version actually installed (pin verification).

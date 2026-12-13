@@ -804,7 +804,7 @@ func TestIranDirectDNS(t *testing.T) {
 		t.Fatalf("iran-dns must be Shecan UDP: %+v", ir)
 	}
 	rem := d.Servers[byTag["remote-dns"]]
-	if rem.Type != "https" || rem.Server != "cloudflare-dns.com" || rem.Path != "/dns-query" || rem.Detour != "proxy" {
+	if rem.Type != "https" || rem.Server != "1.1.1.1" || rem.Path != "/dns-query" || rem.Detour != "proxy" {
 		t.Fatalf("remote-dns must be Cloudflare DoH via proxy: %+v", rem)
 	}
 	found := false

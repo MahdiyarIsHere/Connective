@@ -552,8 +552,8 @@ func dnsConfigIran() map[string]any {
 		"servers": []any{
 			map[string]any{"tag": "iran-dns", "type": "udp", "server": "178.22.122.100"},
 			map[string]any{"tag": "iran-dns-2", "type": "udp", "server": "185.51.200.2"},
-			map[string]any{"tag": "remote-dns", "type": "https", "server": "cloudflare-dns.com", "path": "/dns-query", "detour": ProxyTag, "domain_resolver": "bootstrap-dns"},
-			map[string]any{"tag": "remote-dns-2", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": ProxyTag, "domain_resolver": "bootstrap-dns"},
+			map[string]any{"tag": "remote-dns", "type": "https", "server": "1.1.1.1", "path": "/dns-query", "detour": ProxyTag},
+			map[string]any{"tag": "remote-dns-2", "type": "https", "server": "8.8.8.8", "path": "/dns-query", "detour": ProxyTag},
 			bootstrapServer(),
 			map[string]any{"tag": "local-dns", "type": "local"},
 		},
@@ -589,8 +589,8 @@ func dnsConfig(mode string) map[string]any {
 	}
 	return map[string]any{
 		"servers": []any{
-			map[string]any{"tag": "proxy-dns", "type": "https", "server": "cloudflare-dns.com", "path": "/dns-query", "detour": "proxy", "domain_resolver": "bootstrap-dns"},
-			map[string]any{"tag": "proxy-dns-2", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy", "domain_resolver": "bootstrap-dns"},
+			map[string]any{"tag": "proxy-dns", "type": "https", "server": "1.1.1.1", "path": "/dns-query", "detour": "proxy"},
+			map[string]any{"tag": "proxy-dns-2", "type": "https", "server": "8.8.8.8", "path": "/dns-query", "detour": "proxy"},
 			bootstrapServer(),
 			// No detour on local-dns: sing-box 1.14 rejects a detour
 			// to a direct outbound ("detour to an empty direct

@@ -242,7 +242,7 @@ func TestGenerateAndroidIranDirect(t *testing.T) {
 		`"initial_path": "` + filepath.ToSlash(filepath.Join(seedDir, "geosite-ir.srs")) + `"`,
 		`"detour": "proxy"`,
 		`"server": "178.22.122.100"`,
-		`"server": "cloudflare-dns.com"`,
+		`"server": "1.1.1.1"`,
 	} {
 		if !strings.Contains(dump, want) {
 			t.Fatalf("android iran config missing %s", want)
