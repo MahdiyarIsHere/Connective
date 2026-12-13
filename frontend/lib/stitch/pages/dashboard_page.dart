@@ -797,7 +797,7 @@ class _DashboardPageState extends State<DashboardPage> {
             onTapDown: (_) => setState(() => _dialPressed = true),
             onTapUp: (_) => setState(() => _dialPressed = false),
             onTapCancel: () => setState(() => _dialPressed = false),
-            onLongPress: () => _roamingKey.currentState?.triggerEscape(),
+            onLongPress: () => _roamingKey.currentState?.triggerEscape('paint'),
             child: AnimatedScale(
                 scale: _dialPressed && !MediaQuery.disableAnimationsOf(context)
                     ? .96

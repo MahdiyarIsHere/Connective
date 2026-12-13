@@ -40,5 +40,6 @@ flutter:
         - asset: assets/fonts/Vazirmatn.ttf
   assets:
     - assets/flags/
+    - assets/paintings/
     - assets/tray.ico
     - assets/tray.png
