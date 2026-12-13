@@ -292,7 +292,9 @@ Future<int> _curlProxy(int port) async {
         const Duration(seconds: 10));
     await resp.drain();
     return resp.statusCode;
-  } catch (_) {
+  } catch (e) {
+    // ignore: avoid_print
+    print('connect-diag curlerr $e');
     return 0;
   } finally {
     client.close(force: true);
