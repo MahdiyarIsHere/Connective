@@ -17,6 +17,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -2163,10 +2164,28 @@ func (d *Daemon) settingsSnapshot() settings.Settings {
 // several CDNs/resolvers because any single target can be unreachable
 // or slow (cold DNS under TUN was observed timing out both gstatic
 // URLs at 5s while the tunnel carried traffic fine).
+//
+// Hermetic/local option: CONNECTIVE_PROBE_URL, when set, is the ONLY
+// probe target — no public fallbacks are contacted. Labs, integration
+// tests and offline/LAN setups use it to point verification at a local
+// endpoint (e.g. a TEST-NET alias or LAN host) without verifyOutbound
+// (or the health/failover probes sharing this list) leaking requests
+// to gstatic/cloudflare/example or passing on an external fallback
+// while the chosen local path is dead. Likewise, a configured
+// ConnectionTestURL that is itself local/non-routable is authoritative
+// on its own: appending public fallbacks would defeat the locality
+// the operator configured. The production default (public primary,
+// no env override) is unchanged.
 func (d *Daemon) probeURLs() []string {
+	if override := strings.TrimSpace(os.Getenv("CONNECTIVE_PROBE_URL")); override != "" {
+		return []string{override}
+	}
 	d.mu.Lock()
 	primary := d.settings.ConnectionTestURL
 	d.mu.Unlock()
+	if isLocalProbeURL(primary) {
+		return []string{primary}
+	}
 	fallbacks := []string{
 		"http://connectivitycheck.gstatic.com/generate_204",
 		"http://www.gstatic.com/generate_204",
@@ -2183,6 +2202,43 @@ func (d *Daemon) probeURLs() []string {
 		out = append(out, u)
 	}
 	return out
+}
+
+// isLocalProbeURL reports whether rawURL targets a local or
+// non-routable host: localhost/*.local, a loopback/private/link-local
+// IP, or a documentation range (TEST-NET, as used by hermetic labs
+// with a loopback alias). Such a probe is a deliberate local choice,
+// so probeURLs must not dilute it with public fallbacks. Unparseable
+// or public URLs return false and keep the default fallback set; a
+// malformed primary still fails loudly in monitor.Probe.
+func isLocalProbeURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	for _, cidr := range []string{
+		"192.0.2.0/24",    // TEST-NET-1
+		"198.51.100.0/24", // TEST-NET-2
+		"203.0.113.0/24",  // TEST-NET-3
+		"2001:db8::/32",   // IPv6 documentation
+	} {
+		if _, network, err := net.ParseCIDR(cidr); err == nil && network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // reviveCheck quickly re-tests all servers after repeated failover

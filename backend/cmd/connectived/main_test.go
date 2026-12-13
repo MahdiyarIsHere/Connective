@@ -648,6 +648,101 @@ func TestVerifyOutboundRejectsDeadPath(t *testing.T) {
 	}
 }
 
+// Hermetic/local probe option: CONNECTIVE_PROBE_URL is authoritative
+// and alone (no public fallbacks), and a local/non-routable configured
+// ConnectionTestURL likewise stands alone. A public primary without
+// the override keeps the diverse fallback set (production default).
+func TestProbeURLsHermeticLocalOption(t *testing.T) {
+	d := testDaemon(t)
+
+	t.Run("env override wins alone", func(t *testing.T) {
+		t.Setenv("CONNECTIVE_PROBE_URL", "  http://192.0.2.10/generate_204  ")
+		d.settings.ConnectionTestURL = "http://connectivitycheck.gstatic.com/generate_204"
+		if got := d.probeURLs(); len(got) != 1 || got[0] != "http://192.0.2.10/generate_204" {
+			t.Fatalf("probeURLs = %v, want only the env override", got)
+		}
+	})
+
+	t.Run("blank env falls through", func(t *testing.T) {
+		t.Setenv("CONNECTIVE_PROBE_URL", "   ")
+		d.settings.ConnectionTestURL = "http://connectivitycheck.gstatic.com/generate_204"
+		if got := d.probeURLs(); len(got) < 2 {
+			t.Fatalf("probeURLs = %v, want primary plus fallbacks", got)
+		}
+	})
+
+	for _, local := range []string{
+		"http://127.0.0.1:18080/generate_204",
+		"http://[::1]:18080/generate_204",
+		"http://192.168.1.10/generate_204",
+		"http://10.0.0.5/generate_204",
+		"http://169.254.1.5/generate_204",
+		"http://localhost:18080/generate_204",
+		"http://probe.local/generate_204",
+		"http://192.0.2.10/generate_204", // TEST-NET lab alias
+	} {
+		t.Run("local primary alone "+local, func(t *testing.T) {
+			t.Setenv("CONNECTIVE_PROBE_URL", "")
+			d.settings.ConnectionTestURL = local
+			if got := d.probeURLs(); len(got) != 1 || got[0] != local {
+				t.Fatalf("probeURLs = %v, want only %s", got, local)
+			}
+		})
+	}
+
+	t.Run("public primary keeps fallbacks", func(t *testing.T) {
+		t.Setenv("CONNECTIVE_PROBE_URL", "")
+		d.settings.ConnectionTestURL = "http://probe.example.net/generate_204"
+		got := d.probeURLs()
+		if len(got) != 5 || got[0] != d.settings.ConnectionTestURL {
+			t.Fatalf("probeURLs = %v, want primary plus 4 fallbacks", got)
+		}
+	})
+}
+
+// With the hermetic option set, verifyOutbound must contact ONLY the
+// local target through the mixed inbound — never a public fallback —
+// and that target alone decides up vs down.
+func TestVerifyOutboundHermeticProbeOnlyContactsLocalTarget(t *testing.T) {
+	t.Setenv("CONNECTIVE_PROBE_URL", "http://192.0.2.10/generate_204")
+	var dead atomic.Bool
+	hosts := make(chan string, 16)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts <- r.Host
+		if dead.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+
+	d := testDaemon(t)
+	d.settings.MixedPort = proxy.Listener.Addr().(*net.TCPAddr).Port
+	// Public default primary: the env override must replace it, not
+	// merely precede the public fallback set.
+	d.settings.ConnectionTestURL = "http://connectivitycheck.gstatic.com/generate_204"
+
+	if err := d.verifyOutbound(context.Background()); err != nil {
+		t.Fatalf("working local path rejected: %v", err)
+	}
+	dead.Store(true)
+	if err := d.verifyOutbound(context.Background()); !errors.Is(err, errPathDown) {
+		t.Fatalf("dead local path error = %v, want errPathDown", err)
+	}
+	close(hosts)
+	n := 0
+	for host := range hosts {
+		n++
+		if host != "192.0.2.10" {
+			t.Fatalf("probe contacted %q, want only the hermetic local target", host)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no probe requests recorded")
+	}
+}
+
 // daemon.shutdown must request process exit; the UI's quit path depends
 // on it, and the last-client safety net covers a crashed/killed UI.
 func TestShutdownMethodRequestsExit(t *testing.T) {
