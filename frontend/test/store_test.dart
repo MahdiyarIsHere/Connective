@@ -119,25 +119,25 @@ void main() {
       await Future.delayed(const Duration(seconds: 2));
       await store.refreshAll();
     }
+    var diag = '';
     if (store.connectionState != 'connected') {
       // Surface the daemon's own reason in CI annotations (raw logs
       // are not API-readable; the reporter greps these lines).
-      // ignore: avoid_print
-      print('connect-diag state=${store.connectionState} '
-          'err=${store.lastError}');
+      // Print alone is suppressed by the compact reporter in a full
+      // suite run, so carry it in the expect reason instead.
       try {
         await store.refreshLogs();
       } catch (_) {}
-      for (final e in store.logs) {
-        if (e.message.contains('connect') ||
-            e.message.contains('verification') ||
-            e.message.contains('probe')) {
-          // ignore: avoid_print
-          print('connect-diag ${e.message}');
-        }
-      }
+      final lines = [
+        for (final e in store.logs)
+          if (e.message.contains('verification failed') ||
+              e.message.contains('no working path'))
+            e.message,
+      ];
+      diag = 'connect-diag state=${store.connectionState} '
+          'err=${store.lastError} ${lines.join(' | ')}';
     }
-    expect(store.connectionState, 'connected');
+    expect(store.connectionState, 'connected', reason: diag);
     await store.refreshAll();
     // Real traffic through the live core is covered by stats ticks;
     // poll once for cumulative totals.
