@@ -34,6 +34,14 @@ void main() {
       clashApiPort: lab.clashPort,
       corePath: lab.singBox,
       healthIntervalSec: 30,
+      // Hermetic connect verification: verifyOutbound/health probes
+      // must prove the lab path against the loopback lab server, not
+      // depend on external generate_204 endpoints being reachable
+      // from the test host (unreachable externals reset the state to
+      // disconnected even though the loopback tunnel is up). The
+      // lab /sub handler answers 200 with a non-empty body, which
+      // the probe accepts.
+      connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
       // No competing background refreshes during the test.
       updateOnStart: false,
     ));
@@ -111,6 +119,11 @@ void main() {
     expect(find.text('Lab'), findsOneWidget);
     expect(find.text('T1'), findsWidgets);
     expect(find.text('T2'), findsWidgets);
+
+    // Regression guard: the connect probe target stays loopback, so
+    // this test never depends on external connectivity.
+    expect(store.settings.connectionTestUrl,
+        'http://127.0.0.1:${lab.subPort}/sub');
 
     // Connect through the dial (top of page: scroll back first).
     await tester.drag(
