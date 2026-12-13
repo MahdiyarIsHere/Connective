@@ -572,15 +572,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
         shell: pwsh
         run: |
-          # The Linux job creates the release as a DRAFT; wait for it
-          # (bounded). Nothing is public until the publish step below
-          # verifies the full asset set from BOTH jobs.
+          # A draft can exist while its packages are still uploading.
+          # Wait for the Linux and Android uploads before publishing.
           # NB: a failed native command does NOT throw in pwsh — the
           # previous try/catch loop broke on iteration 1 regardless.
+          $ver = $env:GITHUB_REF_NAME -replace '^v', ''
+          $expected = @("full-$ver.zip", 'update-manifest.json', 'update-manifest.json.sig')
+          if ($ver -eq '6.1.0') {
+            foreach ($abi in 'arm64-v8a', 'x86_64', 'universal') {
+              $expected += "Connective-$ver-android-$abi.apk"
+            }
+          }
           $ready = $false
           for ($i = 0; $i -lt 60; $i++) {
-            gh release view "${{ github.ref_name }}" --json tagName *> $null
-            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+            $uploaded = @(gh release view "$env:GITHUB_REF_NAME" --json assets --jq '.assets[] | select(.size > 0) | .name' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and ($uploaded -like '*.rpm') -and !($expected | Where-Object { $uploaded -notcontains $_ })) {
+              $ready = $true
+              break
+            }
             Start-Sleep -Seconds 30
           }
           if (-not $ready) { throw 'release not created by linux job within 30m — refusing partial upload' }
@@ -612,6 +621,11 @@ jobs:
             "update-manifest-windows.json",
             "update-manifest-windows.json.sig"
           )
+          if ($ver -eq '6.1.0') {
+            foreach ($abi in 'arm64-v8a', 'x86_64', 'universal') {
+              $required += "Connective-$ver-android-$abi.apk"
+            }
+          }
           foreach ($r in $required) {
             if ($names -notcontains $r) { throw "release asset $r missing — refusing to publish partial release" }
           }

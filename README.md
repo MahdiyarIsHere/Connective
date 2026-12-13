@@ -84,7 +84,7 @@ Key docs: `docs/ARCHITECTURE.md`, `docs/IPC_CONTRACT.md`,
 |---|---|
 | Linux x86_64 (Fedora / KDE Plasma / Wayland) | ✅ Released (RPM) |
 | Windows x64 (10 1809+ / 11) | 🧪 Prerelease (`Connective-*-windows-x64-setup.exe`) |
-| Android 8.0+ (API 26+) | 🧪 Prototype (local APK build only, see `docs/ANDROID_PROTOTYPE.md`) |
+| Android 8.0+ (API 26+) | Signed APKs for ARM64 and x86_64, including a universal build |
 
 ## Installation
 
@@ -93,7 +93,7 @@ Key docs: `docs/ARCHITECTURE.md`, `docs/IPC_CONTRACT.md`,
 and install:
 
 ```bash
-sudo rpm -Uvh connective-6.0.6-*.fc44.x86_64.rpm
+sudo rpm -Uvh connective-6.1.0-*.x86_64.rpm
 ```
 
 Launch **Connective** from the application menu. The UI never runs as
@@ -111,6 +111,11 @@ per-action UAC helper. Start Menu entry included, optional desktop
 shortcut. Uninstall keeps `%LOCALAPPDATA%\Connective` (subscriptions,
 servers, settings) unless you tick removal. Details, build
 instructions, and troubleshooting: [`docs/WINDOWS.md`](docs/WINDOWS.md).
+
+**Android** — download the signed APK from [GitHub Releases](https://github.com/calledLifelss/Connective/releases).
+Choose `arm64-v8a` for most phones, `x86_64` for 64-bit Intel or AMD devices,
+or `universal` for a single download supporting both. Use the same variant
+for upgrades because Android assigns different version codes to each.
 
 ## Building
 
@@ -168,9 +173,6 @@ A failed or forged update can never replace the working installation.
 
 ## Roadmap
 
-- Signed Android release builds published with each release
-  (today: prototype APK built locally only, see
-  `docs/ANDROID_PROTOTYPE.md`).
 - Complete the localization rollout: en/fa infrastructure and core
   strings are in place; per-screen string extraction continues.
 

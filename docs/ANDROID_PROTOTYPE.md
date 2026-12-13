@@ -1,7 +1,7 @@
 # Android prototype
 
-Target: Android 8.0+ (API 26+), prototype only — installable APK built
-locally. No GitHub Release, no Play infrastructure, no boot
+Target: Android 8.0+ (API 26+). Version 6.1.0 includes locally signed
+APKs on GitHub Releases. No Play infrastructure, no boot
 auto-connect (deliberately omitted everywhere: no receiver, no
 reconnect-after-reboot, stored `autoConnect` forced off on every
 engine open).
@@ -106,10 +106,8 @@ state machine in Kotlin/Dart), `tester` (TCP + bounded concurrency),
   anonymously (stable = latest, beta = newest incl. prereleases),
   hourly in the background while the process lives plus on demand,
   and installs a release's `.apk` asset via the system installer
-  (Kotlin `update.installApk` + FileProvider). Releases don't carry
-  an APK asset yet, so today the Update button opens the release
-  page instead — publishing a signed APK asset is the remaining
-  pipeline step (needs a release keystore decision).
+  (Kotlin `update.installApk` + FileProvider). For releases without an
+  APK, the Update button opens the release page.
 
 ## Honest limitations (prototype)
 
@@ -130,7 +128,7 @@ state machine in Kotlin/Dart), `tester` (TCP + bounded concurrency),
 - **No sysproxy, no tray, no desktop window/login integration** —
   hidden, not stubbed. Unknown engine methods error. (Updates are
   the Dart-side GitHub check above, not the desktop signed-manifest
-  flow; there is no APK asset in releases yet.)
+  flow.)
 
 ## Build
 
@@ -140,7 +138,7 @@ state machine in Kotlin/Dart), `tester` (TCP + bounded concurrency),
 
 # 1. Native libs (needs Android SDK + NDK + Go + gomobile):
 ./scripts/build-android-libs.sh
-# → frontend/android/app/libs/{libbox,engine}.aar
+# → frontend/android/app/libs/combined.aar
 
 # 2. Debug APK (needs Flutter stable + Android SDK):
 cd frontend
@@ -166,13 +164,14 @@ passes `-ldflags="-s -w"` to gomobile), remove the
 flutter build apk --release --no-pub --split-per-abi \
   --target-platform android-arm64,android-x64
 # → app-arm64-v8a-release.apk / app-x86_64-release.apk
-# (release signing falls back to the debug key in build.gradle
-# until a real upload keystore exists; not debuggable, no
-# run-as log pull — use the debug APK for diagnostics)
+# Release builds require key.properties or CONNECTIVE_UPLOAD_* settings.
 ```
 
-There is no store-release flavor in this tree — a signed release
-build for submission (real upload key) is explicitly out of scope.
+The 6.1.0 APKs use compressed JNI libraries (`jniLibs.useLegacyPackaging = true`).
+For the universal APK, omit `--split-per-abi`, set `ndk.abiFilters` to
+`arm64-v8a` and `x86_64` in `defaultConfig`, and set the Gradle property
+`disable-abi-filtering=true` so Flutter respects that list. Check the
+package with `apksigner verify --print-certs` and `aapt dump badging`.
 
 ## Debug diagnostics (debug prototype only)
 

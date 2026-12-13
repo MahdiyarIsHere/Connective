@@ -2,13 +2,9 @@ name: release
 
 # Intentional release tags only (e.g. v0.4.0 stable, v0.5.0 stable,
 # v0.5.1-beta.1 prerelease). Normal pushes never publish: see ci.yml.
-# Android tags (v*-android*) are deliberately excluded: Android is a
-# prototype with no release-APK pipeline yet (debug-signed locally
-# built APKs only — docs/ANDROID_PROTOTYPE.md). The release is
-# created as a DRAFT and only published by windows.yml's
-# release-upload job after its completeness gate sees BOTH jobs'
-# asset sets, so a failed Windows job can no longer ship a
-# Linux-only partial release.
+# Android APKs are signed locally and staged separately from source.
+# The main version tag publishes all platforms together. windows.yml
+# publishes the draft only after checking the uploaded assets.
 on:
   push:
     tags: ['v*', '!v*-android*']
@@ -240,6 +236,19 @@ jobs:
           EOF
           # Key shredding happens in the EXIT trap above (all paths).
 
+      - name: fetch signed Android packages
+        if: github.ref_name == 'v6.1.0'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 5723fa3a6800eb19d8345358a8dfe381dce4c000
+          path: android-release
+          persist-credentials: false
+
+      - name: verify Android packages against tagged checksums
+        if: github.ref_name == 'v6.1.0'
+        working-directory: android-release
+        run: sha256sum --strict --check ../packaging/android/v6.1.0.sha256
+
       - name: publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -251,9 +260,9 @@ jobs:
           man = json.load(open('/tmp/upd/update-manifest.json'))['manifest']
           lines = ['Connective %s (%s channel)' % (man['version'], man['channel']), '']
           lines += ['- ' + n for n in man.get('release_notes', [])] or ['- Maintenance release.']
-          lines += ['', 'Artifacts:']
-          lines += ['- %s (%s, %d bytes)' % (a['filename'], a['type'], a['size']) for a in man['artifacts']]
-          lines += ['', 'Install: download the .rpm below, or update from inside the app (Settings → UPDATES).']
+          lines += ['', '## Installation', '', '- Windows x64 — run the setup EXE.', '- Linux x86_64 — install the RPM.', '- Existing desktop installations can update in Settings → Updates. The full ZIPs contain the complete desktop update packages.']
+          if man['version'] == '6.1.0':
+              lines += ['- Android 8.0+ — choose arm64-v8a for most phones or x86_64 for Intel and AMD devices. The universal APK includes both 64-bit architectures. For upgrades, use the same variant you installed previously.']
           print('\n'.join(lines))")"
           # Idempotent: re-runs upload over the existing release instead
           # of failing on duplicate creation. Created as DRAFT: the
@@ -268,6 +277,9 @@ jobs:
           FILES=( ~/rpmbuild/RPMS/x86_64/*.rpm
             /tmp/upd/update-manifest.json /tmp/upd/update-manifest.json.sig
             /tmp/upd/full-*.zip )
+          if [ "$GITHUB_REF_NAME" = v6.1.0 ]; then
+            FILES+=( android-release/Connective-6.1.0-android-{arm64-v8a,x86_64,universal}.apk )
+          fi
           for d in /tmp/upd/delta-*.zip; do
             [ -e "$d" ] && FILES+=( "$d" )
           done
