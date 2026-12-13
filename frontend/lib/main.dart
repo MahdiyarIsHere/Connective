@@ -426,7 +426,8 @@ class _ConnectiveAppState extends State<ConnectiveApp>
 
   @override
   void onWindowMinimize() async {
-    if (_trayActive &&
+    if (!_restoring &&
+        _trayActive &&
         _trayMenuReady &&
         _stitchState.trayMode == true) {
       await _hideToTray();
@@ -586,17 +587,28 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     } catch (_) {}
   }
 
+  bool _restoring = false;
+
   void _showWindow() {
     unawaited(_restoreWindow());
   }
 
   Future<void> _restoreWindow() async {
+    if (_restoring || _closing) return;
+    _restoring = true;
     try {
-      // show checks for minimization and awaits native restore first.
+      // GTK may remap the window with its old iconified state. Ignore
+      // that minimize event while the compositor processes deiconify.
       await windowManager.show();
+      if (Platform.isLinux) await windowManager.restore();
       await windowManager.focus();
+      if (Platform.isLinux) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
     } catch (e) {
       debugPrint('Tray restore failed: $e');
+    } finally {
+      _restoring = false;
     }
   }
 
