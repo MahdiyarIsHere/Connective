@@ -108,7 +108,7 @@ void main() {
       clashApiPort: clashPort,
       corePath: await _singBox(),
       testConcurrency: 5,
-      healthIntervalSec: 10,
+      healthIntervalSec: 3600,
       updateOnStart: false,
     ));
   });
@@ -230,7 +230,7 @@ void main() {
     ];
     expect(code, 204,
         reason:
-            'connect-diag curl state=${store.connectionState} err=${store.lastError} ${diagLines.take(3).join(' | ')}');
+            'connect-diag curl state=${store.connectionState} err=${store.lastError} ${diagLines.reversed.take(3).join(' | ')}');
     await tester.pump(const Duration(seconds: 3));
     await settle(tester);
     expect(store.stats.downTotal, greaterThan(0));
