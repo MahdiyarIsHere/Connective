@@ -9,6 +9,7 @@ import 'package:connective/state/app_store.dart';
 import 'package:connective/stitch/widgets/traffic_chart.dart';
 import 'package:connective/stitch/state.dart';
 import 'package:connective/stitch/pages/dashboard_page.dart' as stitch;
+import 'package:connective/stitch/widgets/bento.dart';
 import 'package:connective/stitch/widgets/common.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -298,6 +299,192 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 50));
       }
+    });
+  });
+
+  group('customization (complaint 4)', () {
+    BentoController makeController() => BentoController([
+          BentoItemState(
+              id: 'connection',
+              title: 'Connection',
+              defaultSpan: 5,
+              defaultHeight: 310),
+          BentoItemState(
+              id: 'traffic',
+              title: 'Live Traffic',
+              defaultSpan: 7,
+              defaultHeight: 384),
+          BentoItemState(
+              id: 'servers',
+              title: 'Servers',
+              defaultSpan: 12,
+              defaultHeight: 432),
+        ]);
+
+    Future<Map<String, dynamic>> savedLayout() async {
+      // saveLayout is fire-and-forget; let the mock prefs drain.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final prefs = await SharedPreferences.getInstance();
+      return jsonDecode(prefs.getString(BentoController.storageKey)!)
+          as Map<String, dynamic>;
+    }
+
+    test('resize, move and hide all persist to the saved layout', () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = makeController();
+      addTearDown(c.dispose);
+      final traffic = c.byId('traffic');
+
+      c.resizeBox(traffic, 1); // 7 -> 8
+      expect(c.spanOf(traffic), 8);
+      c.moveBox(traffic, -1); // swap ahead of Connection
+      expect(c.items.first.id, 'traffic');
+      c.hideBox(c.byId('servers'));
+      expect(c.byId('servers').hidden, isTrue);
+
+      final saved = await savedLayout();
+      expect(saved['spans']['traffic'], 8);
+      expect((saved['order'] as List).first, 'traffic');
+      expect(saved['hidden'], contains('servers'));
+    });
+
+    test('resizeBox clamps at the span limits', () {
+      final c = makeController();
+      addTearDown(c.dispose);
+      final traffic = c.byId('traffic');
+      c.setSpan(traffic, BentoController.minSpan);
+      c.resizeBox(traffic, -1);
+      expect(c.spanOf(traffic), BentoController.minSpan);
+      c.setSpan(traffic, BentoController.cols);
+      c.resizeBox(traffic, 1);
+      expect(c.spanOf(traffic), BentoController.cols);
+    });
+
+    test('leaving customize mode (Done) saves pending changes', () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = makeController();
+      addTearDown(c.dispose);
+      c.setSpan(c.byId('traffic'), 9); // setSpan alone does not save
+      c.setCustomizing(false);
+      final saved = await savedLayout();
+      expect(saved['spans']['traffic'], 9);
+    });
+
+    test('resetAndClear restores defaults and removes the saved pref',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = makeController();
+      addTearDown(c.dispose);
+      c.resizeBox(c.byId('traffic'), 1);
+      c.hideBox(c.byId('servers'));
+      expect((await savedLayout())['hidden'], contains('servers'));
+
+      await c.resetAndClear();
+      expect(c.items.map((e) => e.id), BentoController.defaultOrder);
+      expect(c.spanOf(c.byId('traffic')), 7);
+      expect(c.byId('servers').hidden, isFalse);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(BentoController.storageKey), isNull,
+          reason: 'no resurrection race from the old save+clear pair');
+
+      // A fresh controller loads the same defaults (nothing saved).
+      final fresh = makeController();
+      addTearDown(fresh.dispose);
+      await fresh.loadLayout();
+      expect(fresh.spanOf(fresh.byId('traffic')), 7);
+      expect(fresh.byId('servers').hidden, isFalse);
+    });
+
+    testWidgets('customize bar buttons work, apply visibly and persist',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1440, 1024);
+      addTearDown(tester.view.reset);
+      final state = ConnectiveState();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: stitch.DashboardPage(state: state, onNavigate: (_) {}),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Enter customize mode from the header pill.
+      await tester.tap(find.text('Customize'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Done'), findsOneWidget);
+      for (final key in [
+        'bento-narrow-traffic',
+        'bento-widen-traffic',
+        'bento-move-earlier-traffic',
+        'bento-move-later-traffic',
+        'bento-hide-traffic',
+      ]) {
+        expect(find.byKey(Key(key)), findsOneWidget, reason: key);
+      }
+      expect(find.byTooltip('Make wider'), findsNWidgets(3));
+      expect(find.byTooltip('Hide panel'), findsNWidgets(3));
+      expect(find.text('7 col'), findsOneWidget);
+
+      double chartWidth() =>
+          tester.getSize(find.byKey(const Key('dash-traffic-chart'))).width;
+      final before = chartWidth();
+
+      // Wider: badge and chart apply immediately.
+      await tester.tap(find.byKey(const Key('bento-widen-traffic')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('8 col'), findsOneWidget);
+      expect(chartWidth(), greaterThan(before));
+
+      // Narrower twice lands back below the start.
+      await tester.tap(find.byKey(const Key('bento-narrow-traffic')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('bento-narrow-traffic')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('6 col'), findsOneWidget);
+      expect(chartWidth(), lessThan(before));
+
+      // Move earlier swaps the visual order; the button then disables
+      // at the front instead of silently doing nothing.
+      final connectionX = tester.getCenter(find.text('CONNECTION')).dx;
+      expect(tester.getCenter(find.text('LIVE TRAFFIC')).dx,
+          greaterThan(connectionX));
+      await tester.tap(find.byKey(const Key('bento-move-earlier-traffic')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.getCenter(find.text('LIVE TRAFFIC')).dx,
+          lessThan(tester.getCenter(find.text('CONNECTION')).dx));
+      final earlier = tester.widget<IconButton>(
+          find.byKey(const Key('bento-move-earlier-traffic')));
+      expect(earlier.onPressed, isNull,
+          reason: 'at the front, Move earlier is disabled');
+
+      // Hide removes the panel; the header chip restores it.
+      await tester.tap(find.byKey(const Key('bento-hide-traffic')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('dash-traffic-chart')), findsNothing);
+      expect(find.text('Live Traffic'), findsOneWidget,
+          reason: 'restore chip in the header');
+      await tester.tap(find.byTooltip('Show panel'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('dash-traffic-chart')), findsOneWidget);
+
+      // Done leaves customize mode and saves (checked below).
+      await tester.tap(find.text('Done'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('bento-widen-traffic')), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await tester.runAsync(() async {
+        final prefs = await SharedPreferences.getInstance();
+        final saved = jsonDecode(prefs.getString(BentoController.storageKey)!)
+            as Map<String, dynamic>;
+        expect(saved['spans']['traffic'], 6);
+        expect((saved['order'] as List).first, 'traffic');
+        expect(saved['hidden'], isEmpty);
+      });
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
     });
   });
 }

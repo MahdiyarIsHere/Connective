@@ -613,7 +613,9 @@ class _DashboardPageState extends State<DashboardPage> {
           onTap: () => _bento.restoreBox(b),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            child: Container(
+            child: Tooltip(
+              message: 'Show panel',
+              child: Container(
               padding:
                   const EdgeInsets.symmetric(horizontal: C.sm, vertical: C.xs),
               decoration: BoxDecoration(
@@ -630,6 +632,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   Text(b.title, style: T.labelSm(color: C.primary)),
                 ],
               ),
+                ),
             ),
           ),
         ),
@@ -643,8 +646,8 @@ class _DashboardPageState extends State<DashboardPage> {
           iconColor: C.onSurfaceVariant,
           iconSize: 15,
           onPressed: () {
-            _bento.resetLayout();
-            _bento.clearSaved();
+            // Single atomic reset+clear (no save/remove race).
+            _bento.resetAndClear();
           },
         ),
       );
