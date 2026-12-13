@@ -76,14 +76,9 @@ class ServiceController(appContext: Context) : Controller {
                 // idempotent no-op, not a fake success over a core).
                 DebugLog.w("Kotlin", "Controller.stopCore: service already absent")
             } else {
-                if (!ConnectiveVpnService.ready) {
-                    // Setup may still be racing a stop (disconnect
-                    // during first connect): give it a bounded
-                    // chance to become stoppable, then fail loud.
-                    if (!ConnectiveVpnService.awaitReady(5_000)) {
-                        throw IllegalStateException("vpn service not ready (stopCore)")
-                    }
-                }
+                // Revoke and notification disconnect deliberately clear
+                // readiness before asking Go to stop. Waiting for it here
+                // would time out on the very service we need to close.
                 inst.stopCore()
             }
             DebugLog.i("Kotlin", "Controller.stopCore ok in ${System.currentTimeMillis() - t0}ms")

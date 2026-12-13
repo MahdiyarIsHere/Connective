@@ -337,9 +337,12 @@ void main() {
     await see(tester, find.text('T2'));
     expect(find.text('T2'), findsOneWidget);
 
-    // Ping All drives the real latency test.
-    await see(tester, find.text('Ping All'));
-    await tester.tap(find.text('Ping All'));
+    final tests = find.byKey(const Key('dash-test-all'));
+    await see(tester, tests);
+    await tester.tap(tests);
+    await settle(tester);
+    expect(find.text('Download speed test'), findsOneWidget);
+    await tester.tap(find.text('Real delay test'));
     var pinged = false;
     for (var i = 0; i < 20 && !pinged; i++) {
       await tester
@@ -376,7 +379,7 @@ void main() {
         (w) => w.key?.toString().contains('dash-sub-header-') ?? false);
     expect(header, findsOneWidget);
     expect(find.byTooltip('Update subscription'), findsOneWidget);
-    expect(find.byTooltip('Test all servers'), findsOneWidget);
+    expect(find.descendant(of: header, matching: find.byTooltip('Server tests')), findsOneWidget);
     expect(find.byTooltip('Delete subscription'), findsOneWidget);
     await see(tester, find.text('T1'));
     final expandedCount = find.text('T1').evaluate().length;

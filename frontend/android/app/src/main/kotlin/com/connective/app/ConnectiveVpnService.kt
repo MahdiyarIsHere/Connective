@@ -160,6 +160,7 @@ class ConnectiveVpnService :
     private val tunLock = Any()
     private val statsLock = Any()
     private val stopLock = Any()
+    @Volatile private var coreNeedsClose = false
 
     // Revoke handling must never block the main thread (onRevoke is
     // a main-thread lifecycle callback; the Go stop path blocks on
@@ -248,8 +249,16 @@ class ConnectiveVpnService :
         when (intent?.action) {
             ACTION_STOP -> {
                 clearReadyFor(this)
-                stopVpn("service stop requested")
-                stopSelf()
+                bgExecutor.execute {
+                    try {
+                        if (instance === this) EngineHolder.peek()?.disconnect()
+                    } catch (e: Exception) {
+                        DebugLog.w("Kotlin", "notification disconnect failed: ${e.message}")
+                    } finally {
+                        stopVpn("service stop requested")
+                        stopSelf(startId)
+                    }
+                }
                 return START_NOT_STICKY
             }
         }
@@ -335,6 +344,7 @@ class ConnectiveVpnService :
         }
         val t0 = System.currentTimeMillis()
         try {
+            coreNeedsClose = true
             server.startOrReloadService(configJSON, override)
         } catch (e: Exception) {
             activeConfig = null
@@ -378,7 +388,10 @@ class ConnectiveVpnService :
             activeConfig = null
             var failure: Exception? = null
             try {
-                commandServer?.closeService()
+                if (coreNeedsClose) {
+                    commandServer?.closeService()
+                    coreNeedsClose = false
+                }
                 DebugLog.i("Kotlin", "libbox closeService ok")
             } catch (e: Exception) {
                 DebugLog.e("Kotlin", "closeService FAILED err=${e.message}", e)
@@ -416,8 +429,9 @@ class ConnectiveVpnService :
             ?: throw IllegalStateException("stats unavailable (no clash api)")
         DebugLog.d("Kotlin", "fetchStats begin clash=127.0.0.1:$port")
         val url = java.net.URL("http://127.0.0.1:$port/connections")
-        val conn = url.openConnection() as java.net.HttpURLConnection
+        val conn = url.openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.connectTimeout = 4000
             conn.readTimeout = 4000
             // NOTE: the real secret goes on the wire here; it is never
@@ -431,12 +445,13 @@ class ConnectiveVpnService :
             val json = org.json.JSONObject(body)
             val up = json.optLong("uploadTotal", 0)
             val down = json.optLong("downloadTotal", 0)
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             var upRate = 0L
             var downRate = 0L
             // Rate state is mutated by the health goroutine AND the
             // UI stats poll concurrently: compute+store atomically.
             synchronized(statsLock) {
+                check(activeConfig === cfg) { "stats session ended" }
                 if (lastStatsAt > 0 && now > lastStatsAt) {
                     val dt = (now - lastStatsAt) / 1000.0
                     if (dt > 0) {
@@ -531,7 +546,7 @@ class ConnectiveVpnService :
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopIntent)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
                 NOTIF_ID, notif,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,

@@ -1,186 +1,293 @@
-// Package tester performs asynchronous server health tests.
-//
-// Two stages, mirroring the mature clients' approach (v2rayN's
-// SpeedtestService distinguishes Tcping from Realping; Hiddify's UX shows
-// Testing/waiting states per row):
-//
-//  1. TCP connect timing ("tcping"): fast, always available.
-//  2. Real ping through the running core (phase 2, needs a live core):
-//     HTTP fetch of a probe URL via the mixed inbound.
-//
-// Testing never blocks the caller: RunBulk fans out with bounded
-// concurrency, honors context cancellation, and reports per-server
-// results through a channel. Results update per-server health/latency
-// for display and manual re-tests; they never drive server selection.
+// Package tester measures individual proxy configurations without changing
+// the selected server or starting a second VPN.
 package tester
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
-	"strconv"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"connective/backend/internal/servers"
+	"connective/backend/internal/settings"
+	"github.com/sagernet/sing/common"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
-// ErrUnsupportedProtocol marks a result that TCPing cannot judge:
-// UDP-only protocols (WireGuard, Hysteria2, TUIC) have no TCP
-// handshake to time — dialing them always "failed" and marked
-// perfectly good servers unhealthy. Such results are INCONCLUSIVE:
-// Outcome leaves health/latency untouched (a manual connect's
-// traffic verification is the real proof for these).
-var ErrUnsupportedProtocol = errors.New("tester: protocol not testable via TCP")
+const (
+	Delay       = "delay"
+	Download    = "download"
+	downloadURL = "https://speed.cloudflare.com/__down?bytes=10000000"
+	maxBytes    = 10_000_000
+)
 
-// UDPOnlyProtocol reports whether s speaks a UDP-only protocol.
-func UDPOnlyProtocol(s *servers.Server) bool {
-	switch s.Protocol {
-	case servers.ProtocolWireGuard, servers.ProtocolHysteria2, servers.ProtocolTUIC:
-		return true
-	}
-	return false
+var ErrUplink = errors.New("test uplink unavailable")
+
+type Request struct {
+	ServerIDs []string `json:"serverIds"`
+	Mode      string   `json:"mode"`
+	RunID     string   `json:"runId"`
 }
 
-// BulkTimeout computes a context deadline that actually covers a
-// bulk run: ceil(n/concurrency) waves × (retries+1) attempts ×
-// per-attempt timeout, plus slack. Callers previously used fixed
-// deadlines (15s desktop quickTest, a retries-blind formula on
-// mobile) that silently truncated large lists mid-retry.
-func BulkTimeout(n int, opts Options) time.Duration {
-	if opts.Timeout <= 0 {
-		opts.Timeout = Defaults().Timeout
-	}
-	if opts.Concurrency <= 0 {
-		opts.Concurrency = Defaults().Concurrency
-	}
-	if opts.Retries < 0 {
-		opts.Retries = 0
-	}
-	if n < 1 {
-		n = 1
-	}
-	waves := (n + opts.Concurrency - 1) / opts.Concurrency
-	return time.Duration(waves*(opts.Retries+1))*opts.Timeout + 2*opts.Timeout + 5*time.Second
-}
-
-// Result is one finished test.
 type Result struct {
-	ServerID  string
-	LatencyMs int64 // >=0 on success
-	Err       error
-	At        time.Time
+	Server *servers.Server
+	Mode   string
+	Value  int64
+	Err    error
 }
 
-// Options tunes testing.
-type Options struct {
-	Timeout     time.Duration
-	Concurrency int
-	Retries     int
-}
-
-// Defaults returns sane options.
-func Defaults() Options {
-	return Options{Timeout: 5 * time.Second, Concurrency: 10, Retries: 1}
-}
-
-// TCPing measures raw TCP connect latency to the server endpoint.
-func TCPing(ctx context.Context, address string, port int, timeout time.Duration) (int64, error) {
-	d := net.Dialer{Timeout: timeout}
-	start := time.Now()
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(address, strconv.Itoa(port)))
-	if err != nil {
-		return -1, err
-	}
-	conn.Close()
-	// Milliseconds truncates, so a sub-millisecond loopback connect
-	// legitimately reports 0. That is distinct from the -1 sentinel
-	// used for "never tested"; do not rewrite it to 1.
-	return time.Since(start).Milliseconds(), nil
-}
-
-// Outcome applies a Result to its server record.
-func Outcome(s *servers.Server, r Result) {
-	s.LastTest = r.At
-	if errors.Is(r.Err, ErrUnsupportedProtocol) {
-		// Inconclusive by construction (UDP-only protocol): keep
-		// prior health/latency instead of condemning the server.
+// Apply leaves the other measurement intact. A blocked local socket is
+// inconclusive and says nothing about the remote configuration.
+func (r Result) Apply(s *servers.Server) {
+	if errors.Is(r.Err, ErrUplink) || !s.SameOutbound(r.Server) {
 		return
 	}
-	if r.Err != nil || r.LatencyMs < 0 {
-		// LatencyMs < 0 with a nil error is the "never actually
-		// tested" shape (e.g. a negative-Retries zero-attempt run):
-		// it must never read as healthy.
-		s.LatencyMs = -1
+	value := r.Value
+	if r.Err != nil {
+		value = -1
+	}
+	if r.Mode == Download {
+		s.DownloadBps = value
+		return
+	}
+	s.RealDelay, s.LatencyMs, s.LastTest = true, value, time.Now()
+	switch {
+	case value < 0:
 		s.Health = servers.HealthUnhealthy
-		return
-	}
-	s.LatencyMs = r.LatencyMs
-	if r.LatencyMs > 2500 {
+	case value > 2500:
 		s.Health = servers.HealthDegraded
-	} else {
+	default:
 		s.Health = servers.HealthHealthy
 	}
 }
 
-// RunBulk tests every server concurrently (bounded), streaming Results.
-// It returns when all tests finish or ctx is canceled.
-func RunBulk(ctx context.Context, list []*servers.Server, opts Options, test func(context.Context, *servers.Server) Result) <-chan Result {
-	if opts.Concurrency <= 0 {
-		opts.Concurrency = Defaults().Concurrency
+// Discard endpoint-only TCP measurements on upgrade.
+func ResetLegacy(list []*servers.Server) {
+	for _, s := range list {
+		if !s.RealDelay {
+			s.LatencyMs, s.Health, s.LastTest = -1, servers.HealthUnknown, time.Time{}
+		}
 	}
+}
+
+// Runner is owned by the engine. Start, Cancel and callbacks all use its
+// server-list lock. A new request retires the previous generation before
+// any more results can be applied.
+type Runner struct {
+	cancel     context.CancelFunc
+	generation uint64
+}
+
+func (b *Runner) Cancel() {
+	if b.cancel != nil {
+		b.cancel()
+	}
+}
+
+func (b *Runner) Start(mu *sync.Mutex, req Request, list *[]*servers.Server, st settings.Settings, control Control, emit func(string, any), save func()) error {
+	if req.Mode == "" {
+		req.Mode = Delay
+	}
+	if req.Mode != Delay && req.Mode != Download {
+		return fmt.Errorf("unknown test mode %q", req.Mode)
+	}
+	want := make(map[string]bool, len(req.ServerIDs))
+	for _, id := range req.ServerIDs {
+		want[id] = true
+	}
+	var targets []*servers.Server
+	for _, s := range *list {
+		if len(want) == 0 || want[s.ID] {
+			copy := *s
+			targets = append(targets, &copy)
+		}
+	}
+	b.Cancel()
+	b.generation++
+	gen := b.generation
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	go func() {
+		defer cancel()
+		changed := false
+		for r := range run(ctx, targets, req.Mode, st, control) {
+			mu.Lock()
+			if ctx.Err() == nil && gen == b.generation {
+				for _, s := range *list {
+					if s.ID != r.Server.ID {
+						continue
+					}
+					r.Apply(s)
+					changed = true
+					emit("event.health", map[string]any{"serverId": s.ID, "latencyMs": s.LatencyMs, "health": s.Health, "downloadBps": s.DownloadBps, "runId": req.RunID})
+					break
+				}
+			}
+			mu.Unlock()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if changed {
+			save()
+		}
+		if gen != b.generation {
+			return
+		}
+		b.cancel = nil
+		// A final snapshot also repairs missed events on a busy mobile bridge.
+		snapshot := make([]servers.Server, len(*list))
+		for i, s := range *list {
+			snapshot[i] = *s
+		}
+		emit("event.servers", snapshot)
+		emit("event.testsDone", map[string]string{"runId": req.RunID})
+	}()
+	return nil
+}
+
+func run(ctx context.Context, list []*servers.Server, mode string, st settings.Settings, control Control) <-chan Result {
 	out := make(chan Result)
+	workers := min(max(st.TestConcurrency, 1), 50, len(list))
+	timeout := time.Duration(st.TestTimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	url := st.ConnectionTestURL
+	if mode == Download {
+		workers, timeout, url = 1, max(timeout, 10*time.Second), downloadURL
+	}
+	jobs := make(chan *servers.Server)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for s := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				value, err := measure(ctx, s, mode, url, timeout, control)
+				select {
+				case out <- Result{s, mode, value, err}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}
 	go func() {
 		defer close(out)
-		sem := make(chan struct{}, opts.Concurrency)
-		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer close(jobs)
 		for _, s := range list {
 			select {
+			case jobs <- s:
 			case <-ctx.Done():
-				wg.Wait()
 				return
-			case sem <- struct{}{}:
 			}
-			wg.Add(1)
-			go func(srv *servers.Server) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				// Never block forever on a consumer that stopped
-				// reading (cancel): the send races ctx.Done.
-				select {
-				case out <- test(ctx, srv):
-				case <-ctx.Done():
-				}
-			}(s)
 		}
-		wg.Wait()
 	}()
 	return out
 }
 
-// TCPTestFunc adapts TCPing to RunBulk's test signature with retries.
-func TCPTestFunc(opts Options) func(context.Context, *servers.Server) Result {
-	return func(ctx context.Context, s *servers.Server) Result {
-		if UDPOnlyProtocol(s) {
-			return Result{ServerID: s.ID, LatencyMs: -1,
-				Err: fmt.Errorf("%w: %s", ErrUnsupportedProtocol, s.Protocol), At: time.Now()}
+func measure(parent context.Context, s *servers.Server, mode, url string, timeout time.Duration, control Control) (int64, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	proxy, err := newOutbound(ctx, s, control)
+	if err != nil {
+		return -1, err
+	}
+	defer common.Close(proxy)
+	tr := &http.Transport{
+		DisableCompression: true,
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			// net/http detaches its dial context from cancellation. Use the
+			// shared deadline for the entire probe, including TLS and DNS.
+			return proxy.DialContext(ctx, network, M.ParseSocksaddr(addr))
+		},
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if mode == Download {
+		return download(ctx, client, url)
+	}
+	// v2rayNG's MeasureOutboundDelay keeps the fastest of two GETs on
+	// the same transport, including a warm connection when available.
+	best := int64(-1)
+	for range 2 {
+		if ctx.Err() != nil {
+			break
 		}
-		var err error
-		var latency int64 = -1
-		// Negative Retries would run ZERO attempts and return a
-		// nil-error Result that Outcome read as healthy. Clamp:
-		// at least one attempt always runs.
-		retries := opts.Retries
-		if retries < 0 {
-			retries = 0
-		}
-		for i := 0; i <= retries; i++ {
-			latency, err = TCPing(ctx, s.Address, s.Port, opts.Timeout)
-			if err == nil || ctx.Err() != nil {
-				break
+		start := time.Now()
+		err = probe(ctx, client, url)
+		if err == nil {
+			ms := time.Since(start).Milliseconds()
+			if best < 0 || ms < best {
+				best = ms
 			}
 		}
-		return Result{ServerID: s.ID, LatencyMs: latency, Err: err, At: time.Now()}
 	}
+	if parent.Err() != nil {
+		return -1, parent.Err()
+	}
+	if best >= 0 {
+		return best, nil
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return -1, err
+}
+
+func probe(ctx context.Context, client *http.Client, url string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK || strings.HasSuffix(req.URL.Path, "/generate_204") {
+		return fmt.Errorf("unexpected probe response %s", resp.Status)
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if err == nil && n == 0 {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+func download(ctx context.Context, client *http.Client, url string) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return -1, err
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	resp, err := client.Do(req)
+	if err != nil {
+		return -1, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return -1, fmt.Errorf("unexpected download response %s", resp.Status)
+	}
+	start := time.Now()
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxBytes))
+	elapsed := time.Since(start)
+	// A slow but sustained transfer can reach the time cap before 10 MB.
+	if err != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return -1, err
+	}
+	if n < 32<<10 || elapsed <= 0 {
+		return -1, io.ErrUnexpectedEOF
+	}
+	return int64(float64(n) / elapsed.Seconds()), nil
 }

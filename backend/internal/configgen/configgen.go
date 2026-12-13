@@ -211,6 +211,17 @@ func validateOutboundCombo(s *servers.Server) error {
 	return nil
 }
 
+// ProbeOutbound shares all protocol, transport and TLS options with the live
+// core. Only the socket dialer changes so tests can use the physical uplink.
+func ProbeOutbound(s *servers.Server) ([]byte, error) {
+	out, err := outboundFor(s, "probe")
+	if err != nil {
+		return nil, err
+	}
+	out["detour"] = "uplink"
+	return json.Marshal(out)
+}
+
 func outboundFor(s *servers.Server, tag string) (map[string]any, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err

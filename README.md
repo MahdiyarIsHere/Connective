@@ -35,7 +35,10 @@ only and never claims a state the daemon didn't report.
 - **Subscriptions** — add/edit/update, traffic (`subscription-userinfo`)
   and expiry metadata, local-preserving merge, per-subscription refresh.
 - **Server management** — import/export share links, edit, duplicate,
-  delete, per-server latency testing, favorites, custom names.
+  delete, real delay and download speed tests, favorites, custom names.
+  Open the speedometer menu for a batch or the menu on a server row for one config.
+  Real delay keeps the faster successful result from two requests through that config.
+  Download tests run one at a time and use up to 10 MB of Cloudflare data per server.
 - **Protocols** — VLESS, VMess, Trojan, Shadowsocks, SOCKS (plus
   WireGuard / Hysteria2 / TUIC model support), share-link parsing.
 - **Traffic statistics** — live up/down rates, session totals, duration
@@ -60,7 +63,7 @@ Go daemon (connectived): state machine, selector, tester, updater
 sing-box core + connective-helper (privileged TUN/firewall ops)
 ```
 
-- `backend/` — Go, stdlib-only: connection lifecycle, subscriptions,
+- `backend/` — Go with sing-box outbounds for config tests. Connection lifecycle, subscriptions,
   selector, config generation, tester, core supervisor, IPC,
   persistence, logging, settings, update engine.
 - `frontend/` — Flutter: dashboard home (connect + subscriptions +
@@ -116,8 +119,8 @@ Requires Flutter (stable) and Go ≥ 1.26.
 ```bash
 # Backend (add GOOS=windows for the cross-compile proof)
 cd backend
-go build ./...
-go test ./...
+go build -tags with_utls ./...
+go test -tags with_utls ./...
 
 # UI (Linux desktop)
 cd ../frontend

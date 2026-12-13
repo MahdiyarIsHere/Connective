@@ -45,7 +45,8 @@ class NetworkMonitor(private val service: ConnectiveVpnService) {
     var defaultNetwork: Network? = null
         private set
 
-    private var libboxListener: InterfaceUpdateListener? = null
+    @Volatile private var libboxListener: InterfaceUpdateListener? = null
+    @Volatile
     private var registered = false
     private var callbackThread: HandlerThread? = null
 
@@ -61,67 +62,58 @@ class NetworkMonitor(private val service: ConnectiveVpnService) {
 
     /** Best underlying candidate: active network if it isn't the VPN,
      * else the first non-VPN network with INTERNET. */
-    private fun pickUnderlying(): Network? {
+    private fun pickUnderlying(lost: Network? = null): Network? {
         val active = connectivity.activeNetwork
-        if (active != null && !isVpn(active)) return active
+        if (active != null && active != lost && !isVpn(active)) return active
         for (n in connectivity.allNetworks) {
-            if (isVpn(n)) continue
+            if (n == lost || isVpn(n)) continue
             val caps = connectivity.getNetworkCapabilities(n) ?: continue
             if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return n
         }
         return null
     }
 
+    private fun updateUnderlying(network: Network?) {
+        if (!registered || network == defaultNetwork) return
+        defaultNetwork = network
+        // Notify the engine before interface discovery, which can lag
+        // the callback. Report replacements even when there was no gap.
+        service.onUnderlyingNetworkChanged(network != null)
+        pushInterfaceUpdate()
+    }
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
+        private var pending: Network? = null
+
         override fun onAvailable(network: Network) {
-            if (isVpn(network)) {
-                DebugLog.d("Kotlin", "network onAvailable ignored (VPN transport)")
-                return
-            }
-            val was = defaultNetwork
-            defaultNetwork = network
-            DebugLog.d("Kotlin", "network onAvailable was=${was != null}")
-            pushInterfaceUpdate()
-            if (was == null) {
-                DebugLog.i("Kotlin", "underlying network available")
-                Log.i(TAG, "underlying network available")
-                service.onUnderlyingNetworkChanged(true)
-            } else if (was != network) {
-                // Handover (e.g. Wi-Fi -> cellular) with no gap: the
-                // TUN was pinned to the previous underlying network
-                // at establish() time, so this must be VISIBLE in the
-                // event stream/logs (engine health/recover re-pins by
-                // restarting the core) instead of silently swapping.
-                DebugLog.i("Kotlin", "underlying network HANDOVER (previous default replaced)")
-                Log.i(TAG, "underlying network handover")
-                service.onUnderlyingNetworkChanged(true)
+            // Capabilities may only arrive in onCapabilitiesChanged.
+            pending = network
+            if (!isVpn(network)) {
+                pending = null
+                updateUnderlying(network)
             }
         }
 
         override fun onLost(network: Network) {
-            if (isVpn(network)) {
-                DebugLog.d("Kotlin", "network onLost ignored (VPN transport)")
-                return
-            }
-            DebugLog.d("Kotlin", "network onLost tracked=${network == defaultNetwork}")
-            if (network == defaultNetwork || defaultNetwork == null) {
-                defaultNetwork = pickUnderlying()
-                pushInterfaceUpdate()
-                if (defaultNetwork == null) {
-                    DebugLog.w("Kotlin", "underlying network LOST")
-                    Log.w(TAG, "underlying network lost")
-                    service.onUnderlyingNetworkChanged(false)
-                }
-            }
+            if (network == pending) pending = null
+            // Lost networks usually have null capabilities. Identity is
+            // authoritative here, and a late loss must spare the new link.
+            if (network == defaultNetwork) updateUnderlying(pickUnderlying(lost = network))
         }
 
         override fun onCapabilitiesChanged(
             network: Network,
             caps: NetworkCapabilities,
         ) {
-            if (network == defaultNetwork && !isVpn(network)) {
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+            if (network == defaultNetwork) {
                 DebugLog.d("Kotlin", "network capabilities changed")
                 pushInterfaceUpdate()
+            } else if ((network == pending || defaultNetwork == null) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ) {
+                pending = null
+                updateUnderlying(network)
             }
         }
 
@@ -140,6 +132,7 @@ class NetworkMonitor(private val service: ConnectiveVpnService) {
         val thread = HandlerThread("network-callback").apply { start() }
         callbackThread = thread
         val handler = Handler(thread.looper)
+        defaultNetwork = pickUnderlying()
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
@@ -160,7 +153,6 @@ class NetworkMonitor(private val service: ConnectiveVpnService) {
             DebugLog.w("Kotlin", "network callback registration FAILED (${e.message}); listen-mode fallback")
             connectivity.registerNetworkCallback(req, callback, handler)
         }
-        defaultNetwork = pickUnderlying()
         DebugLog.i("Kotlin", "network monitor started defaultPresent=${defaultNetwork != null}")
     }
 
@@ -233,6 +225,7 @@ class NetworkMonitor(private val service: ConnectiveVpnService) {
                 }
                 Thread.sleep(100)
             }
+            if (network != defaultNetwork || listener !== libboxListener) return
             if (ifName == null) {
                 DebugLog.w("Kotlin", "interface update skipped: no interface name/index after retries")
                 return

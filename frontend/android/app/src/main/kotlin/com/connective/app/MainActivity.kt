@@ -108,10 +108,12 @@ class MainActivity : FlutterActivity() {
                         // calls run on the serialized `backend` executor
                         // so they cannot overtake each other; urgent
                         // read-only calls take the cached pool (bug40).
+                        val interrupt = if (method == "connection.disconnect") interruptConnect() else null
                         val executor = if (method in urgentMethods) background else backend
                         executor.execute {
                             val t0 = System.currentTimeMillis()
                             try {
+                                interrupt?.get()
                                 val engine = EngineHolder.ensure(this)
                                 val out = engine.handle(method, toJson(payload))
                                 val dt = System.currentTimeMillis() - t0
@@ -628,15 +630,27 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Only cancel the outstanding network I/O out of band. The actual
+    // disconnect stays ordered with all other mutations on `backend`.
+    private fun interruptConnect() = background.submit {
+        try {
+            EngineHolder.peek()?.handle("connection.cancelPending", "{}")
+        } catch (e: Exception) {
+            DebugLog.w("Kotlin", "cancel pending connect failed: ${e.message}")
+        }
+    }
+
     /** Explicit full-close path (the ONLY exit that tears down the
      * VPN): engine disconnect (backgrounded — core stop takes seconds),
      * then stop service and remove task on the UI thread. */
     private fun closeApp() {
+        val interrupt = interruptConnect()
         // Serialized with backend.call on purpose: a disconnect issued
         // here must not overtake (or be overtaken by) a queued connect.
         backend.execute {
             val t0 = System.currentTimeMillis()
             try {
+                interrupt.get()
                 val st = EngineHolder.ensure(this).handle("connection.disconnect", "{}")
                 DebugLog.i("Kotlin", "app.close engine disconnect ok in ${System.currentTimeMillis() - t0}ms -> $st")
             } catch (e: Exception) {

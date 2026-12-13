@@ -22,6 +22,7 @@ import '../../widgets/flip_stat.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/vpn_robot.dart';
+import '../../widgets/server_test_menu.dart';
 
 enum _ServerStatus { healthy, degraded, offline }
 
@@ -30,6 +31,7 @@ class _Server {
     required this.id,
     required this.name,
     required this.ms,
+    required this.downloadLabel,
     required this.status,
     required this.flag,
     required this.detail,
@@ -39,6 +41,7 @@ class _Server {
   final String id;
   final String name;
   final String ms;
+  final String downloadLabel;
   final _ServerStatus status;
   final FlagKind flag;
   final String detail;
@@ -90,6 +93,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool get _isConnected => ConnectionStates.isConnected(store.connectionState);
   bool get _toggling => ConnectionStates.isBusy(store.connectionState);
+  String get _pendingStatus => switch (store.connectionState) {
+        ConnectionStates.unknown => context.l10n.statusLoading,
+        ConnectionStates.reconnecting => context.l10n.statusReconnecting,
+        ConnectionStates.disconnecting => context.l10n.statusDisconnecting,
+        _ => context.l10n.statusConnecting,
+      };
   VpnRobotVisualState get _robotState => _toggling
       ? VpnRobotVisualState.connecting
       : _isConnected
@@ -163,6 +172,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _Server(
             id: srv.id,
             name: _rowName(srv),
+            downloadLabel: srv.downloadLabel,
             ms: srv.latencyMs < 0 ? '---' : '${srv.latencyMs}',
             status: srv.health == 'unhealthy'
                 ? _ServerStatus.offline
@@ -244,6 +254,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return;
     }
     _lastToggleTap = now;
+    if (store.connectionState == ConnectionStates.disconnecting) return;
     if (_toggling) {
       // Tap during an in-flight connect = cancel (store issues a
       // disconnect; the daemon aborts the connect context). A bare
@@ -360,17 +371,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _showToast(store.lastError ?? 'Subscriptions updated');
   }
 
-  Future<void> _pingVisible() async {
-    final ids = _visibleServers().map((s) => s.id).toList();
-    if (ids.isEmpty) {
-      _showToast('No servers to test');
-      return;
-    }
-    await store.testServers(ids);
-    // testServers only STARTS the backend tests; results stream in
-    // via health events. Claiming "Tested N · best X ms" here read
-    // STALE latencies as fresh results (fake success, bug47).
-    _showToast('Testing ${ids.length} servers…');
+  Widget _testMenu(List<_Server> rows, {bool compact = false}) {
+    final ids = rows.map((s) => s.id).toList();
+    return ServerTestMenu(
+      compact: compact,
+      color: AppColors.primary,
+      count: ids.length,
+      onDelay: () => store.testServers(ids),
+      onDownload: () => store.testDownload(ids),
+      onStop: !compact && store.testingServers.isNotEmpty
+          ? store.cancelTests
+          : null,
+    );
   }
 
   /// Selected subscription id, or null when it was deleted (or
@@ -433,13 +445,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final hintText = store.connectionState == ConnectionStates.unknown
-        ? l10n.statusLoading
-        : _toggling
-            ? (_isConnected ? l10n.statusDisconnecting : l10n.statusConnecting)
-            : _isConnected
-                ? '${l10n.statusConnected} · tap dial to disconnect'
-                : '${l10n.statusDisconnected} · tap dial to connect';
+    final hintText = _toggling || store.connectionState == ConnectionStates.unknown
+        ? _pendingStatus
+        : _isConnected
+            ? '${l10n.statusConnected} · tap dial to disconnect'
+            : '${l10n.statusDisconnected} · tap dial to connect';
     final hintColor = _toggling
         ? (_isConnected ? AppColors.tertiary : AppColors.onSurfaceVariant)
         : _isConnected
@@ -640,8 +650,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 const SizedBox(width: AppSpacing.xs),
                 Text(
-                  store.connectionState == ConnectionStates.unknown
-                      ? context.l10n.statusLoading
+                  _toggling || store.connectionState == ConnectionStates.unknown
+                      ? _pendingStatus
                       : _isConnected
                           ? '${context.l10n.protectedBadge} · $_activeMs'
                           : context.l10n.statusDisconnected,
@@ -1203,15 +1213,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               onTap: _syncSubscriptions,
                             ),
                             const SizedBox(width: AppSpacing.xs),
-                            _smallCircleButton(
-                              spinning: store.testingServers.isNotEmpty,
-                              semanticLabel: 'Test all servers',
-                              icon: store.testingServers.isNotEmpty
-                                  ? Icons.sync
-                                  : Icons.speed,
-                              iconColor: AppColors.primary,
-                              onTap: _pingVisible,
-                            ),
+                            _testMenu(visible),
                           ],
                         ),
                       ],
@@ -1518,6 +1520,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ],
                         ],
                       ),
+                      if (store.testingServers.contains(s.id))
+                        Text(store.testingDownload ? 'Downloading…' : 'Testing delay…',
+                            style: AppText.monoSm(AppColors.primary))
+                      else if (s.downloadLabel.isNotEmpty)
+                        Text(s.downloadLabel, style: AppText.monoSm(AppColors.tertiary)),
                       Text(
                         s.detail,
                         maxLines: 1,
@@ -1567,6 +1574,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ],
             ),
+          _testMenu([s], compact: true),
         ],
       ),
     );

@@ -17,6 +17,7 @@ class Server {
   final String country;
   final bool favorite;
   final int latencyMs; // -1 = never tested; UI must show "n/a", never invent
+  final int downloadBps; // bytes per second, 0 untested, -1 failed
   final String health;
   final String uuid;
   final String password;
@@ -44,6 +45,7 @@ class Server {
     this.country = '',
     this.favorite = false,
     this.latencyMs = -1,
+    this.downloadBps = 0,
     this.health = 'unknown',
     this.uuid = '',
     this.password = '',
@@ -86,6 +88,16 @@ class Server {
 
   String get latencyLabel => latencyMs < 0 ? 'n/a' : '$latencyMs ms';
 
+  String get downloadLabel {
+    if (downloadBps == 0) return '';
+    if (downloadBps < 0) return '↓ Failed';
+    if (downloadBps < 1000) return '↓ $downloadBps B/s';
+    if (downloadBps < 1000000) {
+      return '↓ ${(downloadBps / 1000).toStringAsFixed(1)} KB/s';
+    }
+    return '↓ ${(downloadBps / 1000000).toStringAsFixed(2)} MB/s';
+  }
+
   /// True for subscription "info" entries that providers splice into the
   /// server list — e.g. "25 Days - 17.77GB" or "♾️ 28 Days - 18.29GB".
   /// These are real parsed links whose remark is quota/expiry text, not
@@ -116,6 +128,7 @@ class Server {
     String? country,
     bool? favorite,
     int? latencyMs,
+    int? downloadBps,
     String? health,
     String? uuid,
     String? password,
@@ -143,6 +156,7 @@ class Server {
         country: country ?? this.country,
         favorite: favorite ?? this.favorite,
         latencyMs: latencyMs ?? this.latencyMs,
+        downloadBps: downloadBps ?? this.downloadBps,
         health: health ?? this.health,
         uuid: uuid ?? this.uuid,
         password: password ?? this.password,
@@ -189,6 +203,7 @@ class Server {
         country: j['country'] as String? ?? '',
         favorite: j['favorite'] as bool? ?? false,
         latencyMs: (j['latencyMs'] as num?)?.toInt() ?? -1,
+        downloadBps: (j['downloadBps'] as num?)?.toInt() ?? 0,
         health: j['health'] as String? ?? 'unknown',
         uuid: j['uuid'] as String? ?? '',
         password: j['password'] as String? ?? '',
@@ -217,6 +232,7 @@ class Server {
         'country': country,
         'favorite': favorite,
         'latencyMs': latencyMs,
+        'downloadBps': downloadBps,
         'health': health,
         'uuid': uuid,
         'password': password,
@@ -260,7 +276,8 @@ class Server {
     if (subscriptionId.isNotEmpty) {
       rows.add(const MapEntry('Subscription', 'yes'));
     }
-    rows.add(MapEntry('Latency', latencyLabel));
+    rows.add(MapEntry('Real delay', latencyLabel));
+    if (downloadBps != 0) rows.add(MapEntry('Download speed', downloadLabel));
     rows.add(MapEntry('Health', health));
     return rows;
   }

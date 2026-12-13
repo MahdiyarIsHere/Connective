@@ -110,9 +110,26 @@ type Server struct {
 	CustomName string `json:"customName,omitempty"`
 
 	// Test results (updated by the tester, cached in persistence).
-	LatencyMs int64     `json:"latencyMs"` // -1 means never tested
-	LastTest  time.Time `json:"lastTest,omitempty"`
-	Health    Health    `json:"health"`
+	LatencyMs   int64     `json:"latencyMs"`             // -1 means never tested
+	RealDelay   bool      `json:"realDelay,omitempty"`   // identifies measurements made through the config
+	DownloadBps int64     `json:"downloadBps,omitempty"` // bytes/sec, 0 untested, -1 failed
+	LastTest    time.Time `json:"lastTest,omitempty"`
+	Health      Health    `json:"health"`
+}
+
+// CopyTestsFrom keeps measurements only for an unchanged outbound.
+func (s *Server) CopyTestsFrom(old *Server) {
+	if !s.SameOutbound(old) {
+		s.LatencyMs, s.Health, s.LastTest = -1, HealthUnknown, time.Time{}
+		s.RealDelay, s.DownloadBps = false, 0
+		return
+	}
+	s.LatencyMs, s.Health, s.LastTest = old.LatencyMs, old.Health, old.LastTest
+	s.RealDelay, s.DownloadBps = old.RealDelay, old.DownloadBps
+}
+
+func (s *Server) SameOutbound(old *Server) bool {
+	return s.Key() == old.Key() && s.SNI == old.SNI && s.ALPN == old.ALPN && s.Fingerprint == old.Fingerprint
 }
 
 // DisplayName returns the user-visible name: the local custom name, then

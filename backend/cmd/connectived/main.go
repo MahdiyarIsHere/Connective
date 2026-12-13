@@ -48,6 +48,7 @@ import (
 	"connective/backend/internal/sysproxy"
 	"connective/backend/internal/tester"
 	"connective/backend/internal/update"
+	controlpkg "github.com/sagernet/sing/common/control"
 )
 
 // selection persists the user's single manual server choice. The old
@@ -84,13 +85,7 @@ type Daemon struct {
 	appliedTun  bool
 
 	connMu sync.Mutex
-	// Test-run generation: overlapping bulk tests (manual hTestServer
-	// goroutines racing a manual Ping-All run) used to apply
-	// results out of order — a slower stale run overwrote fresher
-	// Outcome/health. beginTestRun cancels + invalidates the old run.
-	testRunMu  sync.Mutex
-	testGen    int
-	testCancel context.CancelFunc
+	tests  tester.Runner
 	// sysproxyMgr applies the OS system proxy in proxy-only mode
 	// (TUN off); nil in tests that do not exercise it.
 	sysproxyMgr sysproxy.Manager
@@ -116,9 +111,8 @@ type Daemon struct {
 	// (a health tick may itself trigger the recovery that stops them;
 	// waiting would self-deadlock). Stale loops observe a closed stop
 	// channel or a superseded generation and exit quietly.
-	monMu  sync.Mutex
-	mons   *monSet
-	monGen int
+	monMu sync.Mutex
+	mons  *monSet
 	// statsMu guards sessionUp/sessionDown + the baseline-pending
 	// flag: bringUp (connMu) writes the baseline while the 1s stats
 	// loop and stats.get handler read it concurrently.
@@ -127,7 +121,6 @@ type Daemon struct {
 	sessionDown          int64
 	statsBaselinePending bool
 	connectAt            time.Time
-	failCount            int
 	resolvHash           string
 	// lastRecovery gates network-change reconnects (cooldown).
 	lastRecovery time.Time
@@ -499,6 +492,7 @@ func (d *Daemon) loadState() {
 	} else if !ok {
 		d.serverList = nil
 	}
+	tester.ResetLegacy(d.serverList)
 	var sel selection
 	if ok, err := d.store.Load(persistence.DocSelection, &sel); err == nil && ok {
 		d.sel = sel
@@ -633,6 +627,7 @@ func (d *Daemon) Connect(serverID string) error {
 		// left wedged in "error" after a failed user connect.
 		d.stopCore()
 		_ = d.cleanupApplied()
+		d.removeCoreConfig()
 		d.machine.Reset("connect failed")
 	}
 	return err
@@ -645,6 +640,7 @@ func (d *Daemon) Connect(serverID string) error {
 const connectBudget = 3 * time.Minute
 
 func (d *Daemon) connectLocked(serverID, reason string) error {
+	d.cancelTests()
 	// Resolve the one manual target BEFORE touching the state
 	// machine: an explicit id wins, "" means the stored selection,
 	// and the removed AUTO spellings are a loud request error, never
@@ -682,12 +678,17 @@ func (d *Daemon) connectLocked(serverID, reason string) error {
 			d.log.Warn("%s", platform.ForeignTunWarning(others))
 		}
 	}
-	d.noteRecovery()
+	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
+	d.setConnCancel(cancel)
+	defer func() {
+		d.setConnCancel(nil)
+		cancel()
+	}()
 	_ = d.machine.Transition(connection.StSelecting, reason)
 	_ = d.machine.Transition(connection.StConnecting, manual.DisplayName())
 	d.machine.SetServer(manual.ID)
 
-	cfgBytes, clashSecret, err := d.renderConfig(manual)
+	cfgBytes, clashSecret, err := d.renderConfig(ctx, manual, st)
 	if err != nil {
 		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
@@ -701,12 +702,6 @@ func (d *Daemon) connectLocked(serverID, reason string) error {
 		d.resolvHash = h
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
-	d.setConnCancel(cancel)
-	defer func() {
-		d.setConnCancel(nil)
-		cancel()
-	}()
 	if err := d.bringUp(ctx, manual, cfgPath, clashSecret, st); err != nil {
 		return err
 	}
@@ -715,10 +710,7 @@ func (d *Daemon) connectLocked(serverID, reason string) error {
 	return nil
 }
 
-func (d *Daemon) renderConfig(target *servers.Server) ([]byte, string, error) {
-	d.mu.Lock()
-	st := d.settings
-	d.mu.Unlock()
+func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st settings.Settings) ([]byte, string, error) {
 	mode := configgen.ModeGlobal
 	switch st.RoutingMode {
 	case settings.RoutingRules:
@@ -734,7 +726,7 @@ func (d *Daemon) renderConfig(target *servers.Server) ([]byte, string, error) {
 	ruleSetDir := ""
 	if mode == configgen.ModeIranDirect {
 		ruleSetDir = rulesets.Dir(d.dataDir)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		if err := rulesets.Ensure(ctx, ruleSetDir, rulesets.IranSources); err != nil {
 			d.log.Warn("iran rule-set seeds: %v", err)
 		}
@@ -749,7 +741,13 @@ func (d *Daemon) renderConfig(target *servers.Server) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	excludes := tunExcludes([]*servers.Server{target})
+	var excludes []string
+	if st.TunEnabled {
+		excludes = tunExcludes(ctx, []*servers.Server{target})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	// The core logs at warn: INFO emits a line per connection (router
 	// process lookups alone run ~28/s on a busy TUN), which evicted
 	// every real daemon entry from the bounded log ring within a
@@ -807,10 +805,7 @@ func writeSecretFile(path string, data []byte) error {
 	return fh.Close()
 }
 
-func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string) (*core.Manager, int, error) {
-	d.mu.Lock()
-	st := d.settings
-	d.mu.Unlock()
+func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st settings.Settings) (*core.Manager, int, error) {
 	sb, err := d.singBoxPath()
 	if err != nil {
 		return nil, 0, err
@@ -901,7 +896,11 @@ func (d *Daemon) verifyTUN(ctx context.Context) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("TUN device connective0 did not appear")
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 }
 
@@ -920,7 +919,11 @@ func (d *Daemon) verifyRouting(ctx context.Context, tun bool) error {
 		if time.Now().After(deadline) {
 			return err
 		}
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
 }
 
@@ -1217,6 +1220,7 @@ func (d *Daemon) reconcileApplied() {
 }
 
 func (d *Daemon) disconnect(reason string) error {
+	d.cancelTests()
 	st := d.machine.State()
 	if st == connection.StDisconnected {
 		// Idempotent: a disconnect racing a failed connect (whose
@@ -1363,7 +1367,11 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		// the old lockdown stays in force across the core restart,
 		// so allowances must cover endpoints the dying session was
 		// still using until the new apply lands.
-		ksAllows = d.resolveKillAllows(append([]*servers.Server{pick}, d.lastTargets...))
+		ksAllows = d.resolveKillAllows(ctx, append([]*servers.Server{pick}, d.lastTargets...))
+		if err := ctx.Err(); err != nil {
+			_ = d.machine.Transition(connection.StError, err.Error())
+			return err
+		}
 		// Apply BEFORE the core starts: between TUN-up and a
 		// post-start apply there was a fail-open window (traffic
 		// egressing direct with no tunnel and no lockdown), and on
@@ -1380,14 +1388,13 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		}
 	}
 	_ = d.machine.Transition(connection.StStartingCore, pick.DisplayName())
-	mgr, clashPort, err := d.startCore(ctx, cfgPath, clashSecret)
+	mgr, clashPort, err := d.startCore(ctx, cfgPath, clashSecret, st)
 	if err != nil {
 		_ = d.machine.Transition(connection.StError, err.Error())
 		return fmt.Errorf("could not connect to %s: %w", pick.DisplayName(), err)
 	}
 	d.coreMgr = mgr
 	d.clash = stats.New(clashPort, clashSecret)
-	d.tracker = stats.NewTracker(d.clash)
 	d.lastTargets = []*servers.Server{pick}
 	// fail tears down a half-brought-up session (core + applied
 	// state) and parks the machine in error: every phase below goes
@@ -1415,10 +1422,7 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 	}
 	if st.TunEnabled {
 		if err := d.verifyTUN(ctx); err != nil {
-			d.stopCore()
-			_ = d.cleanupApplied()
-			_ = d.machine.Transition(connection.StError, err.Error())
-			return err
+			return fail(err)
 		}
 	}
 	_ = d.machine.Transition(connection.StApplyingRouting, "")
@@ -1426,48 +1430,23 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		return fail(err)
 	}
 	if err := d.verifyRouting(ctx, st.TunEnabled); err != nil {
-		d.stopCore()
-		_ = d.cleanupApplied()
-		_ = d.machine.Transition(connection.StError, err.Error())
-		return err
+		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	// Kill switch already applied pre-core (above); nothing to do here.
-	// A live core is not a working tunnel. Prove the outbound path
-	// through the mixed inbound before reporting "connected"; otherwise
-	// a dead server would look successful until the first HTTP request.
-	if err := ctx.Err(); err != nil {
-		return fail(err)
-	}
-	if err := d.verifyOutbound(ctx); err != nil {
+	if err := d.verifyOutbound(ctx, st); err != nil {
 		d.log.Warn("connection verification failed for %s: %v", pick.DisplayName(), err)
-		d.stopCore()
-		_ = d.cleanupApplied()
-		_ = d.machine.Transition(connection.StError, err.Error())
-		return fmt.Errorf("could not connect to %s: %w", pick.DisplayName(), err)
+		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	if st.TunEnabled {
-		// verifyOutbound proves the proxy path via the loopback
-		// mixed inbound — it never traverses the TUN adapter. An
-		// adapter that merely exists (or a stale leftover enabling
-		// instant false verification) with a dead data plane would
-		// still declare "connected". Prove real system traffic
-		// flows through the TUN (direct probe, no proxy) — under
-		// the kill switch when one is applied, which also proves
-		// TUN egress is allowed by it.
-		if err := d.verifyTUNDataPlane(ctx); err != nil {
-			d.log.Warn("TUN data-plane verification failed for %s: %v", pick.DisplayName(), err)
-			d.stopCore()
-			_ = d.cleanupApplied()
-			_ = d.machine.Transition(connection.StError, err.Error())
-			return fmt.Errorf("could not connect to %s: %w", pick.DisplayName(), err)
-		}
-	}
+	d.statsMu.Lock()
+	d.tracker = stats.NewTracker(d.clash)
+	d.connectAt = time.Now()
+	d.statsBaselinePending = true
+	d.statsMu.Unlock()
 	_ = d.machine.Transition(connection.StConnected, pick.DisplayName())
 	d.log.Info("connected via %s (%s)", pick.DisplayName(), pick.ID)
 	if !st.TunEnabled && st.MixedPort > 0 {
@@ -1477,32 +1456,6 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		// still work through the inbound.
 		d.applySysProxy(st)
 	}
-	d.connectAt = time.Now()
-	d.failCount = 0
-	// Session baseline = the new core's counters NOW, so displayed
-	// totals count only this session. The clash API can lag core
-	// start by a beat: retry briefly, and if it still fails mark the
-	// baseline pending (captured by the first successful Sample in
-	// sessionTotals) instead of keeping the PREVIOUS core's baseline
-	// — that produced negative totals all session.
-	baselineOK := false
-	for attempt := 0; attempt < 5; attempt++ {
-		if tot, err := d.clash.Totals(context.Background()); err == nil {
-			d.statsMu.Lock()
-			d.sessionUp, d.sessionDown = tot.Up, tot.Down
-			d.statsBaselinePending = false
-			d.statsMu.Unlock()
-			baselineOK = true
-			break
-		}
-		time.Sleep(400 * time.Millisecond)
-	}
-	if !baselineOK {
-		d.statsMu.Lock()
-		d.statsBaselinePending = true
-		d.statsMu.Unlock()
-		d.log.Warn("stats: baseline capture deferred to first sample")
-	}
 	return nil
 }
 
@@ -1510,9 +1463,12 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 // totals. Captures a pending baseline on first use and rebaselines
 // (never negative) when a core restart resets the counters below
 // the stored baseline.
-func (d *Daemon) sessionTotals(snap stats.Snapshot) (int64, int64) {
+func (d *Daemon) sessionTotals(tracker *stats.Tracker, snap stats.Snapshot) (int64, int64) {
 	d.statsMu.Lock()
 	defer d.statsMu.Unlock()
+	if tracker != d.tracker {
+		return 0, 0
+	}
 	if d.statsBaselinePending {
 		d.sessionUp, d.sessionDown = snap.Up, snap.Down
 		d.statsBaselinePending = false
@@ -1559,11 +1515,13 @@ func (d *Daemon) elevatedCoreCommand(sb, cfgPath string) (bin string, args []str
 // skipped with a warning: without an IP there is nothing to allowlist,
 // and failing closed (no rule) is safer than failing open; the TUN
 // egress allow still carries the connection itself.
-func (d *Daemon) resolveKillAllows(targets []*servers.Server) []string {
+func (d *Daemon) resolveKillAllows(ctx context.Context, targets []*servers.Server) []string {
 	seen := map[string]bool{}
 	var out []string
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	for _, s := range targets {
-		ips, err := net.LookupIP(s.Address)
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", s.Address)
 		if err != nil || len(ips) == 0 {
 			d.log.Warn("killswitch: cannot resolve %q, no allow rule", s.Address)
 			continue
@@ -1689,9 +1647,12 @@ func (d *Daemon) helperCommand(args []string) (bin string, full []string, stdin 
 
 // monSet is one generation of monitor loops.
 type monSet struct {
-	gen  int
-	stop chan struct{}
-	wg   sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelFunc
+	core      *core.Manager
+	tracker   *stats.Tracker
+	connectAt time.Time
+	failCount int
 }
 
 // monActive reports whether m is still the current generation.
@@ -1703,11 +1664,10 @@ func (d *Daemon) monActive(m *monSet) bool {
 
 func (d *Daemon) startMonitors(st settings.Settings) {
 	d.monMu.Lock()
-	d.monGen++
-	m := &monSet{gen: d.monGen, stop: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &monSet{ctx: ctx, cancel: cancel, core: d.coreMgr, tracker: d.tracker, connectAt: d.connectAt}
 	d.mons = m
 	d.monMu.Unlock()
-	m.wg.Add(3)
 	go d.statsLoop(m)
 	go d.healthLoop(m, st)
 	w := &monitor.Watcher{
@@ -1715,15 +1675,11 @@ func (d *Daemon) startMonitors(st settings.Settings) {
 		Confirm:  2, // change must persist across polls: noisy hosts flap once
 		OnChange: func(before, after string) {
 			d.log.Warn("network change detected: %s => %s", trunc(before, 160), trunc(after, 160))
-			d.onNetworkChange()
+			d.onNetworkChange(m, st)
 		},
 	}
 	w.Start()
-	go func() {
-		defer m.wg.Done()
-		<-m.stop
-		w.Stop()
-	}()
+	context.AfterFunc(ctx, w.Stop)
 }
 
 // stopMonitors signals the current generation to exit and reaps it in
@@ -1736,41 +1692,44 @@ func (d *Daemon) stopMonitors() {
 	d.mons = nil
 	d.monMu.Unlock()
 	if m != nil {
-		close(m.stop)
-		go m.wg.Wait()
+		m.cancel()
 	}
 }
 
 func (d *Daemon) statsLoop(m *monSet) {
-	defer m.wg.Done()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	// Capture the baseline immediately without holding up connect or
+	// disconnect if the stats API is slow. A missed sample retries on tick.
+	first := true
 	for {
-		select {
-		case <-m.stop:
-			return
-		case <-tick.C:
-			if !d.monActive(m) {
+		if !first {
+			select {
+			case <-m.ctx.Done():
 				return
+			case <-tick.C:
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			snap, err := d.tracker.Sample(ctx)
-			cancel()
-			if err != nil {
-				continue
-			}
-			upTotal, downTotal := d.sessionTotals(snap)
-			d.ipc.Broadcast(ipc.EventStats, map[string]any{
-				"upRate": snap.UpRate, "downRate": snap.DownRate,
-				"upTotal": upTotal, "downTotal": downTotal,
-				"durationMs": time.Since(d.connectAt).Milliseconds(),
-			})
 		}
+		first = false
+		ctx, cancel := context.WithTimeout(m.ctx, 4*time.Second)
+		snap, err := m.tracker.Sample(ctx)
+		cancel()
+		if !d.monActive(m) {
+			return
+		}
+		if err != nil {
+			continue
+		}
+		upTotal, downTotal := d.sessionTotals(m.tracker, snap)
+		d.ipc.Broadcast(ipc.EventStats, map[string]any{
+			"upRate": snap.UpRate, "downRate": snap.DownRate,
+			"upTotal": upTotal, "downTotal": downTotal,
+			"durationMs": time.Since(m.connectAt).Milliseconds(),
+		})
 	}
 }
 
 func (d *Daemon) healthLoop(m *monSet, st settings.Settings) {
-	defer m.wg.Done()
 	interval := time.Duration(st.HealthIntervalSec) * time.Second
 	if interval <= 0 {
 		interval = 30 * time.Second
@@ -1779,13 +1738,13 @@ func (d *Daemon) healthLoop(m *monSet, st settings.Settings) {
 	defer tick.Stop()
 	for {
 		select {
-		case <-m.stop:
+		case <-m.ctx.Done():
 			return
 		case <-tick.C:
 			if !d.monActive(m) {
 				return
 			}
-			d.checkHealth(st)
+			d.checkHealth(m, st)
 		}
 	}
 }
@@ -1804,86 +1763,68 @@ func (d *Daemon) noteRecovery() {
 	d.mu.Unlock()
 }
 
-// probeVia resolves which transport a health/verify probe must use.
-// With a mixed inbound configured it is the proxy. With NONE
-// configured (MixedPort=0) a probe must NEVER silently go direct in
-// proxy-only mode — that passes while the tunnel is dead (the
-// "probe can pass direct" bug): usable=false then. In TUN mode a
-// direct probe is legitimate: it can only reach the internet
-// through the TUN (and verifyTUNDataPlane proves that path).
-func (d *Daemon) probeVia(st settings.Settings) (string, bool) {
-	if p := d.proxyURL(); p != "" {
-		return p, true
+// Probe the active mixed listener and system TUN independently. Neither
+// proves the other works. Use the session's ports even if settings change.
+func (d *Daemon) probePaths(ctx context.Context, st settings.Settings) error {
+	if st.MixedPort <= 0 && !st.TunEnabled {
+		return fmt.Errorf("no mixed inbound configured and TUN disabled")
+	}
+	urls := d.probeURLs()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, 2)
+	probe := func(name, proxy string) {
+		err := monitor.ProbeURLs(ctx, proxy, urls, 10*time.Second)
+		if err != nil {
+			err = fmt.Errorf("%s: %w", name, err)
+		}
+		results <- err
+	}
+	count := 0
+	if st.MixedPort > 0 {
+		count++
+		go probe("mixed inbound", fmt.Sprintf("http://127.0.0.1:%d", st.MixedPort))
 	}
 	if st.TunEnabled {
-		return "", true
+		count++
+		go probe("tun data plane", "")
 	}
-	return "", false
-}
-
-func (d *Daemon) proxyURL() string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.settings.MixedPort <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("http://127.0.0.1:%d", d.settings.MixedPort)
-}
-
-// verifyOutbound proves the active path carries traffic through the
-// mixed inbound before the daemon claims "connected". A running core is
-// not enough: a dead server still yields an open mixed port and a core
-// process. Two rounds tolerate a core that has just bound its listener
-// but has not finished bringing up its outbound/DNS yet; per-probe
-// timeouts are generous because cold-start DNS through the tunnel can
-// legitimately take several seconds (observed live in TUN mode).
-func (d *Daemon) verifyOutbound(ctx context.Context) error {
-	proxy, usable := d.probeVia(d.settingsSnapshot())
-	if !usable {
-		return fmt.Errorf("%w: no mixed inbound configured and TUN disabled — cannot prove a path", errPathDown)
-	}
-	var last error
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := ctx.Err(); err != nil {
+	for range count {
+		if err := <-results; err != nil {
 			return err
 		}
-		if attempt > 0 {
-			time.Sleep(1 * time.Second)
-		}
-		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		last = monitor.ProbeURLs(pctx, proxy, d.probeURLs(), 10*time.Second)
-		cancel()
-		if last == nil {
-			return nil
-		}
 	}
-	return fmt.Errorf("%w: %v", errPathDown, last)
+	return ctx.Err()
 }
 
-// verifyTUNDataPlane proves the TUN data plane itself carries traffic:
-// a DIRECT probe (no proxy) whose only path to the internet is the
-// system default route — into the TUN, through the core, out the
-// proxy. Adapter existence (verifyTUN) and the route table
-// (verifyRouting) cannot prove this; a stale enabled adapter or a
-// dead inbound stack passes both while forwarding nothing. Two
-// rounds mirror verifyOutbound's cold-start tolerance.
-func (d *Daemon) verifyTUNDataPlane(ctx context.Context) error {
-	var last error
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := ctx.Err(); err != nil {
+// A second round tolerates a newly bound core still warming up DNS.
+func (d *Daemon) verifyOutbound(ctx context.Context, st settings.Settings) error {
+	if err := d.probePaths(ctx, st); err == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+	}
+	if err := d.probePaths(ctx, st); err != nil {
+		return fmt.Errorf("%w: %w", errPathDown, err)
+	}
+	return nil
+}
+
+// Re-check the route after a network change and on health ticks. A
+// direct HTTP request can succeed over bare Wi-Fi if the TUN route fell out.
+func (d *Daemon) probeSession(m *monSet, st settings.Settings) error {
+	if m.core == nil || !m.core.Running() {
+		return errors.New("core stopped")
+	}
+	if st.TunEnabled {
+		if err := routing.VerifyTUNDefault(platform.OwnTunName, true); err != nil {
 			return err
 		}
-		if attempt > 0 {
-			time.Sleep(1 * time.Second)
-		}
-		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		last = monitor.ProbeURLs(pctx, "", d.probeURLs(), 10*time.Second)
-		cancel()
-		if last == nil {
-			return nil
-		}
 	}
-	return fmt.Errorf("%w: tun data plane: %v", errPathDown, last)
+	return d.probePaths(m.ctx, st)
 }
 
 // checkHealth is a truthful watchdog, NOT a recovery trigger: it
@@ -1893,46 +1834,18 @@ func (d *Daemon) verifyTUNDataPlane(ctx context.Context) error {
 // another server, never marks the chosen server "unhealthy" to steer
 // a later pick, and never reconnects on its own — the user reconnects
 // explicitly. A single transient failure only logs.
-func (d *Daemon) checkHealth(st settings.Settings) {
+func (d *Daemon) checkHealth(m *monSet, st settings.Settings) {
 	if !d.machine.Connected() {
 		return
 	}
-	healthy := true
-	if d.coreMgr == nil || !d.coreMgr.Running() {
-		healthy = false
-	} else if proxy, usable := d.probeVia(st); !usable {
-		// No inbound and no TUN: a direct probe would pass around a
-		// dead tunnel. Unhealthy by construction.
-		d.log.Warn("health probe: no mixed inbound and TUN disabled")
-		healthy = false
-	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		err := monitor.ProbeURLs(ctx, proxy, d.probeURLs(), 10*time.Second)
-		cancel()
-		if err != nil {
-			d.log.Warn("health probe failed: %v", err)
-			healthy = false
-		} else if st.TunEnabled && proxy != "" {
-			// The mixed-inbound probe cannot see a dead TUN data
-			// plane (adapter up, core tun stack forwarding nothing).
-			// In TUN mode health additionally requires a direct
-			// probe — system traffic's only path is through the TUN.
-			ctx2, cancel2 := context.WithTimeout(context.Background(), 15*time.Second)
-			err2 := monitor.ProbeURLs(ctx2, "", d.probeURLs(), 10*time.Second)
-			cancel2()
-			if err2 != nil {
-				d.log.Warn("TUN data-plane health probe failed: %v", err2)
-				healthy = false
-			}
-		}
-	}
-	if healthy {
-		d.failCount = 0
+	err := d.probeSession(m, st)
+	if err == nil {
+		m.failCount = 0
 		return
 	}
-	d.failCount++
-	d.log.Warn("unhealthy (%d/2)", d.failCount)
-	if d.failCount < 2 {
+	m.failCount++
+	d.log.Warn("health probe failed (%d/2): %v", m.failCount, err)
+	if m.failCount < 2 {
 		return
 	}
 	// Confirmed dead path. Take connMu so no connect/disconnect can
@@ -1940,8 +1853,7 @@ func (d *Daemon) checkHealth(st settings.Settings) {
 	// "connected" — on the same server the user picked.
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
-	if !d.machine.Connected() {
-		d.failCount = 0
+	if !d.monActive(m) || !d.machine.Connected() {
 		return
 	}
 	d.log.Error("health: connection to %s is dead (core or path), moving to error on the same server; no server switch, reconnect manually", d.machine.ServerID())
@@ -1949,8 +1861,8 @@ func (d *Daemon) checkHealth(st settings.Settings) {
 	d.stopCore()
 	_ = d.cleanupApplied()
 	_ = d.restoreSysProxy()
+	d.removeCoreConfig()
 	_ = d.machine.Transition(connection.StError, "health probe failed: connection dead")
-	d.failCount = 0
 }
 
 // recoveryUnderway reports whether a connect/reconnect flow already owns
@@ -2057,31 +1969,13 @@ func isLocalProbeURL(rawURL string) bool {
 	return false
 }
 
-// beginTestRun starts a new test generation, cancelling and
-// invalidating any in-flight bulk run.
-func (d *Daemon) beginTestRun() (int, context.Context, context.CancelFunc) {
-	d.testRunMu.Lock()
-	defer d.testRunMu.Unlock()
-	if d.testCancel != nil {
-		d.testCancel()
-	}
-	d.testGen++
-	ctx, cancel := context.WithCancel(context.Background())
-	d.testCancel = cancel
-	return d.testGen, ctx, cancel
-}
-
-func (d *Daemon) testRunCurrent(gen int) bool {
-	d.testRunMu.Lock()
-	defer d.testRunMu.Unlock()
-	return gen == d.testGen
-}
-
 // tunExcludes resolves VPN server endpoints to CIDR prefixes for TUN
 // exclusion. Literals pass through (/32 appended); hostnames resolve
 // best-effort (unresolvable names are skipped — the kill-switch layer
 // documents that case).
-func tunExcludes(targets []*servers.Server) []string {
+func tunExcludes(ctx context.Context, targets []*servers.Server) []string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	seen := map[string]bool{}
 	var out []string
 	add := func(cidr string) {
@@ -2099,7 +1993,7 @@ func tunExcludes(targets []*servers.Server) []string {
 			}
 			continue
 		}
-		ips, err := net.LookupIP(s.Address)
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", s.Address)
 		if err != nil {
 			continue
 		}
@@ -2115,16 +2009,29 @@ func tunExcludes(targets []*servers.Server) []string {
 }
 
 func (d *Daemon) reconnectLocked() {
+	d.cancelTests()
 	id := d.machine.ServerID()
+	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
+	d.setConnCancel(cancel)
+	defer func() {
+		d.setConnCancel(nil)
+		cancel()
+	}()
 	d.stopMonitors()
 	d.stopCore()
-	_ = d.reconnectWith(id)
+	if err := d.reconnectWith(ctx, id); err != nil {
+		d.log.Error("network reconnect failed: %v", err)
+		d.stopCore()
+		_ = d.cleanupApplied()
+		_ = d.restoreSysProxy()
+		d.removeCoreConfig()
+	}
 }
 
 // reconnectWith restarts the core on the SAME server (network-change
 // recovery). It never re-picks: serverID (the active server) or, when
 // empty, the stored manual selection is the only possible target.
-func (d *Daemon) reconnectWith(serverID string) error {
+func (d *Daemon) reconnectWith(ctx context.Context, serverID string) error {
 	d.mu.Lock()
 	wanted := serverID
 	if wanted == "" {
@@ -2140,6 +2047,7 @@ func (d *Daemon) reconnectWith(serverID string) error {
 		}
 	}
 	tunApplied := d.appliedTun
+	st := d.settings
 	d.mu.Unlock()
 	if target == nil {
 		_ = d.machine.Transition(connection.StError, "no server to reconnect to")
@@ -2159,7 +2067,7 @@ func (d *Daemon) reconnectWith(serverID string) error {
 	//
 	// TUN cleanup runs either way (the device dies with the old
 	// core; a stale leftover must not survive into the new session).
-	if d.settingsSnapshot().KillSwitch {
+	if st.KillSwitch {
 		if tunApplied {
 			if err := d.runHelper("tun-cleanup", "--if", "connective0"); err == nil {
 				d.clearApplied(false, true)
@@ -2167,18 +2075,13 @@ func (d *Daemon) reconnectWith(serverID string) error {
 				d.log.Error("reconnect TUN cleanup: %v", err)
 			}
 		}
-		union := append([]*servers.Server{target}, d.lastTargets...)
-		if err := d.applyKillSwitch(d.resolveKillAllows(union)); err != nil {
-			d.log.Error("reconnect kill switch re-apply: %v", err)
-		} else {
-			d.setApplied(true, false)
-		}
+		// bringUp atomically re-applies the union before core start.
 	} else {
 		_ = d.cleanupApplied()
 	}
 	_ = d.machine.Transition(connection.StConnecting, target.DisplayName())
 	d.machine.SetServer(target.ID)
-	cfgBytes, clashSecret, err := d.renderConfig(target)
+	cfgBytes, clashSecret, err := d.renderConfig(ctx, target, st)
 	if err != nil {
 		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
@@ -2188,22 +2091,15 @@ func (d *Daemon) reconnectWith(serverID string) error {
 		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
-	d.setConnCancel(cancel)
-	defer func() {
-		d.setConnCancel(nil)
-		cancel()
-	}()
-	if err := d.bringUp(ctx, target, cfgPath, clashSecret, d.settingsSnapshot()); err != nil {
+	if err := d.bringUp(ctx, target, cfgPath, clashSecret, st); err != nil {
 		return err
 	}
-	st := d.settingsSnapshot()
 	d.startMonitors(st)
 	return nil
 }
 
-func (d *Daemon) onNetworkChange() {
-	if !d.machine.Connected() || d.recoveryUnderway() {
+func (d *Daemon) onNetworkChange(m *monSet, st settings.Settings) {
+	if !d.monActive(m) || !d.machine.Connected() {
 		d.log.Info("network change: standing down, machine is %s", d.machine.State())
 		return
 	}
@@ -2217,48 +2113,32 @@ func (d *Daemon) onNetworkChange() {
 	}
 	// Double probe: a single failure can be transient; reconnect only
 	// on two consecutive failures 5s apart.
-	proxy, usable := d.probeVia(d.settingsSnapshot())
-	bad := 0
 	for i := 0; i < 2; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		var err error
-		if !usable {
-			err = fmt.Errorf("no mixed inbound configured and TUN disabled — cannot prove a path")
+		if i > 0 {
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+		if err := d.probeSession(m, st); err == nil {
+			d.log.Info("post-change probe ok, keeping connection")
+			return
 		} else {
-			err = monitor.ProbeURLs(ctx, proxy, d.probeURLs(), 10*time.Second)
-		}
-		cancel()
-		if err != nil {
 			d.log.Warn("post-change probe %d failed: %v", i+1, err)
-			bad++
-			time.Sleep(5 * time.Second)
-			continue
 		}
-		d.log.Info("post-change probe ok, keeping connection")
+	}
+	if cool {
 		return
 	}
-	if bad == 2 {
-		if cool {
-			d.log.Warn("post-change probes failed inside cooldown: holding")
-			return
-		}
-		d.log.Warn("post-change probes failed, reconnecting")
-		d.mu.Lock()
-		d.lastRecovery = time.Now()
-		d.mu.Unlock()
-		d.connMu.Lock()
-		defer d.connMu.Unlock()
-		// The probes above ran for up to ~55s outside connMu: the user
-		// may have explicitly disconnected meanwhile. Re-check under
-		// the lock — reconnectLocked would happily
-		// resurrect a tunnel the user just turned off.
-		if !d.machine.Connected() {
-			d.log.Info("network change: standing down after probes, machine is %s", d.machine.State())
-			return
-		}
-		_ = d.machine.Transition(connection.StReconnecting, "network change")
-		d.reconnectLocked()
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	if !d.monActive(m) || !d.machine.Connected() {
+		return
 	}
+	d.noteRecovery()
+	_ = d.machine.Transition(connection.StReconnecting, "network change")
+	d.reconnectLocked()
 }
 
 // --- subscriptions refresh ---
@@ -2266,8 +2146,6 @@ func (d *Daemon) onNetworkChange() {
 func (d *Daemon) refreshSubscriptions(onlyID string) (int, error) {
 	d.mu.Lock()
 	subs := d.subs
-	// NOTE: do not call proxyURL() here — it takes d.mu, which we hold.
-	// Inline the read instead (machine has its own lock).
 	proxy := ""
 	if d.machine.Connected() && d.settings.MixedPort > 0 {
 		proxy = fmt.Sprintf("http://127.0.0.1:%d", d.settings.MixedPort)
@@ -2390,6 +2268,7 @@ func (d *Daemon) registerHandlers() {
 	d.ipc.Handle(ipc.MethodListServers, d.hListServers)
 	d.ipc.Handle(ipc.MethodSelectServer, d.hSelectServer)
 	d.ipc.Handle(ipc.MethodTestServer, d.hTestServer)
+	d.ipc.Handle("servers.cancelTest", func(json.RawMessage) (any, error) { d.cancelTests(); return struct{}{}, nil })
 	d.ipc.Handle(ipc.MethodAddServer, d.hAddServer)
 	d.ipc.Handle(ipc.MethodUpdateServer, d.hUpdateServer)
 	// servers.edit is an exact alias of servers.update (same handler,
@@ -2733,20 +2612,48 @@ func (d *Daemon) hSelectServer(p json.RawMessage) (any, error) {
 	return sel, nil
 }
 
+func (d *Daemon) cancelTests() {
+	d.mu.Lock()
+	d.tests.Cancel()
+	d.mu.Unlock()
+}
+
 func (d *Daemon) hTestServer(p json.RawMessage) (any, error) {
-	// No-body calls (empty payload, as ipcprobe and simple clients
-	// send) mean "test everything", same as an empty serverIds list.
-	if len(p) == 0 || string(p) == "null" {
-		go d.testServers(nil)
-		return map[string]bool{"started": true}, nil
+	var req tester.Request
+	if len(p) > 0 {
+		if err := json.Unmarshal(p, &req); err != nil {
+			return nil, fmt.Errorf("bad test request: %w", err)
+		}
 	}
-	var req struct {
-		ServerIDs []string `json:"serverIds"`
+	if !d.connMu.TryLock() {
+		return nil, fmt.Errorf("connection changing")
 	}
-	if err := json.Unmarshal(p, &req); err != nil {
-		return nil, fmt.Errorf("bad test request: %w", err)
+	defer d.connMu.Unlock()
+	d.mu.Lock()
+	tun, kill := d.appliedTun, d.appliedKill
+	d.mu.Unlock()
+	var control tester.Control
+	if kill {
+		return nil, fmt.Errorf("disconnect before testing other servers with the kill switch enabled")
 	}
-	go d.testServers(req.ServerIDs)
+	if tun {
+		iface, err := routing.Uplink()
+		if err != nil {
+			return nil, err
+		}
+		bind := controlpkg.BindToInterface(controlpkg.NewDefaultInterfaceFinder(), iface.Name, iface.Index)
+		control = func(network, addr string, raw syscall.RawConn) error {
+			if err := bind(network, addr, raw); err != nil {
+				return fmt.Errorf("%w: %v", tester.ErrUplink, err)
+			}
+			return nil
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.tests.Start(&d.mu, req, &d.serverList, d.settings, control, d.ipc.Broadcast, d.persistServers); err != nil {
+		return nil, err
+	}
 	return map[string]bool{"started": true}, nil
 }
 
@@ -2805,7 +2712,7 @@ func (d *Daemon) hUpdateServer(p json.RawMessage) (any, error) {
 	d.mu.Lock()
 	for i, s := range d.serverList {
 		if s.ID == upd.ID {
-			upd.LatencyMs, upd.LastTest, upd.Health = s.LatencyMs, s.LastTest, s.Health
+			upd.CopyTestsFrom(s)
 			if upd.SubscriptionID == "" {
 				upd.SubscriptionID = s.SubscriptionID
 			}
@@ -2870,6 +2777,7 @@ func (d *Daemon) hDuplicateServer(p json.RawMessage) (any, error) {
 			cp.CustomName = ""
 			cp.SubscriptionID = ""
 			cp.LatencyMs, cp.Health = -1, servers.HealthUnknown
+			cp.RealDelay, cp.DownloadBps, cp.LastTest = false, 0, time.Time{}
 			d.serverList = append(d.serverList, &cp)
 			d.persistServers()
 			d.mu.Unlock()
@@ -3107,7 +3015,10 @@ func (d *Daemon) hRemoveSubscription(p json.RawMessage) (any, error) {
 }
 
 func (d *Daemon) hGetStats(p json.RawMessage) (any, error) {
-	if !d.machine.Connected() || d.tracker == nil {
+	d.statsMu.Lock()
+	tracker, connectAt := d.tracker, d.connectAt
+	d.statsMu.Unlock()
+	if !d.machine.Connected() || tracker == nil {
 		// Contract shape is stable in both states; the UI reads fields
 		// without checking for presence.
 		return map[string]any{
@@ -3120,7 +3031,7 @@ func (d *Daemon) hGetStats(p json.RawMessage) (any, error) {
 		}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	snap, err := d.tracker.Sample(ctx)
+	snap, err := tracker.Sample(ctx)
 	cancel()
 	if err != nil {
 		// Clash API can lag/refuse transiently right after connect;
@@ -3132,17 +3043,17 @@ func (d *Daemon) hGetStats(p json.RawMessage) (any, error) {
 			"downRate":   int64(0),
 			"upTotal":    int64(0),
 			"downTotal":  int64(0),
-			"durationMs": time.Since(d.connectAt).Milliseconds(),
+			"durationMs": time.Since(connectAt).Milliseconds(),
 		}, nil
 	}
-	upTotal, downTotal := d.sessionTotals(snap)
+	upTotal, downTotal := d.sessionTotals(tracker, snap)
 	return map[string]any{
 		"connected":  true,
 		"upRate":     snap.UpRate,
 		"downRate":   snap.DownRate,
 		"upTotal":    upTotal,
 		"downTotal":  downTotal,
-		"durationMs": time.Since(d.connectAt).Milliseconds(),
+		"durationMs": time.Since(connectAt).Milliseconds(),
 	}, nil
 }
 
@@ -3174,50 +3085,4 @@ func (d *Daemon) hUIUpdate(p json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return map[string]bool{"saved": true}, nil
-}
-
-func (d *Daemon) testServers(ids []string) {
-	d.mu.Lock()
-	var targets []*servers.Server
-	if len(ids) == 0 {
-		targets = d.serverList
-	} else {
-		want := map[string]bool{}
-		for _, id := range ids {
-			want[id] = true
-		}
-		for _, s := range d.serverList {
-			if want[s.ID] {
-				targets = append(targets, s)
-			}
-		}
-	}
-	timeout := time.Duration(d.settings.TestTimeoutMs) * time.Millisecond
-	concurrency := d.settings.TestConcurrency
-	d.mu.Unlock()
-
-	opts := tester.Options{Timeout: timeout, Concurrency: concurrency, Retries: 1}
-	gen, ctx0, cancel0 := d.beginTestRun()
-	defer cancel0()
-	ctx, cancel := context.WithTimeout(ctx0, tester.BulkTimeout(len(targets), opts))
-	defer cancel()
-	for r := range tester.RunBulk(ctx, targets, opts, tester.TCPTestFunc(opts)) {
-		if !d.testRunCurrent(gen) {
-			return // superseded by a newer run; its results win
-		}
-		d.mu.Lock()
-		for _, s := range d.serverList {
-			if s.ID == r.ServerID {
-				tester.Outcome(s, r)
-				d.ipc.Broadcast(ipc.EventHealth, map[string]any{
-					"serverId": s.ID, "latencyMs": s.LatencyMs,
-					"health": string(s.Health),
-				})
-				break
-			}
-		}
-		d.persistServers()
-		d.mu.Unlock()
-	}
-	d.broadcastServers()
 }

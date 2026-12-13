@@ -30,14 +30,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"runtime"
 	"runtime/debug"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -47,6 +44,7 @@ import (
 	"connective/backend/internal/configgen"
 	"connective/backend/internal/connection"
 	"connective/backend/internal/logging"
+	"connective/backend/internal/monitor"
 	"connective/backend/internal/persistence"
 	"connective/backend/internal/platform"
 	"connective/backend/internal/rulesets"
@@ -122,22 +120,22 @@ type Engine struct {
 	activeID  string
 	activeCfg string
 	connectAt time.Time
-	// lastHandover debounces underlying-network handover recoveries.
-	lastHandoverMu sync.Mutex
-	lastHandover   time.Time
+	// Network callbacks and stop requests must be able to interrupt a
+	// slow verification even while connect or recovery owns connMu.
+	networkMu      sync.Mutex
+	session        context.Context
+	cancelSession  context.CancelFunc
+	cancelHandover context.CancelFunc
+	cancelVerify   context.CancelFunc
+	offline        bool
 	lastUp         int64
 	lastDown       int64
 	lastStatsAt    time.Time
 	sessionUp      int64
 	sessionDown    int64
-	stopHealth     chan struct{}
+	stopHealth     context.CancelFunc
 	healthGen      atomic.Int64
-	// Test-run generation + cancel: overlapping bulk runs (manual
-	// test racing connect's auto-test) applied results out of
-	// order; a newer run cancels and invalidates the older one.
-	testGen      atomic.Int64
-	testCancelMu sync.Mutex
-	testCancel   context.CancelFunc
+	tests          tester.Runner
 
 	eventsMu sync.Mutex
 	events   []map[string]any
@@ -233,19 +231,7 @@ func (e *Engine) load() {
 	if ok, _ := e.store.Load(persistence.DocSelection, &sel); ok {
 		e.sel = sel
 	}
-	var tested map[string]map[string]any
-	if ok, _ := e.store.Load(persistence.DocTestResults, &tested); ok {
-		for _, s := range e.serverList {
-			if r, found := tested[s.ID]; found {
-				if lat, ok := r["latencyMs"].(float64); ok {
-					s.LatencyMs = int64(lat)
-				}
-				if h, ok := r["health"].(string); ok {
-					s.Health = servers.Health(h)
-				}
-			}
-		}
-	}
+	tester.ResetLegacy(e.serverList)
 	// Legacy AUTO heal: {"auto":true} has no selection; a dangling or
 	// literal-"auto" id clears to "no selection" (connect then asks
 	// the user to pick a server). Never resurrect AUTO.
@@ -267,11 +253,7 @@ func (e *Engine) load() {
 
 func (e *Engine) saveServers() {
 	_ = e.store.Save(persistence.DocServers, &e.serverList)
-	tested := map[string]map[string]any{}
-	for _, s := range e.serverList {
-		tested[s.ID] = map[string]any{"latencyMs": s.LatencyMs, "health": string(s.Health)}
-	}
-	_ = e.store.Save(persistence.DocTestResults, &tested)
+
 }
 
 // emit queues one event for PollEvents (Kotlin forwards to the Flutter
@@ -363,12 +345,24 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 		return e.Connect(str("serverId"))
 	case "connection.disconnect":
 		return e.Disconnect()
+	case "connection.cancelPending":
+		if busy(e.machine.State()) {
+			e.cancelConnection()
+		}
+		return `{}`, nil
 	case "servers.list":
 		return mustJSON(e.serversSnapshot()), nil
 	case "servers.select":
 		return e.selectServer(str("serverId"))
 	case "servers.test":
-		return e.testServers(stringList(p["serverIds"]))
+		var req tester.Request
+		if err := json.Unmarshal([]byte(payloadJSON), &req); err != nil {
+			return "", err
+		}
+		return e.testServers(req)
+	case "servers.cancelTest":
+		e.cancelTests()
+		return `{}`, nil
 	case "servers.add":
 		return e.addServer(p)
 	case "servers.update":
@@ -413,18 +407,6 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 	default:
 		return "", fmt.Errorf("mobile: unknown method %q", method)
 	}
-}
-
-func stringList(v any) []string {
-	var out []string
-	if l, ok := v.([]any); ok {
-		for _, x := range l {
-			if s, ok := x.(string); ok {
-				out = append(out, s)
-			}
-		}
-	}
-	return out
 }
 
 func (e *Engine) stateGet() string {
@@ -486,13 +468,13 @@ func (e *Engine) selectServer(id string) (string, error) {
 func (e *Engine) Connect(serverID string) (string, error) {
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
-	e.tunEstablished, e.verifySucceeded = false, false
 	if e.machine.Connected() {
 		return "", fmt.Errorf("mobile: already connected")
 	}
 	if busy(e.machine.State()) {
 		return "", fmt.Errorf("mobile: busy: %s", e.machine.State())
 	}
+	e.cancelTests()
 	e.log.Info("mobile: CONNECT requested serverId=%q state=%s", serverID, e.machine.State())
 	if serverID == "auto" {
 		return "", fmt.Errorf("mobile: AUTO selection removed: pick a specific server first")
@@ -522,11 +504,21 @@ func (e *Engine) Connect(serverID string) (string, error) {
 	e.sel = selection{ServerID: wanted}
 	_ = e.store.Save(persistence.DocSelection, &e.sel)
 	e.mu.Unlock()
+	e.tunEstablished, e.verifySucceeded = false, false
+	e.cancelConnection()
+	ctx, cancel := context.WithCancel(context.Background())
+	e.networkMu.Lock()
+	e.session, e.cancelSession = ctx, cancel
+	e.offline = false
+	e.cancelHandover = nil
+	e.networkMu.Unlock()
 	if err := e.machine.Transition(connection.StSelecting, "manual connect"); err != nil {
+		cancel()
 		e.settleErrorLocked(err.Error())
 		return "", err
 	}
-	if _, err := e.tryConnectCandidate(target); err != nil {
+	if _, err := e.tryConnectCandidate(ctx, target); err != nil {
+		cancel()
 		return "", err
 	}
 	return e.stateGet(), nil
@@ -536,7 +528,7 @@ func (e *Engine) Connect(serverID string) (string, error) {
 // chosen target: connecting -> starting-core -> initializing-tun ->
 // applying-routing -> connected. On failure the machine is parked in
 // error with the core cleaned up; no other server is attempted.
-func (e *Engine) tryConnectCandidate(target *servers.Server) (string, error) {
+func (e *Engine) tryConnectCandidate(ctx context.Context, target *servers.Server) (string, error) {
 	e.log.Info("mobile: connect attempt target %s", serverSummary(target))
 	if err := e.machine.Transition(connection.StConnecting, target.DisplayName()); err != nil {
 		e.settleErrorLocked(err.Error())
@@ -545,7 +537,7 @@ func (e *Engine) tryConnectCandidate(target *servers.Server) (string, error) {
 	e.machine.SetServer(target.ID)
 	e.activeID = target.ID
 
-	cfg, err := e.buildConfig(target)
+	cfg, err := e.buildConfig(ctx, target)
 	if err != nil {
 		_ = e.machine.Transition(connection.StError, err.Error())
 		e.log.Error("mobile: CONNECT FAILED %s", e.failContext("configgen", err, false))
@@ -584,7 +576,17 @@ func (e *Engine) tryConnectCandidate(target *servers.Server) (string, error) {
 	// No fake "Connected": prove traffic actually flows through the
 	// tunnel before reporting connected. This dial is deliberately
 	// UNPROTECTED so it must traverse the VPN TUN into sing-box.
-	if err := e.machine.Transition(connection.StApplyingRouting, "verify traffic"); err != nil {
+	e.networkMu.Lock()
+	verifyCtx, cancelVerify := context.WithCancel(ctx)
+	e.cancelVerify = cancelVerify
+	err = e.machine.Transition(connection.StApplyingRouting, "verify traffic")
+	if err == nil && e.offline {
+		_ = e.machine.Transition(connection.StReconnecting, "network lost")
+		cancelVerify()
+	}
+	e.networkMu.Unlock()
+	if err != nil {
+		cancelVerify()
 		e.cleanupCoreLocked()
 		e.activeCfg = ""
 		e.settleErrorLocked(err.Error())
@@ -592,7 +594,26 @@ func (e *Engine) tryConnectCandidate(target *servers.Server) (string, error) {
 	}
 	v0 := time.Now()
 	e.log.Info("mobile: traffic verification begin url=%s (unprotected dial, must traverse TUN)", RedactURL(e.verifyURL()))
-	if err := e.verifyTraffic(); err != nil {
+	err = e.verifyTraffic(verifyCtx)
+	cancelVerify()
+	// A lost link during verification hands ownership of the established
+	// TUN to recovery. Never publish a late success for the old link.
+	e.networkMu.Lock()
+	e.cancelVerify = nil
+	handover := e.machine.State() == connection.StReconnecting
+	if !handover && err == nil {
+		err = ctx.Err()
+		if err == nil {
+			err = e.machine.Transition(connection.StConnected, target.DisplayName())
+		}
+	}
+	if !handover && err != nil {
+		// Retire the session before releasing the callback lock so a
+		// late replacement cannot queue recovery during cleanup.
+		e.cancelSession()
+	}
+	e.networkMu.Unlock()
+	if !handover && err != nil {
 		e.log.Error("mobile: traffic verification failed: %v", err)
 		e.cleanupCoreLocked()
 		e.activeCfg = ""
@@ -601,23 +622,18 @@ func (e *Engine) tryConnectCandidate(target *servers.Server) (string, error) {
 		e.log.Error("mobile: CONNECT FAILED %s", e.failContext("verify-traffic", derr, false))
 		return "", derr
 	}
-	e.verifySucceeded = true
-	e.log.Info("mobile: traffic verification SUCCEEDED in %dms (real tunneled traffic)", since(v0))
-	if err := e.machine.Transition(connection.StConnected, target.DisplayName()); err != nil {
-		e.cleanupCoreLocked()
-		e.activeCfg = ""
-		e.settleErrorLocked(err.Error())
-		return "", err
-	}
 	e.statsMu.Lock()
 	e.connectAt = time.Now()
 	e.sessionUp, e.sessionDown = 0, 0
-	// lastUp/lastDown are Clash totals from the previous session; keep
-	// them or the first stats.get reports a negative delta.
+	// Drop the previous core's counters before accepting a new sample.
 	e.lastUp, e.lastDown = 0, 0
 	e.lastStatsAt = time.Time{}
 	e.statsMu.Unlock()
-	e.startHealth()
+	if !handover {
+		e.verifySucceeded = true
+		e.log.Info("mobile: traffic verification SUCCEEDED in %dms (real tunneled traffic)", since(v0))
+		e.startHealth()
+	}
 	e.emit("event.servers", e.serversSnapshot())
 	return e.stateGet(), nil
 }
@@ -658,7 +674,7 @@ func (e *Engine) resolveTargetLocked() *servers.Server {
 // server: a single outbound, no urltest/selector group for the core
 // to re-pick behind our back. The server endpoint is excluded from
 // VPN routes so the core's own sockets cannot loop into the TUN.
-func (e *Engine) buildConfig(target *servers.Server) ([]byte, error) {
+func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byte, error) {
 	e.mu.Lock()
 	st := e.settings
 	e.mu.Unlock()
@@ -675,7 +691,7 @@ func (e *Engine) buildConfig(target *servers.Server) ([]byte, error) {
 	ruleSetDir := ""
 	if mode == configgen.ModeIranDirect {
 		ruleSetDir = rulesets.Dir(e.dataDir)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		if err := rulesets.Ensure(ctx, ruleSetDir, rulesets.IranSources); err != nil {
 			e.log.Warn("mobile: iran rule-set seeds: %v", err)
 		}
@@ -686,7 +702,10 @@ func (e *Engine) buildConfig(target *servers.Server) ([]byte, error) {
 	// IP prefixes first: sing-box rejects bare hostnames in
 	// route_exclude_address at config decode. Manual connect renders
 	// only the target outbound, so only its endpoint is resolved.
-	exclude, pins := excludeAddrsAndPins([]*servers.Server{target}, e.log)
+	exclude, pins := excludeAddrsAndPins(ctx, []*servers.Server{target}, e.log)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Pin pre-resolved server IPs into the outbound: post-TUN DNS
 	// for the proxy hostname goes through platform local-dns on the
 	// underlying network, whose answers proved unreliable on-device
@@ -710,8 +729,9 @@ func (e *Engine) buildConfig(target *servers.Server) ([]byte, error) {
 		return nil, serr
 	}
 	opts := configgen.AndroidOptions{
-		Mode:         mode,
-		LogLevel:     "info",
+		Mode: mode,
+		// Avoid a JNI callback and disk log for every routed connection.
+		LogLevel:     "warn",
 		ClashPort:    st.ClashAPIPort,
 		ClashSecret:  clashSecret,
 		MTU:          st.MTU,
@@ -780,25 +800,6 @@ func (e *Engine) probeURLs() []string {
 	return out
 }
 
-// probeRound probes every URL in parallel; first success wins, only
-// all-fail means the path is down.
-func (e *Engine) probeRound(timeout time.Duration) error {
-	urls := e.probeURLs()
-	errs := make(chan error, len(urls))
-	for _, u := range urls {
-		go func(u string) { errs <- e.verifyOnce(u, timeout) }(u)
-	}
-	var last error
-	for range urls {
-		if err := <-errs; err == nil {
-			return nil
-		} else {
-			last = err
-		}
-	}
-	return last
-}
-
 // verifyTraffic proves the tunnel carries real traffic: a plain
 // UNPROTECTED probe that must traverse VPN TUN → sing-box →
 // proxy → origin. Fresh transport per attempt (no keep-alive reuse:
@@ -809,13 +810,24 @@ func (e *Engine) probeRound(timeout time.Duration) error {
 // tunnel for timing luck (2026-10-02 on-device: 1x connected, then
 // 3x instant RST). Attempts are logged individually; only the last
 // error surfaces.
-func (e *Engine) verifyTraffic() error {
+func (e *Engine) verifyTraffic(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
 		if attempt > 1 {
-			time.Sleep(3 * time.Second)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(3 * time.Second):
+			}
 		}
-		if err = e.probeRound(10 * time.Second); err == nil {
+		err = monitor.ProbeURLs(ctx, "", e.probeURLs(), 10*time.Second)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
 			if attempt > 1 {
 				e.log.Info("mobile: traffic verification SUCCEEDED on attempt %d", attempt)
 			}
@@ -826,44 +838,12 @@ func (e *Engine) verifyTraffic() error {
 	return err
 }
 
-func (e *Engine) verifyOnce(url string, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
+func (e *Engine) cancelConnection() {
+	e.networkMu.Lock()
+	defer e.networkMu.Unlock()
+	if e.cancelSession != nil {
+		e.cancelSession()
 	}
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: (&net.Dialer{
-				Timeout: 10 * time.Second,
-			}).DialContext,
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	// Desktop Probe semantics (monitor.Probe): 204 proves the path;
-	// other 2xx must carry a body (an empty 2xx is how captive
-	// portals answer — accepting it read "healthy" with no working
-	// tunnel); redirects are followed by the client, so a final
-	// 3xx is a portal/oddity, not proof. Any of these failing on ONE
-	// origin is fine — probeRound tries the diverse set.
-	if resp.StatusCode == http.StatusNoContent {
-		return nil
-	}
-	if resp.StatusCode/100 == 2 {
-		n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		if n == 0 {
-			return fmt.Errorf("probe returned empty %s", resp.Status)
-		}
-		return nil
-	}
-	return fmt.Errorf("probe returned %s", resp.Status)
 }
 
 // cleanupCoreLocked stops a (possibly partially started) core and
@@ -883,15 +863,18 @@ func (e *Engine) cleanupCoreLocked() {
 // Disconnect stops the core and tears down the session. Idempotent:
 // disconnecting while already disconnected is a no-op success.
 func (e *Engine) Disconnect() (string, error) {
+	e.cancelTests()
+	e.cancelConnection()
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
+	e.cancelConnection()
 	e.stopHealthLocked()
 	st := e.machine.State()
 	if st == connection.StDisconnected {
 		e.log.Debug("mobile: disconnect requested while already disconnected")
 		return e.stateGet(), nil
 	}
-	if busy(st) && st != connection.StError && !e.machine.Connected() {
+	if busy(st) && st != connection.StReconnecting {
 		return "", fmt.Errorf("mobile: busy: %s", st)
 	}
 	e.log.Info("mobile: DISCONNECT requested by user state=%s", st)
@@ -924,8 +907,11 @@ func (e *Engine) Disconnect() (string, error) {
 // the core and report disconnected with the real reason. Never claim
 // connected after revoke.
 func (e *Engine) OnVpnRevoked() string {
+	e.cancelTests()
+	e.cancelConnection()
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
+	e.cancelConnection()
 	e.log.Error("mobile: VPN REVOKED by system (unexpected failure, not user action) state=%s tunEstablished=%v libboxRunning=%v verifySucceeded=%v",
 		e.machine.State(), e.tunEstablished, e.libboxRunning, e.verifySucceeded)
 	e.stopHealthLocked()
@@ -937,51 +923,62 @@ func (e *Engine) OnVpnRevoked() string {
 	return e.stateGet()
 }
 
-// OnNetworkChanged handles ConnectivityManager callbacks: loss of the
-// underlying network while connected moves to reconnecting and
-// restarts the core once (bounded). A handover (available=true while
-// already connected on a different underlying network) also recovers
-// — the TUN pin set at establish() still names the OLD network, and
-// recover() now REBUILDS the config (fresh server pins/excludes for
-// the new underlying network) instead of reusing the stale one.
-// Debounced: callback bursts during a single handover must not
-// restart-loop. No aggressive polling, no boot auto-connect.
+// Keep the existing TUN while offline. Only an actual replacement
+// network can establish a new one. A newer callback supersedes any
+// pending restart, including one still verifying the previous link.
 func (e *Engine) OnNetworkChanged(available bool) string {
+	e.cancelTests()
 	e.log.Info("mobile: underlying network changed available=%v state=%s", available, e.machine.State())
-	if !available && e.machine.Connected() {
-		e.log.Warn("mobile: underlying network lost")
-		_ = e.machine.Transition(connection.StReconnecting, "network lost")
-		go e.recover("network lost")
-		return e.stateGet()
-	}
-	if available && e.machine.Connected() {
-		e.lastHandoverMu.Lock()
-		gap := time.Since(e.lastHandover)
-		if gap >= 15*time.Second {
-			e.lastHandover = time.Now()
-			e.lastHandoverMu.Unlock()
-			e.log.Warn("mobile: underlying network handover while connected, recovering onto the new network")
-			_ = e.machine.Transition(connection.StReconnecting, "network handover")
-			go e.recover("network handover")
-			return e.stateGet()
+	e.networkMu.Lock()
+	if e.session != nil && e.session.Err() == nil {
+		e.offline = !available
+		if e.machine.Connected() || e.machine.State() == connection.StApplyingRouting {
+			if e.cancelVerify != nil {
+				e.cancelVerify()
+			}
+			reason := "network lost"
+			if available {
+				reason = "network handover"
+			}
+			_ = e.machine.Transition(connection.StReconnecting, reason)
 		}
-		e.lastHandoverMu.Unlock()
-		e.log.Debug("mobile: underlying handover ignored (debounce %s)", gap)
+		if e.machine.State() == connection.StReconnecting {
+			if e.cancelHandover != nil {
+				e.cancelHandover()
+				e.cancelHandover = nil
+			}
+			if available {
+				ctx, cancel := context.WithCancel(e.session)
+				e.cancelHandover = cancel
+				go e.recover(ctx)
+			}
+		}
 	}
+	e.networkMu.Unlock()
 	return e.stateGet()
 }
 
-func (e *Engine) recover(reason string) {
+func (e *Engine) recover(ctx context.Context) {
+	// Coalesce rapid Wi-Fi/cellular changes before dropping the old TUN.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(350 * time.Millisecond):
+	}
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
-	if e.machine.State() != connection.StReconnecting {
+	if ctx.Err() != nil || e.machine.State() != connection.StReconnecting {
 		return
 	}
-	e.log.Info("mobile: RECOVER begin reason=%q", reason)
-	_ = e.controller.StopCore()
-	e.libboxRunning = false
-	e.tunEstablished = false
-	time.Sleep(2 * time.Second)
+	e.stopHealthLocked()
+	e.verifySucceeded = false
+	if e.libboxRunning {
+		if err := e.controller.StopCore(); err != nil {
+			e.recoveryFailed(ctx, "stop", err)
+			return
+		}
+		e.libboxRunning, e.tunEstablished = false, false
+	}
 	if e.activeCfg == "" {
 		e.machine.Reset("no session to recover")
 		return
@@ -1001,19 +998,19 @@ func (e *Engine) recover(reason string) {
 	}
 	e.mu.Unlock()
 	if target != nil {
-		if rebuilt, berr := e.buildConfig(target); berr == nil {
+		if rebuilt, berr := e.buildConfig(ctx, target); berr == nil {
 			cfg = string(rebuilt)
 		} else {
 			e.log.Warn("mobile: recover config rebuild failed (%v), reusing previous config", berr)
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	t0 := time.Now()
 	if err := e.controller.StartCore(cfg); err != nil {
-		e.log.Error("mobile: recovery restart failed: %v", err)
 		e.cleanupCoreLocked()
-		e.activeCfg = ""
-		_ = e.machine.Transition(connection.StError, reason)
-		e.log.Error("mobile: RECOVER FAILED %s", e.failContext("recover-restart", err, false))
+		e.recoveryFailed(ctx, "restart", err)
 		return
 	}
 	e.libboxRunning = true
@@ -1021,18 +1018,33 @@ func (e *Engine) recover(reason string) {
 	e.log.Info("mobile: recovery core restarted in %dms", since(t0))
 	e.rebaselineStats()
 	e.tunEstablished = true
-	if err := e.verifyTraffic(); err != nil {
-		e.log.Error("mobile: recovery verification failed: %v", err)
-		e.cleanupCoreLocked()
-		e.activeCfg = ""
-		_ = e.machine.Transition(connection.StError, reason)
-		e.log.Error("mobile: RECOVER FAILED %s", e.failContext("recover-verify", err, false))
+	if err := e.verifyTraffic(ctx); err != nil {
+		if ctx.Err() == nil {
+			e.cleanupCoreLocked()
+			e.recoveryFailed(ctx, "verify", err)
+		}
+		return
+	}
+	e.networkMu.Lock()
+	defer e.networkMu.Unlock()
+	if ctx.Err() != nil {
 		return
 	}
 	e.verifySucceeded = true
-	_ = e.machine.Transition(connection.StConnected, "recovered: "+reason)
+	_ = e.machine.Transition(connection.StConnected, "recovered on new network")
 	e.log.Info("mobile: RECOVER SUCCEEDED in %dms", since(t0))
 	e.startHealth()
+}
+
+// A superseding handover still needs the saved configuration.
+func (e *Engine) recoveryFailed(ctx context.Context, phase string, err error) {
+	e.networkMu.Lock()
+	defer e.networkMu.Unlock()
+	if ctx.Err() == nil {
+		e.activeCfg = ""
+		_ = e.machine.Transition(connection.StError, "network recovery failed: "+phase)
+		e.log.Error("mobile: RECOVER FAILED %s", e.failContext("recover-"+phase, err, false))
+	}
 }
 
 // --- health ---
@@ -1044,10 +1056,11 @@ func (e *Engine) recover(reason string) {
 // fetching lives ONLY in the ticker so session totals are mutated
 // exactly once per sample.
 func (e *Engine) startHealth() {
-	gen := e.healthGen.Add(1)
 	e.stopHealthLocked()
-	stop := make(chan struct{})
-	e.stopHealth = stop
+	gen := e.healthGen.Add(1)
+	ctx, cancel := context.WithCancel(e.session)
+	e.stopHealth = cancel
+	stop := ctx.Done()
 	interval := e.healthInterval()
 	go func() {
 		t := time.NewTicker(2 * time.Second)
@@ -1064,7 +1077,11 @@ func (e *Engine) startHealth() {
 					return
 				}
 				if snap, ok := e.fetchStatsSample(); ok {
-					e.applyStatsSample(snap)
+					e.connMu.Lock()
+					if ctx.Err() == nil && e.machine.Connected() {
+						e.applyStatsSample(snap)
+					}
+					e.connMu.Unlock()
 				}
 			}
 		}
@@ -1084,10 +1101,10 @@ func (e *Engine) startHealth() {
 				if !e.machine.Connected() {
 					return
 				}
-				if err := e.healthTick(); err != nil {
+				if err := e.healthTick(ctx); err != nil {
 					fail++
 					e.log.Warn("mobile: health tick failed (%d): %v", fail, err)
-					if e.applyHealthFailures(fail) {
+					if e.applyHealthFailures(ctx, fail) {
 						return
 					}
 				} else {
@@ -1110,7 +1127,7 @@ func (e *Engine) healthInterval() time.Duration {
 
 func (e *Engine) stopHealthLocked() {
 	if e.stopHealth != nil {
-		close(e.stopHealth)
+		e.stopHealth()
 		e.stopHealth = nil
 	}
 }
@@ -1178,9 +1195,9 @@ func (e *Engine) rebaselineStats() {
 // healthTick probes the proxy path. Stats staleness alone is not
 // failure (idle tunnel is healthy); a failed probe is. Stats
 // themselves refresh on the separate 2s stats ticker (startHealth).
-func (e *Engine) healthTick() error {
+func (e *Engine) healthTick(ctx context.Context) error {
 	t0 := time.Now()
-	err := e.verifyTrafficQuick()
+	err := monitor.ProbeURLs(ctx, "", e.probeURLs(), 8*time.Second)
 	if err != nil {
 		e.log.Warn("mobile: health probe failed after %dms: %v", since(t0), err)
 		return err
@@ -1189,31 +1206,28 @@ func (e *Engine) healthTick() error {
 	return nil
 }
 
-func (e *Engine) verifyTrafficQuick() error {
-	// Same diverse GET probe as connect verification: a HEAD-only
-	// single-host check killed healthy tunnels (405/403/blocked).
-	return e.probeRound(8 * time.Second)
-}
-
 // applyHealthFailures is the terminal health handler: below the
 // threshold it does nothing (return false, keep probing the same
 // server); at a confirmed failure it stops the core and parks the
 // machine in Error on the SAME server. It never switches servers and
 // never reconnects on its own. Returns true when the health loop
 // must exit (terminal handled, or another flow owns the machine).
-func (e *Engine) applyHealthFailures(fail int) bool {
+func (e *Engine) applyHealthFailures(ctx context.Context, fail int) bool {
 	if fail < 3 {
 		return false
 	}
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
-	if !e.machine.Connected() {
+	e.networkMu.Lock()
+	if ctx.Err() != nil || !e.machine.Connected() {
+		e.networkMu.Unlock()
 		// Someone else (recover, disconnect) owns the machine now;
 		// stand down.
 		return true
 	}
 	e.log.Error("mobile: health confirmed dead on %s, moving to error on the same server; no failover, reconnect manually", e.activeID)
 	_ = e.machine.Transition(connection.StError, "health probe failed: connection dead")
+	e.networkMu.Unlock()
 	e.cleanupCoreLocked()
 	e.activeID, e.activeCfg = "", ""
 	e.stopHealthLocked()
@@ -1222,172 +1236,39 @@ func (e *Engine) applyHealthFailures(fail int) bool {
 
 // --- servers ---
 
-// runTestsLocked TCP-tests candidates with bounded concurrency. While
-// connected, dials are PROTECTED (VpnService.protect via Control) so
-// probes measure the real endpoint instead of looping into the TUN.
-// connMu must be held OR the caller guarantees no concurrent connect.
-func (e *Engine) runTestsLocked(ctx context.Context, ids []string) error {
-	gen := e.testGen.Add(1)
+func (e *Engine) cancelTests() {
 	e.mu.Lock()
-	var list []*servers.Server
-	if len(ids) == 0 {
-		list = append([]*servers.Server(nil), e.serverList...)
-	} else {
-		want := map[string]bool{}
-		for _, id := range ids {
-			want[id] = true
-		}
-		for _, s := range e.serverList {
-			if want[s.ID] {
-				list = append(list, s)
-			}
-		}
-	}
-	timeout := e.settings.TestTimeoutMs
-	conc := e.settings.TestConcurrency
+	e.tests.Cancel()
 	e.mu.Unlock()
-	if len(list) == 0 {
-		return fmt.Errorf("no servers to test")
-	}
-	if timeout < 500 || timeout > 60000 {
-		timeout = 4000 // mobile-tuned default: faster failover on cell networks
-	}
-	if conc < 1 || conc > 50 {
-		conc = 5
-	}
-	protected := e.machine.Connected()
-	opts := tester.Options{Timeout: time.Duration(timeout) * time.Millisecond, Concurrency: conc, Retries: 1}
-	testFn := tester.TCPTestFunc(opts)
-	if protected {
-		testFn = e.protectedTCPTestFunc(opts)
-	}
-	e.log.Info("mobile: testing %d servers timeout=%dms concurrency=%d protected=%v",
-		len(list), timeout, conc, protected)
-	t0 := time.Now()
-	ok, fail := 0, 0
-	// Deadline honours waves × (retries+1): the old formula ignored
-	// Retries entirely and truncated large lists mid-retry.
-	tctx, cancel := context.WithTimeout(ctx, tester.BulkTimeout(len(list), opts))
-	defer cancel()
-	for r := range tester.RunBulk(tctx, list, opts, testFn) {
-		if gen != e.testGen.Load() {
-			continue // superseded by a newer run; drain only
-		}
-		e.mu.Lock()
-		for _, s := range e.serverList {
-			if s.ID == r.ServerID {
-				if errors.Is(r.Err, errProtectUnavailable) || errors.Is(r.Err, tester.ErrUnsupportedProtocol) {
-					// Never reached the network / not TCP-testable:
-					// inconclusive, do not mark the server unhealthy
-					// or record a history sample for it.
-					e.log.Warn("mobile: test %s inconclusive (%v), keeping prior health", serverSummary(s), r.Err)
-					break
-				}
-				tester.Outcome(s, r)
-				if r.Err != nil {
-					fail++
-					e.log.Debug("mobile: test %s fail err=%v", serverSummary(s), r.Err)
-				} else {
-					ok++
-					e.log.Debug("mobile: test %s latency=%dms health=%s",
-						serverSummary(s), s.LatencyMs, s.Health)
-				}
-				e.emit("event.health", map[string]any{
-					"serverId": s.ID, "latencyMs": s.LatencyMs, "health": string(s.Health),
-				})
-			}
-		}
-		e.mu.Unlock()
-	}
-	// saveServers walks serverList: take the lock the locked callers
-	// already hold when they persist (tests run concurrently with
-	// server.edits from the UI).
-	e.mu.Lock()
-	e.saveServers()
-	e.mu.Unlock()
-	e.emit("event.servers", e.serversSnapshot())
-	e.log.Info("mobile: testing done in %dms ok=%d fail=%d", since(t0), ok, fail)
-	return nil
 }
 
-// errProtectUnavailable marks a probe that never reached the network
-// because VpnService.protect refused the socket (service not ready /
-// revoked). That is inconclusive about the SERVER: marking it
-// unhealthy (the previous behavior) poisoned rankings whenever the
-// service hiccuped, while dialing unprotected would loop into the
-// TUN and measure nothing. The bulk runner skips Outcome for it.
-var errProtectUnavailable = errors.New("mobile: socket protect unavailable")
-
-// protectedTCPTestFunc is TCPTestFunc with VpnService.protect applied
-// to every probe socket so connected-state tests measure the endpoint,
-// not the tunnel loop.
-func (e *Engine) protectedTCPTestFunc(opts tester.Options) func(context.Context, *servers.Server) tester.Result {
-	return func(ctx context.Context, s *servers.Server) tester.Result {
-		if tester.UDPOnlyProtocol(s) {
-			return tester.Result{ServerID: s.ID, LatencyMs: -1,
-				Err: fmt.Errorf("%w: %s", tester.ErrUnsupportedProtocol, s.Protocol), At: time.Now()}
-		}
-		var err error
-		var latency int64 = -1
-		retries := opts.Retries
-		if retries < 0 {
-			retries = 0
-		}
-		for i := 0; i <= retries; i++ {
-			latency, err = e.protectedTCPing(ctx, s.Address, s.Port, opts.Timeout)
-			if err == nil || ctx.Err() != nil || errors.Is(err, errProtectUnavailable) {
-				break
-			}
-		}
-		return tester.Result{ServerID: s.ID, LatencyMs: latency, Err: err, At: time.Now()}
+func (e *Engine) testServers(req tester.Request) (string, error) {
+	if !e.connMu.TryLock() {
+		return "", fmt.Errorf("mobile: connection changing")
 	}
-}
-
-func (e *Engine) protectedTCPing(ctx context.Context, address string, port int, timeout time.Duration) (int64, error) {
-	d := net.Dialer{
-		Timeout: timeout,
-		Control: func(_, _ string, c syscall.RawConn) error {
-			var ctrlErr error
-			_ = c.Control(func(fd uintptr) {
-				ctrlErr = e.controller.ProtectFd(int32(fd))
-			})
-			if ctrlErr != nil {
-				e.log.Warn("mobile: ProtectFd failed (probe inconclusive): %v", ctrlErr)
-				return fmt.Errorf("%w: %v", errProtectUnavailable, ctrlErr)
-			}
-			e.log.Debug("mobile: protected dial fd marked VPN-bypassed")
-			return nil
-		},
-	}
-	start := time.Now()
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(address, itoa(port)))
-	if err != nil {
-		return -1, err
-	}
-	conn.Close()
-	return time.Since(start).Milliseconds(), nil
-}
-
-func itoa(n int) string { return strconv.Itoa(n) }
-
-func (e *Engine) testServers(ids []string) (string, error) {
-	if busy(e.machine.State()) && !e.machine.Connected() {
+	defer e.connMu.Unlock()
+	if busy(e.machine.State()) {
 		return "", fmt.Errorf("mobile: busy: %s", e.machine.State())
 	}
-	// Cancel any in-flight bulk run: the new run's generation
-	// invalidates its remaining results.
-	ctx, cancel := context.WithCancel(context.Background())
-	e.testCancelMu.Lock()
-	if e.testCancel != nil {
-		e.testCancel()
+	var control tester.Control
+	if e.machine.Connected() {
+		control = func(_, _ string, c syscall.RawConn) error {
+			var protectErr error
+			if err := c.Control(func(fd uintptr) { protectErr = e.controller.ProtectFd(int32(fd)) }); err != nil {
+				return fmt.Errorf("%w: %v", tester.ErrUplink, err)
+			}
+			if protectErr != nil {
+				return fmt.Errorf("%w: %v", tester.ErrUplink, protectErr)
+			}
+			return nil
+		}
 	}
-	e.testCancel = cancel
-	e.testCancelMu.Unlock()
-	go func() {
-		defer cancel()
-		_ = e.runTestsLocked(ctx, ids)
-	}()
-	return `{"ok":true}`, nil
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.tests.Start(&e.mu, req, &e.serverList, e.settings, control, e.emit, e.saveServers); err != nil {
+		return "", err
+	}
+	return `{"started":true}`, nil
 }
 
 func (e *Engine) addServer(p map[string]any) (string, error) {
@@ -1442,7 +1323,7 @@ func (e *Engine) updateServer(p map[string]any) (string, error) {
 	for i, s := range e.serverList {
 		if s.ID == v.ID {
 			// Preserve test results across edits (subscription-merge parity).
-			v.LatencyMs, v.Health, v.LastTest = s.LatencyMs, s.Health, s.LastTest
+			v.CopyTestsFrom(s)
 			e.serverList[i] = &v
 			e.saveServers()
 			e.emit("event.servers", e.serversSnapshotLocked())
@@ -1911,13 +1792,6 @@ func (e *Engine) lockdownStatus() string {
 		"appKillSwitch":     "not-enforced (reconnect-on-drop only; enable OS 'Block connections without VPN' for a real kill switch)",
 		"setBlockingIsNotA": "kill switch (it only selects blocking TUN reads)",
 	})
-}
-
-// probeClient dials WITHOUT protection so health probes must traverse
-// the VPN TUN into sing-box: a black-holed tunnel fails the probe
-// instead of showing fake health.
-func probeClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second}
 }
 
 // protectedClient returns an HTTP client whose dials bypass the VPN

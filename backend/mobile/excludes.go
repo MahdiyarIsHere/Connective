@@ -50,7 +50,7 @@ func tunExcludeAddrs(list []*servers.Server, log *logging.Logger) []string {
 		if s == nil || s.Address == "" {
 			continue
 		}
-		ips, err := lookupServerIPs(s.Address)
+		ips, err := lookupServerIPs(context.Background(), s.Address)
 		if err != nil {
 			log.Warn("mobile: exclude addrs: cannot resolve %q, skipping server exclusion: %v",
 				logging.Redact(s.Address), err)
@@ -79,11 +79,11 @@ var lookupIP = func(ctx context.Context, network, host string) ([]net.IP, error)
 // through as a single-element list, hostnames resolve with a bounded
 // timeout (pre-connect, via the Go resolver on the underlying
 // network — the same resolution the IP pins below rely on).
-func lookupServerIPs(address string) ([]net.IP, error) {
+func lookupServerIPs(ctx context.Context, address string) ([]net.IP, error) {
 	if ip := net.ParseIP(address); ip != nil {
 		return []net.IP{ip}, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return lookupIP(ctx, "ip", address)
 }
@@ -114,7 +114,7 @@ func serverIPPins(list []*servers.Server, log *logging.Logger) map[string]string
 		if _, done := pins[s.Address]; done {
 			continue
 		}
-		ips, err := lookupServerIPs(s.Address)
+		ips, err := lookupServerIPs(context.Background(), s.Address)
 		if err != nil {
 			log.Warn("mobile: server pin: cannot resolve %q, keeping hostname: %v",
 				logging.Redact(s.Address), err)
@@ -141,7 +141,7 @@ func serverIPPins(list []*servers.Server, log *logging.Logger) map[string]string
 // under one overall deadline, so connect time no longer scales
 // linearly with the server count (sequential 5s lookups, twice:
 // excludes then pins, could eat the whole 120s UI budget alone).
-func resolveAll(list []*servers.Server, log *logging.Logger) map[string][]net.IP {
+func resolveAll(ctx context.Context, list []*servers.Server, log *logging.Logger) map[string][]net.IP {
 	uniq := map[string]bool{}
 	var addrs []string
 	for _, s := range list {
@@ -161,7 +161,7 @@ func resolveAll(list []*servers.Server, log *logging.Logger) map[string][]net.IP
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			ips, err := lookupServerIPs(addr)
+			ips, err := lookupServerIPs(ctx, addr)
 			if err != nil {
 				log.Warn("mobile: cannot resolve %q, skipping exclusion/pin: %v",
 					logging.Redact(addr), err)
@@ -178,8 +178,8 @@ func resolveAll(list []*servers.Server, log *logging.Logger) map[string][]net.IP
 
 // excludeAddrsAndPins computes route exclusions and IP pins from a
 // single parallel resolution pass.
-func excludeAddrsAndPins(list []*servers.Server, log *logging.Logger) ([]string, map[string]string) {
-	resolved := resolveAll(list, log)
+func excludeAddrsAndPins(ctx context.Context, list []*servers.Server, log *logging.Logger) ([]string, map[string]string) {
+	resolved := resolveAll(ctx, list, log)
 	seen := map[string]bool{}
 	var exclude []string
 	pins := map[string]string{}

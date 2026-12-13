@@ -30,9 +30,10 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | `connection.disconnect` | — | state |
 | `servers.list` | — | `[Server]` |
 | `servers.select` | `{serverId}` (`"auto"` = AUTO) | selection |
-| `servers.test` | `{serverIds[]}` | async; per-server `event.health` |
+| `servers.test` | `{serverIds[], mode?, runId?}` | Async. `delay` (default) or `download`. Empty list selects all. A new request cancels the previous batch. |
+| `servers.cancelTest` | — | Stops the batch and keeps completed measurements. |
 | `servers.add` | `{link}` or `{server}` | Server |
-| `servers.update` | `{server}` | Server (test results preserved) |
+| `servers.update` | `{server}` | Server (test results preserved for unchanged outbound settings) |
 | `servers.edit` | `{server}` | Server — exact alias of `servers.update` (same handler) |
 | `servers.remove` | `{id}` | guards: active connection, subscription-owned |
 | `servers.duplicate` | `{id}` | Server copy |
@@ -82,7 +83,8 @@ against them.
 | `event.subscriptions` | `[Subscription]` — metadata changed |
 | `event.stats` | traffic tick (1 Hz while connected) |
 | `event.log` | single log Entry (viewer tail) |
-| `event.health` | `{serverId, latencyMs, health}` — test/failover updates |
+| `event.health` | `{serverId, latencyMs, health, downloadBps, runId}` — `downloadBps` is bytes per second, 0 for untested and -1 for failed. |
+| `event.testsDone` | `{runId}` — sent after the final server snapshot on completion or cancellation. |
 | `event.update` | update `Status` snapshot — every state/progress edge |
 
 ## Types

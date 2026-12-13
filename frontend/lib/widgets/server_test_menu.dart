@@ -1,0 +1,59 @@
+import 'package:flutter/material.dart';
+
+import '../l10n/l10n_ext.dart';
+
+class ServerTestMenu extends StatelessWidget {
+  const ServerTestMenu({
+    super.key,
+    required this.onDelay,
+    required this.onDownload,
+    required this.onStop,
+    required this.color,
+    this.count = 1,
+    this.compact = false,
+  });
+
+  final VoidCallback onDelay;
+  final VoidCallback onDownload;
+  final VoidCallback? onStop;
+  final Color color;
+  final int count;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = context.l10n;
+    if (onStop != null) {
+      return IconButton(
+        tooltip: labels.stopTests,
+        icon: const Icon(Icons.stop_circle_outlined),
+        color: color,
+        onPressed: onStop,
+      );
+    }
+    return PopupMenuButton<bool>(
+      tooltip: labels.serverTests,
+      enabled: count > 0,
+      padding: EdgeInsets.zero,
+      icon: Icon(compact ? Icons.more_vert : Icons.speed, color: color,
+          size: compact ? 18 : 22),
+      onSelected: (download) => download ? onDownload() : onDelay(),
+      itemBuilder: (_) => [
+        PopupMenuItem(value: false, child: Text(labels.realDelay)),
+        PopupMenuItem(
+          value: true,
+          height: 64,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(labels.downloadSpeed),
+              Text('${labels.downloadLimit}${count > 1 ? ' × $count' : ''}',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

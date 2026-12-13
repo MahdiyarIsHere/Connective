@@ -61,7 +61,7 @@ echo "== 1/5 flutter build linux --release =="
 echo "== 2/5 go build backend binaries =="
 mkdir -p "$BUNDLE"
 (cd "$BACKEND" \
-  && go build -o "$BUNDLE/connectived" ./cmd/connectived \
+  && go build -tags with_utls -o "$BUNDLE/connectived" ./cmd/connectived \
   && go build -o "$BUNDLE/connective-helper" ./cmd/connective-helper \
   && go build -o "$BUNDLE/connective-updater" ./cmd/connective-updater)
 

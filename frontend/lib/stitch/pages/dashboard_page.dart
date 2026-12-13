@@ -14,6 +14,7 @@ import '../../widgets/connection_robot.dart';
 import '../../widgets/dial_feedback.dart';
 import '../../widgets/dismissible_notice.dart';
 import '../../widgets/flip_stat.dart';
+import '../../widgets/server_test_menu.dart';
 import '../widgets/traffic_chart.dart';
 
 class _Server {
@@ -26,6 +27,7 @@ class _Server {
   /// Live wiring: daemon server id ('' in demo) + protocol line.
   final String id;
   final String protocol;
+  final String downloadLabel;
 
   /// Owning subscription id for the merged panel's sections (''
   /// = manual/demo bucket).
@@ -35,6 +37,7 @@ class _Server {
       required this.fav,
       this.id = '',
       this.protocol = 'VLESS / REALITY',
+      this.downloadLabel = '',
       this.subscriptionId = ''});
   String get msText => offline || ms < 0 ? '---' : '$ms ms';
 }
@@ -107,14 +110,6 @@ class _DashboardPageState extends State<DashboardPage> {
   Timer? _trafficTimer;
   final math.Random _rng = math.Random();
 
-  // Ping All micro-state
-  String _pingLabel = 'Ping All';
-  IconData _pingIcon = Icons.speed_outlined;
-  bool _pingSpinning = false;
-  bool _pingDisabled = false;
-  Timer? _pingTimer1;
-  Timer? _pingTimer2;
-
   // Sync subscription spin (650ms)
   bool _syncSpinning = false;
   Timer? _syncTimer;
@@ -147,6 +142,7 @@ class _DashboardPageState extends State<DashboardPage> {
             fav: r.fav,
             id: r.id,
             protocol: r.protocolLine,
+            downloadLabel: r.downloadLabel,
             subscriptionId: r.subscriptionId),
     ];
   }
@@ -198,8 +194,6 @@ class _DashboardPageState extends State<DashboardPage> {
   void dispose() {
     _bento.dispose();
     _trafficTimer?.cancel();
-    _pingTimer1?.cancel();
-    _pingTimer2?.cancel();
     _syncTimer?.cancel();
     _toggleTimer?.cancel();
     _serverScroll.dispose();
@@ -208,8 +202,11 @@ class _DashboardPageState extends State<DashboardPage> {
     super.dispose();
   }
 
+  bool get _canToggle => !_toggling &&
+      (!s.toggling || (s.isLive && !s.busyDisconnecting));
+
   void _toggleConnection() {
-    if (_toggling || s.toggling) return;
+    if (!_canToggle) return;
     // Live: the store owns the state machine; the robot press is the
     // only local feedback (connecting chrome comes from robotMode).
     if (s.onToggleConnection != null) {
@@ -252,45 +249,17 @@ class _DashboardPageState extends State<DashboardPage> {
     return 'Manual — ${s.activeNode} pinned';
   }
 
-  void _pingAll() {
-    if (_pingDisabled) return;
-    final livePing = s.onPingAll;
-    setState(() {
-      _pingDisabled = true;
-      _pingLabel = 'Testing ${_servers.length}...';
-      _pingIcon = Icons.sync;
-      _pingSpinning = true;
-    });
-    if (livePing != null) {
-      livePing().then((_) {
-        if (!mounted) return;
-        // Completion of the *request* is not updated results (they
-        // stream in via health events): no fake "Updated" ✓ flash.
-        setState(() {
-          _pingSpinning = false;
-          _pingIcon = Icons.speed_outlined;
-          _pingLabel = 'Ping All';
-          _pingDisabled = false;
-        });
-      });
-      return;
-    }
-    _pingTimer1 = Timer(const Duration(milliseconds: 700), () {
-      if (!mounted) return;
-      setState(() {
-        _pingSpinning = false;
-        _pingIcon = Icons.check;
-        _pingLabel = 'Updated';
-      });
-      _pingTimer2 = Timer(const Duration(milliseconds: 900), () {
-        if (!mounted) return;
-        setState(() {
-          _pingIcon = Icons.speed_outlined;
-          _pingLabel = 'Ping All';
-          _pingDisabled = false;
-        });
-      });
-    });
+  Widget _testMenu(List<_Server> rows, {bool compact = false, Key? key}) {
+    final ids = rows.map((row) => row.id).toList();
+    return ServerTestMenu(
+      key: key,
+      count: ids.length,
+      color: context.palette.accent,
+      compact: compact,
+      onDelay: () => s.onDelayTest?.call(ids),
+      onDownload: () => s.onDownloadTest?.call(ids),
+      onStop: !compact && s.testingServers ? s.onCancelTests : null,
+    );
   }
 
   void _syncSubscription() {
@@ -760,7 +729,7 @@ class _DashboardPageState extends State<DashboardPage> {
     final action = busy
         ? ((s.isLive ? s.busyDisconnecting : connected)
             ? 'Disconnecting…'
-            : 'Connecting…')
+            : s.isLive ? 'Cancel' : 'Connecting…')
         : connected
             ? 'Disconnect'
             : 'Connect';
@@ -773,14 +742,14 @@ class _DashboardPageState extends State<DashboardPage> {
     final ink = dark ? const Color(0xff202f45) : const Color(0xff192e4c);
     final button = Semantics(
         button: true,
-        enabled: !busy,
+        enabled: _canToggle,
         label: '$action · ${s.activeNode}',
         excludeSemantics: true,
-        onTap: busy ? null : _toggleConnection,
+        onTap: _canToggle ? _toggleConnection : null,
         child: FocusableActionDetector(
-          enabled: !busy,
+          enabled: _canToggle,
           mouseCursor:
-              busy ? SystemMouseCursors.progress : SystemMouseCursors.click,
+              _canToggle ? SystemMouseCursors.click : SystemMouseCursors.progress,
           onShowFocusHighlight: (value) => setState(() => _dialFocus = value),
           onShowHoverHighlight: (value) => setState(() => _dialHovered = value),
           actions: {
@@ -792,7 +761,7 @@ class _DashboardPageState extends State<DashboardPage> {
           child: GestureDetector(
             key: const Key('connect-button'),
             behavior: HitTestBehavior.opaque,
-            onTap: busy ? null : _toggleConnection,
+            onTap: _canToggle ? _toggleConnection : null,
             onTapDown: (_) => setState(() => _dialPressed = true),
             onTapUp: (_) => setState(() => _dialPressed = false),
             onTapCancel: () => setState(() => _dialPressed = false),
@@ -1209,7 +1178,6 @@ class _DashboardPageState extends State<DashboardPage> {
       _SubSection sec, List<_SubSection> sections, bool expanded) {
     final syncing =
         sec.manual ? false : (s.isLive ? s.syncingSubscription : _syncSpinning);
-    final testing = s.isLive ? s.testingServers : _pingSpinning;
     return HoverBuilder(
       key: ValueKey(('section', sec.id)),
       builder: (context, hovered) => GestureDetector(
@@ -1280,20 +1248,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     },
                   ),
                   const SizedBox(width: C.xs),
-                  _subAction(
-                    key: Key('dash-sub-test-${sec.id}'),
-                    icon: Icons.speed_outlined,
-                    tip: 'Test all servers',
-                    spinning: testing,
-                    onTap: () {
-                      final cb = s.onSubscriptionTestAll;
-                      if (cb != null) {
-                        cb(sec.id);
-                      } else {
-                        _pingAll();
-                      }
-                    },
-                  ),
+                  _testMenu(sec.servers, key: Key('dash-sub-test-${sec.id}')),
                   const SizedBox(width: C.xs),
                   _subAction(
                     key: Key('dash-sub-delete-${sec.id}'),
@@ -1419,46 +1374,7 @@ class _DashboardPageState extends State<DashboardPage> {
                         ),
                       ),
                       const SizedBox(width: C.sm),
-                      HoverBuilder(
-                        builder: (context, hovered) => GestureDetector(
-                          onTap: _pingDisabled ? null : _pingAll,
-                          child: MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: AnimatedContainer(
-                              duration: _feedbackDuration(context),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: C.md, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: hovered
-                                    ? context.palette.neutralChip
-                                    : context.palette.surfacePressed
-                                        .withValues(alpha: 0.85),
-                                borderRadius: BorderRadius.circular(C.rDefault),
-                                border: Border.all(
-                                    color: hovered
-                                        ? context.palette.accent
-                                            .withValues(alpha: 0.6)
-                                        : context.palette.textPrimary
-                                            .withValues(alpha: 0.15)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _SpinningIcon(
-                                      icon: _pingIcon,
-                                      spinning: _pingSpinning,
-                                      size: 15,
-                                      color: context.palette.accent),
-                                  const SizedBox(width: C.xs),
-                                  Text(_pingLabel,
-                                      style: T.labelLg(
-                                          color: context.palette.textPrimary)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
+                      _testMenu(_servers, key: const Key('dash-test-all')),
                       const SizedBox(width: C.sm),
                       HoverBuilder(
                         builder: (context, hovered) => GestureDetector(
@@ -1704,6 +1620,12 @@ class _DashboardPageState extends State<DashboardPage> {
                               ],
                             ],
                           ),
+                          if (s.isTestingServer(srv.id))
+                            Text(s.testingDownload ? 'Downloading…' : 'Testing delay…',
+                                style: T.monoSm(color: context.palette.accent))
+                          else if (srv.downloadLabel.isNotEmpty)
+                            Text(srv.downloadLabel,
+                                style: T.monoSm(color: context.palette.textPrimary)),
                           Text(srv.protocol,
                               style: T.monoSm(
                                   color: context.palette.textSecondary)),
@@ -1711,6 +1633,7 @@ class _DashboardPageState extends State<DashboardPage> {
                       ),
                     ),
                     _serverRight(srv, selected),
+                    if (s.isLive) _testMenu([srv], compact: true),
                   ],
                 ),
               ),

@@ -29,6 +29,7 @@ void main() {
       mixedPort: lab.mixedPort,
       clashApiPort: lab.clashPort,
       corePath: lab.singBox,
+      connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
       healthIntervalSec: 30,
       updateOnStart: false,
     ));

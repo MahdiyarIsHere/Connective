@@ -102,23 +102,31 @@ func Probe(ctx context.Context, proxyURL, testURL string, timeout time.Duration)
 	if err != nil {
 		return err
 	}
+	// Connectivity-check endpoints have a known response. Following a
+	// portal redirect to its login page would turn a failed check into 200.
+	expect204 := strings.HasSuffix(req.URL.Path, "/generate_204")
+	if expect204 {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("probe %s: %w", testURL, err)
 	}
 	defer resp.Body.Close()
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if n == 0 {
+	if !expect204 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// Only the first byte is needed. Waiting for EOF delays healthy
+		// streaming responses until the full timeout on every check.
+		var first [1]byte
+		if _, err := io.ReadFull(resp.Body, first[:]); err != nil {
 			// An empty 2xx is how many captive portals answer
 			// before auth: accepting it reads "healthy" with
 			// no working path. (A portal serving an HTML login
 			// page still passes — undetectable without an
 			// expected-body config; 204 endpoints unaffected.)
-			return fmt.Errorf("probe %s: empty %s body", testURL, resp.Status)
+			return fmt.Errorf("probe %s: empty %s body: %w", testURL, resp.Status, err)
 		}
 		return nil
 	}

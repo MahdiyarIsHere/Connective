@@ -12,6 +12,39 @@ import (
 // runner executes OS tools; tests override it with fixtures.
 var runner platform.Runner = platform.DefaultRunner
 
+// Uplink selects the lowest metric physical default instead of the more
+// specific routes installed by the active TUN.
+func Uplink() (*net.Interface, error) {
+	table, err := ipv4Table()
+	if err != nil {
+		return nil, err
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var best *net.Interface
+	var metric int
+	for _, iface := range interfaces {
+		if strings.EqualFold(iface.Name, platform.OwnTunName) || iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, addr := range addrs {
+			ip, _, _ := net.ParseCIDR(addr.String())
+			for _, r := range table {
+				if r.Mask == 0 && r.Iface.Equal(ip) && (best == nil || r.Metric < metric) {
+					best, metric = &iface, r.Metric
+				}
+			}
+		}
+	}
+	if best == nil {
+		return nil, fmt.Errorf("routing: no uplink for server tests")
+	}
+	return best, nil
+}
+
 // DefaultRoute returns the system default route's interface IP and
 // gateway by parsing `route print -4` (unprivileged, always truthful).
 func DefaultRoute() (iface, gateway string, err error) {

@@ -1,12 +1,18 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"connective/backend/internal/connection"
 )
 
 type fakeController struct {
@@ -93,6 +99,99 @@ func pointProbeAt(t *testing.T, e *Engine, url string) {
 	buf, _ := json.Marshal(st)
 	if _, err := e.Handle("settings.update", string(buf)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Hold the first request open to reproduce network changes and user
+// disconnects while the engine owns connMu during initial verification.
+func startVerifying(t *testing.T) (*Engine, *fakeController, <-chan error) {
+	t.Helper()
+	started := make(chan struct{})
+	var first atomic.Bool
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if first.CompareAndSwap(false, true) {
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(probe.Close)
+	c := &fakeController{}
+	e := openTestEngine(t, c)
+	t.Cleanup(func() { _, _ = e.Disconnect() })
+	pointProbeAt(t, e, probe.URL)
+	id := addServer(t, e, "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Connect(id)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("connect returned before reaching verification: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("verification never started")
+	}
+	return e, c, done
+}
+
+func TestCancelPendingInterruptsVerification(t *testing.T) {
+	e, _, done := startVerifying(t)
+	if _, err := e.Handle("connection.cancelPending", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("connect returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel waited for HTTP timeout")
+	}
+	if _, err := e.Disconnect(); err != nil || e.State() != "disconnected" || e.tunEstablished {
+		t.Fatalf("disconnect: %v, state=%s tun=%v", err, e.State(), e.tunEstablished)
+	}
+}
+
+func TestLossDuringVerificationWaitsForReplacement(t *testing.T) {
+	e, c, done := startVerifying(t)
+	id := e.machine.ServerID()
+	e.OnNetworkChanged(false)
+	select {
+	case err := <-done:
+		if err != nil || e.State() != "reconnecting" || !e.tunEstablished || c.stops != 0 {
+			t.Fatalf("lost tunnel while offline: err=%v state=%s stops=%d", err, e.State(), c.stops)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("network loss failed to interrupt verification")
+	}
+	recovered := make(chan struct{}, 1)
+	e.machine.Subscribe(func(ev connection.Event) {
+		if ev.To == connection.StConnected {
+			recovered <- struct{}{}
+		}
+	})
+	e.OnNetworkChanged(true)
+	e.OnNetworkChanged(false)
+	e.OnNetworkChanged(true)
+	select {
+	case <-recovered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("handover stuck in %q", e.State())
+	}
+	if c.starts != 2 || c.stops != 1 || e.machine.ServerID() != id {
+		t.Fatalf("handover starts=%d stops=%d server=%s", c.starts, c.stops, e.machine.ServerID())
+	}
+	e.OnNetworkChanged(false)
+	e.OnNetworkChanged(true)
+	if _, err := e.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	e.OnNetworkChanged(true)
+	if e.State() != "disconnected" || c.starts != 2 || e.session.Err() == nil {
+		t.Fatalf("disconnect did not retire pending handover: %s", e.State())
 	}
 }
 
@@ -203,7 +302,7 @@ func TestStatsGetConcurrentWithHealthTick(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 25; i++ {
-			_ = e.healthTick()
+			_ = e.healthTick(context.Background())
 		}
 	}()
 	wg.Wait()
@@ -402,13 +501,13 @@ func TestAutoRejectedManualStaysAndHealthFailureDoesNotSwitch(t *testing.T) {
 	}
 	_ = first
 
-	if e.applyHealthFailures(1) || e.applyHealthFailures(2) {
+	if e.applyHealthFailures(e.session, 1) || e.applyHealthFailures(e.session, 2) {
 		t.Fatal("sub-threshold health failures must keep probing the same server")
 	}
 	if e.State() != "connected" {
 		t.Fatalf("transient health failures must not change state, got %q", e.State())
 	}
-	if !e.applyHealthFailures(3) {
+	if !e.applyHealthFailures(e.session, 3) {
 		t.Fatal("confirmed health failure must be terminal for the loop")
 	}
 	if e.State() != "error" {

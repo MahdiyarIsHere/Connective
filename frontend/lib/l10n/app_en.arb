@@ -3,11 +3,17 @@
   "settingsTitle": "Settings",
   "updatesTitle": "Updates",
   "dashboardTitle": "Dashboard",
+  "realDelay": "Real delay test",
+  "downloadSpeed": "Download speed test",
+  "downloadLimit": "Up to 10 MB per server",
+  "stopTests": "Stop tests",
+  "serverTests": "Server tests",
   "protectedBadge": "Protected",
   "notProtectedBadge": "Not protected",
   "statusDisconnected": "Disconnected",
   "statusLoading": "Loading…",
   "statusConnected": "Connected",
   "statusConnecting": "Connecting…",
+  "statusReconnecting": "Reconnecting…",
   "statusDisconnecting": "Disconnecting…"
 }

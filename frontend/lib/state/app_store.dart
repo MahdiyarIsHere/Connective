@@ -263,6 +263,8 @@ class AppStore extends ChangeNotifier {
   final Map<String, bool> subscriptionExpanded = {};
   final Set<String> expandedServers = {};
   final Set<String> testingServers = {};
+  String? _testRun;
+  bool testingDownload = false;
   final Map<String, bool> updatingSubs = {};
   String serverSearch = '';
   int logMinLevel = 0;
@@ -405,6 +407,7 @@ class AppStore extends ChangeNotifier {
   /// long-running sessions on "Backend unavailable" forever).
   void _backendDied() {
     _backendAlive = false;
+    if (_testRun != null) _finishTests();
     _scheduleAutoReconnect();
   }
 
@@ -662,7 +665,7 @@ class AppStore extends ChangeNotifier {
             for (final e in p)
               Server.fromJson(Map<String, dynamic>.from(e as Map))
           ];
-          testingServers.clear();
+          testingServers.retainAll(servers.map((s) => s.id));
           notifyListeners();
         }
       case 'event.subscriptions':
@@ -682,14 +685,18 @@ class AppStore extends ChangeNotifier {
       case 'event.health':
         if (p is Map) {
           final m = Map<String, dynamic>.from(p);
+          // A cancelled or superseded run can still have queued bridge events.
+          if (m['runId'] != null && m['runId'] != _testRun) return;
           final id = m['serverId'] as String? ?? '';
           servers = [
             for (final s in servers)
               if (s.id != id) s else _withHealth(s, m),
           ];
-          testingServers.remove(id);
+          if (m['runId'] == _testRun) testingServers.remove(id);
           notifyListeners();
         }
+      case 'event.testsDone':
+        if (p is Map && p['runId'] == _testRun) _finishTests();
       case 'event.log':
         if (p is Map) {
           final e = LogEntry.fromJson(Map<String, dynamic>.from(p));
@@ -719,32 +726,10 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  Server _withHealth(Server s, Map<String, dynamic> m) => Server(
-        id: s.id,
-        name: s.name,
-        customName: s.customName,
-        remark: s.remark,
-        subscriptionId: s.subscriptionId,
-        address: s.address,
-        port: s.port,
-        protocol: s.protocol,
-        transport: s.transport,
-        security: s.security,
-        country: s.country,
-        favorite: s.favorite,
-        latencyMs: (m['latencyMs'] as num?)?.toInt() ?? s.latencyMs,
-        health: m['health'] as String? ?? s.health,
-        uuid: s.uuid,
-        password: s.password,
-        method: s.method,
-        flow: s.flow,
-        sni: s.sni,
-        fingerprint: s.fingerprint,
-        publicKey: s.publicKey,
-        shortId: s.shortId,
-        path: s.path,
-        host: s.host,
-        serviceName: s.serviceName,
+  Server _withHealth(Server s, Map<String, dynamic> m) => s.copyWith(
+        latencyMs: (m['latencyMs'] as num?)?.toInt(),
+        downloadBps: (m['downloadBps'] as num?)?.toInt(),
+        health: m['health'] as String?,
       );
 
   Future<void> _guarded(Future<void> Function() fn) async {
@@ -1299,19 +1284,50 @@ class AppStore extends ChangeNotifier {
     return err == null;
   }
 
-  Future<void> testServers([List<String>? ids]) async {
-    final targets = ids ?? servers.map((s) => s.id).toList();
-    testingServers.addAll(targets);
+  Future<void> testServers([List<String>? ids]) => _startTests(ids, false);
+
+  Future<void> testDownload([List<String>? ids]) => _startTests(ids, true);
+
+  void _finishTests() {
+    _testRun = null;
+    testingServers.clear();
+    testingDownload = false;
+    notifyListeners();
+  }
+
+  Future<void> cancelTests() async {
+    final run = _testRun;
+    if (run == null) return;
+    final err = await _guardedResult(() async {
+      await client.call('servers.cancelTest', {});
+    });
+    if (err == null && run == _testRun) _finishTests();
+  }
+
+  Future<void> _startTests(List<String>? ids, bool download) async {
+    final info = {
+      for (final s in servers)
+        if (s.isInfoEntry) s.id,
+    };
+    final targets = (ids ?? servers.map((s) => s.id))
+        .where((id) => !info.contains(id))
+        .toList();
+    if (targets.isEmpty) return;
+    final run = DateTime.now().microsecondsSinceEpoch.toString();
+    _testRun = run;
+    testingDownload = download;
+    testingServers
+      ..clear()
+      ..addAll(targets);
     notifyListeners();
     final err = await _guardedResult(() async {
-      await client.call('servers.test', {'serverIds': targets});
+      await client.call('servers.test', {
+        'serverIds': targets,
+        'runId': run,
+        'mode': download ? 'download' : 'delay',
+      });
     });
-    if (err != null) {
-      // The test never started (transport/app error): clear the
-      // spinners here — no health events will ever arrive to do it.
-      testingServers.removeAll(targets);
-      notifyListeners();
-    }
+    if (err != null && run == _testRun) _finishTests();
   }
 
   // --- subscriptions ---

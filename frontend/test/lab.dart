@@ -112,7 +112,7 @@ class Lab {
             'stage lab binaries (see .github/workflows/ci.yml) or run from the repo');
       }
       final r = await Process.run(
-          'go', ['build', '-o', daemonBin, './cmd/connectived'],
+          'go', ['build', '-tags', 'with_utls', '-o', daemonBin, './cmd/connectived'],
           workingDirectory: backend.path);
       if (r.exitCode != 0) {
         throw StateError('lab: go build connectived failed: ${r.stderr}');

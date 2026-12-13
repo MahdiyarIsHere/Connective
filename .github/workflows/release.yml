@@ -80,7 +80,7 @@ jobs:
         working-directory: backend
         run: |
           mkdir -p /tmp/dist
-          go build -o /tmp/dist/connectived ./cmd/connectived
+          go build -tags with_utls -o /tmp/dist/connectived ./cmd/connectived
           go build -o /tmp/dist/connective-helper ./cmd/connective-helper
           go build -o /tmp/dist/connective-updater ./cmd/connective-updater
           chmod 755 /tmp/dist/*

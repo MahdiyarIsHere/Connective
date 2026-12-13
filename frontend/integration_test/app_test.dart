@@ -171,6 +171,7 @@ void main() {
       clashApiPort: clashPort,
       corePath: await _singBox(),
       testConcurrency: 5,
+      connectionTestUrl: 'http://127.0.0.1:$subPort/sub',
       healthIntervalSec: 3600,
       updateOnStart: false,
     ));
@@ -282,9 +283,12 @@ void main() {
     expect(find.text('Drive1'), findsWidgets);
 
     // Test a server through the REAL test button.
-    await tester.ensureVisible(find.text('Ping All').first);
+    final tests = find.byKey(const Key('dash-test-all'));
+    await tester.ensureVisible(tests);
     await settle(tester);
-    await tester.tap(find.text('Ping All').first);
+    await tester.tap(tests);
+    await settle(tester);
+    await tester.tap(find.text('Real delay test'));
     for (var i = 0; i < 30; i++) {
       await tester.pump(const Duration(seconds: 1));
       if (store.servers.any((s) => s.latencyMs >= 0)) break;

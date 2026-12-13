@@ -1,5 +1,10 @@
 {
   "@@locale": "fa",
+  "realDelay": "آزمایش تأخیر واقعی",
+  "downloadSpeed": "آزمایش سرعت دانلود",
+  "downloadLimit": "حداکثر ۱۰ مگابایت برای هر سرور",
+  "stopTests": "توقف آزمایش‌ها",
+  "serverTests": "آزمایش سرورها",
   "settingsTitle": "تنظیمات",
   "updatesTitle": "به‌روزرسانی‌ها",
   "dashboardTitle": "داشبورد",
@@ -9,5 +14,6 @@
   "statusLoading": "در حال بارگذاری…",
   "statusConnected": "متصل است",
   "statusConnecting": "در حال اتصال…",
+  "statusReconnecting": "در حال اتصال مجدد…",
   "statusDisconnecting": "در حال قطع اتصال…"
 }

@@ -282,9 +282,14 @@ class _ServerRowState extends State<ServerRow> {
                     isSelected ? null : () => store.selectServer(server.id),
               ),
               CButton(
-                label: 'Test',
+                label: 'Real delay test',
                 icon: Icons.speed_rounded,
                 onPressed: () => store.testServers([server.id]),
+              ),
+              CButton(
+                label: 'Download speed test · 10 MB',
+                icon: Icons.download_rounded,
+                onPressed: () => store.testDownload([server.id]),
               ),
               CButton(
                 label: 'Edit',

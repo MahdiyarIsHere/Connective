@@ -268,9 +268,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                     }, 'Allow LAN connections'),
                                   ),
                                   SettingRow(
-                                    title: 'Latency test URL',
+                                    title: 'Real delay test URL',
                                     subtitle:
-                                        'Endpoint used when pinging 47 nodes',
+                                        'Requested through each server configuration',
                                     trailing: Flexible(
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(

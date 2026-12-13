@@ -639,13 +639,53 @@ func TestVerifyOutboundRejectsDeadPath(t *testing.T) {
 	d.settings.MixedPort = proxy.Listener.Addr().(*net.TCPAddr).Port
 	d.settings.ConnectionTestURL = "http://probe.invalid/generate_204"
 
-	if err := d.verifyOutbound(context.Background()); err != nil {
+	d.settings.TunEnabled = false
+	if err := d.verifyOutbound(context.Background(), d.settings); err != nil {
 		t.Fatalf("working path rejected: %v", err)
 	}
 	dead.Store(true)
-	err := d.verifyOutbound(context.Background())
+	err := d.verifyOutbound(context.Background(), d.settings)
 	if err == nil || !errors.Is(err, errPathDown) {
 		t.Fatalf("dead path error = %v, want errPathDown", err)
+	}
+}
+
+func TestProbePathsRequiresEveryEnabledInbound(t *testing.T) {
+	d := testDaemon(t)
+	var direct, mixed atomic.Int32
+	var rejectDirect atomic.Bool
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		direct.Add(1)
+		if rejectDirect.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer endpoint.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mixed.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+	t.Setenv("CONNECTIVE_PROBE_URL", endpoint.URL)
+	st := d.settingsSnapshot()
+	st.MixedPort = proxy.Listener.Addr().(*net.TCPAddr).Port
+	if err := d.probePaths(t.Context(), st); err != nil || direct.Load() != 1 || mixed.Load() != 1 {
+		t.Fatalf("mixed=%d direct=%d err=%v", mixed.Load(), direct.Load(), err)
+	}
+	rejectDirect.Store(true)
+	if err := d.probePaths(t.Context(), st); err == nil || !strings.Contains(err.Error(), "tun data plane") {
+		t.Fatalf("healthy mixed listener hid a broken direct path: %v", err)
+	}
+	st.MixedPort = 0
+	rejectDirect.Store(false)
+	if err := d.verifyOutbound(t.Context(), st); err != nil || direct.Load() != 3 {
+		t.Fatalf("TUN-only connect should probe once, direct=%d err=%v", direct.Load(), err)
+	}
+	st.TunEnabled = false
+	if err := d.probePaths(t.Context(), st); err == nil {
+		t.Fatal("proxy-only without an inbound accepted a direct connection")
 	}
 }
 
@@ -724,11 +764,12 @@ func TestVerifyOutboundHermeticProbeOnlyContactsLocalTarget(t *testing.T) {
 	// merely precede the public fallback set.
 	d.settings.ConnectionTestURL = "http://connectivitycheck.gstatic.com/generate_204"
 
-	if err := d.verifyOutbound(context.Background()); err != nil {
+	d.settings.TunEnabled = false
+	if err := d.verifyOutbound(context.Background(), d.settings); err != nil {
 		t.Fatalf("working local path rejected: %v", err)
 	}
 	dead.Store(true)
-	if err := d.verifyOutbound(context.Background()); !errors.Is(err, errPathDown) {
+	if err := d.verifyOutbound(context.Background(), d.settings); !errors.Is(err, errPathDown) {
 		t.Fatalf("dead local path error = %v, want errPathDown", err)
 	}
 	close(hosts)

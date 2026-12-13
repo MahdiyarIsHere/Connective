@@ -95,11 +95,19 @@ func TestHealthFailureDoesNotSwitchServer(t *testing.T) {
 	}
 	// No coreMgr: the core is dead by construction, so each tick is a
 	// failure — exactly the fake-connected case.
-	d.checkHealth(d.settingsSnapshot())
+	m := &monSet{cancel: func() {}}
+	d.mons = m
+	// The old session's second failure may arrive after a new connect.
+	old := &monSet{failCount: 1}
+	d.checkHealth(old, d.settingsSnapshot())
+	if !d.machine.Connected() || !d.monActive(m) || m.failCount != 0 {
+		t.Fatal("stale health result affected the new session")
+	}
+	d.checkHealth(m, d.settingsSnapshot())
 	if got := d.machine.State(); got != connection.StConnected {
 		t.Fatalf("one failed probe must not degrade/switch the session, got %q", got)
 	}
-	d.checkHealth(d.settingsSnapshot())
+	d.checkHealth(m, d.settingsSnapshot())
 	if got := d.machine.State(); got != connection.StError {
 		t.Fatalf("confirmed dead path must land in error, got %q", got)
 	}
@@ -123,7 +131,7 @@ func TestRenderConfigIsSingleManualServer(t *testing.T) {
 	d := testDaemon(t)
 	chosen := &servers.Server{ID: "chosen", Name: "Chosen", Address: "10.0.0.9", Port: 8443, Protocol: servers.ProtocolVLESS, UUID: "11111111-2222-4333-8444-555555555555"}
 	other := &servers.Server{ID: "other", Name: "Other", Address: "10.0.0.10", Port: 443, Protocol: servers.ProtocolVLESS, UUID: "11111111-2222-4333-8444-555555555555"}
-	raw, _, err := d.renderConfig(chosen)
+	raw, _, err := d.renderConfig(t.Context(), chosen, d.settingsSnapshot())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,13 +35,10 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"
         android:supportsRtl="true">
-        <!-- Cleartext OFF: subscription fetch/validation is
-             HTTPS-only in the Go engine (loopback excepted), and
-             there is no WebView/platform-HTTP surface to serve.
-             The generate_204 probes run over raw Go sockets, which
-             this flag does not govern. -->
+        <!-- Only the in-process core's loopback stats API uses platform HTTP. -->
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

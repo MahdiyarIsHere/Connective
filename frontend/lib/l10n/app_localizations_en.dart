@@ -18,6 +18,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get dashboardTitle => 'Dashboard';
 
   @override
+  String get realDelay => 'Real delay test';
+
+  @override
+  String get downloadSpeed => 'Download speed test';
+
+  @override
+  String get downloadLimit => 'Up to 10 MB per server';
+
+  @override
+  String get stopTests => 'Stop tests';
+
+  @override
+  String get serverTests => 'Server tests';
+
+  @override
   String get protectedBadge => 'Protected';
 
   @override
@@ -34,6 +49,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statusConnecting => 'Connecting…';
+
+  @override
+  String get statusReconnecting => 'Reconnecting…';
 
   @override
   String get statusDisconnecting => 'Disconnecting…';

@@ -116,6 +116,36 @@ abstract class AppLocalizations {
   /// **'Dashboard'**
   String get dashboardTitle;
 
+  /// No description provided for @realDelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Real delay test'**
+  String get realDelay;
+
+  /// No description provided for @downloadSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Download speed test'**
+  String get downloadSpeed;
+
+  /// No description provided for @downloadLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to 10 MB per server'**
+  String get downloadLimit;
+
+  /// No description provided for @stopTests.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop tests'**
+  String get stopTests;
+
+  /// No description provided for @serverTests.
+  ///
+  /// In en, this message translates to:
+  /// **'Server tests'**
+  String get serverTests;
+
   /// No description provided for @protectedBadge.
   ///
   /// In en, this message translates to:
@@ -151,6 +181,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Connecting…'**
   String get statusConnecting;
+
+  /// No description provided for @statusReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting…'**
+  String get statusReconnecting;
 
   /// No description provided for @statusDisconnecting.
   ///

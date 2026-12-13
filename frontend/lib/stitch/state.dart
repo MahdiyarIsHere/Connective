@@ -15,6 +15,7 @@ class StitchServerRow {
   final bool offline;
   final bool fav;
   final String protocolLine;
+  final String downloadLabel;
 
   /// Owning subscription id ('' = manually added server). The
   /// dashboard groups rows into collapsible per-subscription
@@ -28,6 +29,7 @@ class StitchServerRow {
     required this.offline,
     required this.fav,
     required this.protocolLine,
+    this.downloadLabel = '',
     this.subscriptionId = '',
   });
   String get msText => offline || ms < 0 ? '---' : '$ms ms';
@@ -203,6 +205,8 @@ class ConnectiveState extends ChangeNotifier {
   String get chartAxisTopText => '5.0 MB/s';
   String get chartAxisMidText => '2.5 MB/s';
   bool get testingServers => false;
+  bool get testingDownload => false;
+  bool isTestingServer(String id) => false;
   bool get syncingSubscription => false;
 
   // Updates (settings row).
@@ -221,14 +225,15 @@ class ConnectiveState extends ChangeNotifier {
   void Function()? onToggleConnection;
   void Function(String serverId)? onServerConnect;
   void Function(String serverId)? onToggleFavorite;
-  Future<void> Function()? onPingAll;
+  Future<void> Function(List<String> ids)? onDelayTest;
+  Future<void> Function(List<String> ids)? onDownloadTest;
+  Future<void> Function()? onCancelTests;
   void Function()? onSyncSubscription;
 
   /// Per-subscription actions for the merged Servers panel section
   /// headers (beside each sub name): refresh its servers, latency-
   /// test only its servers, delete it (with confirm). Null = demo.
   void Function(String subId)? onSubscriptionUpdate;
-  void Function(String subId)? onSubscriptionTestAll;
   void Function(BuildContext context, String subId)? onSubscriptionDelete;
   void Function(BuildContext context)? onAddSubscription;
   void Function(BuildContext context, Offset position)? onSubscriptionMenu;

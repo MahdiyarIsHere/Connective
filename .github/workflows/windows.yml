@@ -143,7 +143,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path C:\dist | Out-Null
-          go build -ldflags "-H=windowsgui" -o C:\dist\connectived.exe ./cmd/connectived
+          go build -tags with_utls -ldflags "-H=windowsgui" -o C:\dist\connectived.exe ./cmd/connectived
           if ($LASTEXITCODE -ne 0) { throw 'backend build failed' }
 
       - name: lab binaries (harness needs a real backend + core)
@@ -266,7 +266,7 @@ jobs:
         working-directory: backend
         shell: pwsh
         run: |
-          go build -ldflags "-H=windowsgui" -o C:\dist\connectived.exe ./cmd/connectived
+          go build -tags with_utls -ldflags "-H=windowsgui" -o C:\dist\connectived.exe ./cmd/connectived
           if ($LASTEXITCODE -ne 0) { throw 'connectived build failed' }
           go build -ldflags "-H=windowsgui" -o C:\dist\connective-helper.exe ./cmd/connective-helper
           if ($LASTEXITCODE -ne 0) { throw 'helper build failed' }

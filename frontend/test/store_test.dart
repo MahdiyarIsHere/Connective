@@ -52,6 +52,9 @@ void main() {
 
   test('server test produces real latency', () async {
     await seedServers();
+    await store.updateSettings(store.settings.copyWith(
+      connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
+    ));
     await store.testServers();
     for (var i = 0;
         i < 40 && store.testingServers.isNotEmpty;

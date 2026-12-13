@@ -179,7 +179,7 @@ core_gone() { # dir
 if [ "$BUILD" = 1 ] && { [ ! -x "$APP" ] || [ ! -x "$DAEMON" ]; }; then
   say "Building debug bundle and daemon…"
   ( cd "$ROOT/frontend" && PATH="$HOME/flutter/bin:$PATH" flutter build linux --debug --no-pub >/dev/null )
-  ( cd "$ROOT/backend" && go build -o "$DAEMON" ./cmd/connectived )
+  ( cd "$ROOT/backend" && go build -tags with_utls -o "$DAEMON" ./cmd/connectived )
 fi
 [ -x "$APP" ]    || { say "missing app: $APP"; exit 1; }
 [ -x "$DAEMON" ] || { say "missing daemon: $DAEMON"; exit 1; }

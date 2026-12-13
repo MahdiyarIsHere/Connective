@@ -395,9 +395,7 @@ func Merge(existing, fresh []*servers.Server) []*servers.Server {
 			f.ID = old.ID
 			f.Favorite = old.Favorite
 			f.CustomName = old.CustomName
-			f.LatencyMs = old.LatencyMs
-			f.LastTest = old.LastTest
-			f.Health = old.Health
+			f.CopyTestsFrom(old)
 		}
 		merged = append(merged, f)
 	}

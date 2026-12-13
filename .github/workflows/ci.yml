@@ -90,7 +90,7 @@ jobs:
       - name: lab binaries (harness needs a real backend + core)
         run: |
           mkdir -p ~/.local/share/connective/lab-bin
-          (cd backend && go build -o ~/.local/share/connective/lab-bin/connectived ./cmd/connectived)
+          (cd backend && go build -tags with_utls -o ~/.local/share/connective/lab-bin/connectived ./cmd/connectived)
           curl -sfL -o /tmp/sb.tar.gz \
             "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"
           echo "${SINGBOX_LINUX_SHA256}  /tmp/sb.tar.gz" | sha256sum -c -
@@ -219,7 +219,7 @@ jobs:
       - name: lab binaries (harness needs a real backend + core)
         run: |
           mkdir -p ~/.local/share/connective/lab-bin
-          (cd backend && go build -o ~/.local/share/connective/lab-bin/connectived ./cmd/connectived)
+          (cd backend && go build -tags with_utls -o ~/.local/share/connective/lab-bin/connectived ./cmd/connectived)
           curl -sfL -o /tmp/sb.tar.gz \
             "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"
           echo "${SINGBOX_LINUX_SHA256}  /tmp/sb.tar.gz" | sha256sum -c -

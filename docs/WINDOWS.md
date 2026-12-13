@@ -27,7 +27,7 @@ no Windows branches except path/exe names via `platform`.
 - Go ≥ 1.26, Flutter stable, Visual Studio Build Tools (MSVC),
   Inno Setup 6 (CI installs it if absent), `zip` semantics via
   PowerShell `Compress-Archive`.
-- Cross-checks from Linux: `GOOS=windows go build ./...` and
+- Cross-checks from Linux: `GOOS=windows go build -tags with_utls ./...` and
   `GOOS=windows go vet ./...` (full compile proof from any host);
   CI additionally runs the whole suite natively on `windows-latest`.
 
@@ -35,8 +35,8 @@ no Windows branches except path/exe names via `platform`.
 
 ```powershell
 cd backend
-go test ./...
-go build -o C:\dist\connectived.exe .\cmd\connectived
+go test -tags with_utls ./...
+go build -tags with_utls -o C:\dist\connectived.exe .\cmd\connectived
 go build -o C:\dist\connective-helper.exe .\cmd\connective-helper
 go build -o C:\dist\connective-updater.exe .\cmd\connective-updater
 # sing-box.exe (SagerNet release) + wintun.dll (wintun.net) beside them

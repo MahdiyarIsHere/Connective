@@ -42,13 +42,11 @@ class StitchLiveState extends ConnectiveState {
     onToggleConnection = store.toggleConnection;
     onServerConnect = (id) => store.connectToServer(id);
     onToggleFavorite = (id) => store.toggleFavorite(id);
-    onPingAll = () => store.testServers();
+    onDelayTest = store.testServers;
+    onDownloadTest = store.testDownload;
+    onCancelTests = store.cancelTests;
     onSyncSubscription = () => store.updateSubscriptions(_liveSub()?.id);
     onSubscriptionUpdate = (id) => store.updateSubscriptions(id);
-    onSubscriptionTestAll = (id) {
-      final ids = store.serversOf(id).map((srv) => srv.id).toList();
-      if (ids.isNotEmpty) store.testServers(ids);
-    };
     onSubscriptionDelete = (ctx, id) {
       Subscription? sub;
       for (final s2 in store.subscriptions) {
@@ -278,6 +276,7 @@ class StitchLiveState extends ConnectiveState {
           offline: s.health == 'unhealthy',
           fav: s.favorite,
           protocolLine: s.compactInfo,
+          downloadLabel: s.downloadLabel,
           subscriptionId: s.subscriptionId,
         ),
     ];
@@ -474,6 +473,12 @@ class StitchLiveState extends ConnectiveState {
   bool get testingServers => store.testingServers.isNotEmpty;
 
   @override
+  bool get testingDownload => store.testingDownload;
+
+  @override
+  bool isTestingServer(String id) => store.testingServers.contains(id);
+
+  @override
   bool get syncingSubscription => store.updatingSubs.isNotEmpty;
 
   // --- updates ---
@@ -533,6 +538,8 @@ class StitchLiveState extends ConnectiveState {
       position: RelativeRect.fromRect(
           Rect.fromLTWH(position.dx, position.dy, 0, 0), Rect.zero),
       items: const [
+        PopupMenuItem(value: 'delay', child: Text('Real delay test')),
+        PopupMenuItem(value: 'download', child: Text('Download speed test · 10 MB')),
         PopupMenuItem(value: 'edit', child: Text('Edit server')),
         PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
         PopupMenuItem(value: 'copy', child: Text('Copy share link')),
@@ -541,6 +548,10 @@ class StitchLiveState extends ConnectiveState {
     );
     if (choice == null || !ctx.mounted) return;
     switch (choice) {
+      case 'delay':
+        await store.testServers([v.id]);
+      case 'download':
+        await store.testDownload([v.id]);
       case 'edit':
         await showServerEditor(ctx, store, v);
       case 'duplicate':
@@ -581,7 +592,8 @@ class StitchLiveState extends ConnectiveState {
         const PopupMenuItem(value: 'add-server', child: Text('Add server')),
         const PopupMenuItem(value: 'import', child: Text('Import server link')),
         if (sub != null) ...[
-          const PopupMenuItem(value: 'test', child: Text('Test all servers')),
+          const PopupMenuItem(value: 'test', child: Text('Real delay test')),
+          const PopupMenuItem(value: 'download', child: Text('Download speed test · 10 MB per server')),
           const PopupMenuItem(value: 'edit', child: Text('Edit subscription')),
           const PopupMenuItem(
               value: 'delete', child: Text('Delete subscription')),
@@ -595,6 +607,7 @@ class StitchLiveState extends ConnectiveState {
       case 'import':
         await showImportDialog(ctx, store);
       case 'test':
+      case 'download':
       case 'edit':
       case 'delete':
         if (sub != null) await subscriptionMenu(ctx, store, sub, choice);

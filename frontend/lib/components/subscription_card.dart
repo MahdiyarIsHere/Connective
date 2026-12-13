@@ -171,7 +171,8 @@ class _SubscriptionHeaderState extends State<SubscriptionHeader> {
                   ),
                   position: PopupMenuPosition.under,
                   itemBuilder: (context) => [
-                    _menuItem(t, 'test', 'Test all servers'),
+                    _menuItem(t, 'test', 'Real delay test'),
+                    _menuItem(t, 'download', 'Download speed test · 10 MB per server'),
                     _menuItem(t, 'edit', 'Edit subscription'),
                     _menuItem(t, 'delete', 'Delete subscription'),
                   ],
@@ -500,6 +501,9 @@ class _RefreshButtonState extends State<_RefreshButton>
 Future<void> subscriptionMenu(
     BuildContext context, AppStore store, Subscription sub, String v) async {
   switch (v) {
+    case 'download':
+      await store.testDownload(store.serversOf(sub.id).map((s) => s.id).toList());
+      break;
     case 'test':
       await store
           .testServers(store.serversOf(sub.id).map((s) => s.id).toList());

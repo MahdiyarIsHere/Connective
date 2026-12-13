@@ -278,7 +278,7 @@ try {
     # -H=windowsgui: console-subsystem binaries flash a terminal
     # window whenever an elevated child (helper via UAC, core via
     # helper) is spawned; GUI subsystem never creates one.
-    & $GoBin build -ldflags "-H=windowsgui" -o (Join-Path $Dist 'connectived.exe') ./cmd/connectived
+    & $GoBin build -tags with_utls -ldflags "-H=windowsgui" -o (Join-Path $Dist 'connectived.exe') ./cmd/connectived
     if ($LASTEXITCODE -ne 0) { Fail 'connectived build failed' }
     & $GoBin build -ldflags "-H=windowsgui" -o (Join-Path $Dist 'connective-helper.exe') ./cmd/connective-helper
     if ($LASTEXITCODE -ne 0) { Fail 'helper build failed' }

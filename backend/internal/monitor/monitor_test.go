@@ -37,6 +37,22 @@ func TestProbeDirect(t *testing.T) {
 	}
 }
 
+func TestProbeRejectsPortalOn204Endpoint(t *testing.T) {
+	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect/generate_204" {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		fmt.Fprint(w, "Login required")
+	}))
+	defer portal.Close()
+	for _, path := range []string{"/generate_204", "/redirect/generate_204"} {
+		if err := Probe(t.Context(), "", portal.URL+path, time.Second); err == nil {
+			t.Fatalf("accepted captive portal at %s", path)
+		}
+	}
+}
+
 func TestProbeURLsFallback(t *testing.T) {
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

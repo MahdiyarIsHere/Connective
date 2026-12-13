@@ -112,7 +112,7 @@ func TestExcludeAddrsAndPinsProductionPath(t *testing.T) {
 		{Address: "gone.example"},
 		nil,
 	}
-	exclude, pins := excludeAddrsAndPins(list, log)
+	exclude, pins := excludeAddrsAndPins(context.Background(), list, log)
 	joined := strings.Join(exclude, ",")
 	for _, want := range []string{"198.51.100.9/32", "2001:db8::5/128", "2001:db8::6/128", "203.0.113.99/32", "203.0.113.7/32"} {
 		if !strings.Contains(joined, want) {

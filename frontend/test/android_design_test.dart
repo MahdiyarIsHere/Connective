@@ -37,11 +37,13 @@ class _FakeClient extends BackendClient {
   Future<void> dispose() async => _events.close();
 
   final methods = <String>[];
+  Map<String, dynamic>? testRequest;
 
   @override
   Future<dynamic> call(String method,
       [Map<String, dynamic>? payload]) async {
     methods.add(method);
+    if (method == 'servers.test') testRequest = payload;
     if (method == 'settings.update' && payload != null) return payload;
     return null;
   }
@@ -282,6 +284,72 @@ void main() {
     await _settle(tester);
     expect(fake.methods, contains('connection.connect'));
 
+    await _stopTimers(tester);
+    store.dispose();
+  });
+
+  testWidgets('Server tests target one row or the batch and ignore late results',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    final store = _seededStore();
+    final fake = store.client as _FakeClient;
+    store.selectedServerId = 's2';
+    store.connectionState = 'disconnected';
+    await tester.pumpWidget(_pageWrap(
+      DashboardScreen(store: store, bridge: _FakeBridge()),
+    ));
+    await _settle(tester);
+
+    await tester.tap(find.byIcon(Icons.more_vert).first);
+    await _settle(tester);
+    await tester.tap(find.text('Download speed test'));
+    await _settle(tester);
+    final download = fake.testRequest!;
+    expect(download['mode'], 'download');
+    expect(download['serverIds'], ['s1']);
+    expect(store.selectedServerId, 's2');
+    expect(find.text('Downloading…'), findsOneWidget);
+    store.applyEvent({
+      'type': 'event.health',
+      'payload': {
+        'runId': download['runId'],
+        'serverId': 's1',
+        'downloadBps': 1250000,
+      },
+    });
+    await _settle(tester);
+    expect(find.text('↓ 1.25 MB/s'), findsOneWidget);
+    expect(store.servers.first.latencyMs, 42);
+
+    await tester.tap(find.byIcon(Icons.speed));
+    await _settle(tester);
+    await tester.tap(find.text('Real delay test'));
+    await _settle(tester);
+    final delay = fake.testRequest!;
+    expect(delay['mode'], 'delay');
+    expect(delay['serverIds'], ['s1', 's2', 's3']);
+    store.applyEvent({
+      'type': 'event.testsDone',
+      'payload': {'runId': download['runId']},
+    });
+    expect(store.testingServers, hasLength(3));
+    await tester.tap(find.byTooltip('Stop tests'));
+    await _settle(tester);
+    expect(fake.methods.last, 'servers.cancelTest');
+    expect(store.testingServers, isEmpty);
+    store.applyEvent({
+      'type': 'event.health',
+      'payload': {
+        'runId': delay['runId'],
+        'serverId': 's1',
+        'latencyMs': -1,
+        'health': 'unhealthy',
+      },
+    });
+    expect(store.servers.first.latencyMs, 42);
+    expect(store.servers.first.downloadBps, 1250000);
     await _stopTimers(tester);
     store.dispose();
   });

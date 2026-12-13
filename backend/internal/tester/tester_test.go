@@ -1,165 +1,166 @@
 package tester
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"connective/backend/internal/servers"
+	"connective/backend/internal/settings"
 )
 
-func TestTCPingLocalhost(t *testing.T) {
+// This relay accepts TCP for every config but only answers a VLESS request
+// with the correct UUID, destination and HTTP path. No Internet required.
+func relay(t *testing.T, respond func(net.Conn, *http.Request)) *servers.Server {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	t.Cleanup(func() { l.Close() })
 	go func() {
 		for {
 			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			c.Close()
+			go func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(4 * time.Second))
+				var head [26]byte
+				if _, err := io.ReadFull(c, head[:]); err != nil {
+					return
+				}
+				if !bytes.Equal(head[1:17], bytes.Repeat([]byte{0x11}, 16)) || !bytes.Equal(head[17:], []byte{0, 1, 0, 80, 1, 198, 51, 100, 12}) {
+					return
+				}
+				r := bufio.NewReader(c)
+				req, err := http.ReadRequest(r)
+				if err != nil {
+					return
+				}
+				c.Write([]byte{0, 0})
+				respond(c, req)
+			}()
 		}
 	}()
-	addr := l.Addr().(*net.TCPAddr)
-	lat, err := TCPing(context.Background(), "127.0.0.1", addr.Port, 2*time.Second)
-	if err != nil {
-		t.Fatalf("tcping: %v", err)
-	}
-	if lat < 0 || lat > 2000 {
-		t.Fatalf("implausible latency %d", lat)
-	}
+	return &servers.Server{ID: "lab", Protocol: servers.ProtocolVLESS, UUID: "11111111-1111-1111-1111-111111111111", Address: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port}
 }
 
-func TestTCPingRefused(t *testing.T) {
-	// Port 1 on localhost is (almost) certainly closed.
-	_, err := TCPing(context.Background(), "127.0.0.1", 1, 500*time.Millisecond)
-	if err == nil {
-		t.Fatalf("expected connection error")
-	}
-}
+const target = "http://198.51.100.12/generate_204"
 
-func TestRunBulk(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	port := l.Addr().(*net.TCPAddr).Port
-	mk := func(id, host string, p int) *servers.Server {
-		return &servers.Server{ID: id, Name: id, Address: host, Port: p, Protocol: servers.ProtocolVLESS}
-	}
-	list := []*servers.Server{
-		mk("ok1", "127.0.0.1", port),
-		mk("ok2", "127.0.0.1", port),
-		mk("bad", "127.0.0.1", 1),
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	results := map[string]Result{}
-	for r := range RunBulk(ctx, list, Options{Timeout: 2 * time.Second, Concurrency: 2, Retries: 0}, TCPTestFunc(Defaults())) {
-		results[r.ServerID] = r
-	}
-	if len(results) != 3 {
-		t.Fatalf("got %d results", len(results))
-	}
-	if results["ok1"].Err != nil || results["ok2"].Err != nil {
-		t.Errorf("local servers should succeed: %+v", results)
-	}
-	if results["bad"].Err == nil {
-		t.Errorf("closed port should fail")
-	}
-	// Outcomes apply cleanly to records.
-	s := mk("ok1", "127.0.0.1", port)
-	Outcome(s, results["ok1"])
-	if !s.Tested() || s.Health != servers.HealthHealthy {
-		t.Errorf("bad outcome: %+v", s)
-	}
-	bad := mk("bad", "127.0.0.1", 1)
-	Outcome(bad, results["bad"])
-	if bad.Tested() || bad.Health != servers.HealthUnhealthy {
-		t.Errorf("bad outcome: %+v", bad)
-	}
-}
-
-func TestNegativeRetriesStillAttemptsOnce(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	port := l.Addr().(*net.TCPAddr).Port
-	s := &servers.Server{ID: "x", Address: "127.0.0.1", Port: port, Protocol: servers.ProtocolVLESS}
-	r := TCPTestFunc(Options{Timeout: 2 * time.Second, Retries: -3})(context.Background(), s)
-	if r.Err != nil {
-		t.Fatalf("negative retries must still attempt once: %v", r.Err)
-	}
-	Outcome(s, Result{ServerID: "x", LatencyMs: -1})
-	if s.Health != servers.HealthUnhealthy {
-		t.Fatalf("nil-error negative-latency result must not read healthy: %+v", s)
-	}
-}
-
-func TestRunBulkConsumerStopsStillTerminates(t *testing.T) {
-	mk := func(id string) *servers.Server {
-		return &servers.Server{ID: id, Address: "192.0.2.1", Port: 443, Protocol: servers.ProtocolVLESS}
-	}
-	var list []*servers.Server
-	for i := 0; i < 10; i++ {
-		list = append(list, mk(string(rune('a'+i))))
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range RunBulk(ctx, list, Defaults(), func(context.Context, *servers.Server) Result {
-			return Result{Err: context.Canceled}
-		}) {
-			cancel() // consumer stops after first result + cancels
+func TestRealDelayThroughConfig(t *testing.T) {
+	var hits, protected atomic.Int32
+	s := relay(t, func(c net.Conn, r *http.Request) {
+		if r.URL.Path != "/generate_204" {
 			return
 		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("RunBulk hung after consumer stopped (unbuffered send deadlock)")
+		if hits.Add(1) == 1 {
+			fmt.Fprint(c, "HTTP/1.1 503 Busy\r\nConnection: close\r\n\r\n")
+			return
+		}
+		fmt.Fprint(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+	})
+	bad := *s
+	bad.UUID = "22222222-2222-2222-2222-222222222222"
+	bad.ID = "wrong-config"
+	st := settings.Defaults()
+	st.ConnectionTestURL = target
+	results := map[string]Result{}
+	for r := range run(t.Context(), []*servers.Server{s, &bad}, Delay, st, func(_, _ string, _ syscall.RawConn) error { protected.Add(1); return nil }) {
+		results[r.Server.ID] = r
+		r.Apply(r.Server)
+	}
+	if len(results) != 2 || s.Health != servers.HealthHealthy || !s.RealDelay || s.LatencyMs < 0 || hits.Load() != 2 || protected.Load() < 4 || bad.Health != servers.HealthUnhealthy {
+		t.Fatalf("results=%+v hits=%d protected=%d", results, hits.Load(), protected.Load())
 	}
 }
 
-func TestRunBulkCancel(t *testing.T) {
-	mk := func(id string) *servers.Server {
-		return &servers.Server{ID: id, Address: "192.0.2.1", Port: 443, Protocol: servers.ProtocolVLESS}
+func TestDownloadIndependentOfDelay(t *testing.T) {
+	s := relay(t, func(c net.Conn, r *http.Request) {
+		if r.URL.Path != "/file" {
+			return
+		}
+		fmt.Fprint(c, "HTTP/1.1 200 OK\r\nContent-Length: 131072\r\n\r\n")
+		c.Write(make([]byte, 65536))
+		time.Sleep(30 * time.Millisecond)
+		c.Write(make([]byte, 65536))
+	})
+	s.LatencyMs, s.Health = 17, servers.HealthHealthy
+	value, err := measure(t.Context(), s, Download, "http://198.51.100.12/file", time.Second, nil)
+	if err != nil || value < 131072 || value > 5_000_000 {
+		t.Fatalf("download=%d err=%v", value, err)
 	}
-	var list []*servers.Server
-	for i := 0; i < 20; i++ {
-		list = append(list, mk(string(rune('a'+i))))
+	Result{s, Download, value, nil}.Apply(s)
+	if s.DownloadBps != value || s.LatencyMs != 17 {
+		t.Fatal("download replaced delay")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancel immediately
-	count := 0
-	for range RunBulk(ctx, list, Defaults(), TCPTestFunc(Options{Timeout: time.Second, Retries: 0})) {
-		count++
+	Result{s, Download, -1, io.EOF}.Apply(s)
+	if s.DownloadBps != -1 || s.Health != servers.HealthHealthy {
+		t.Fatal("failed download changed health")
 	}
-	_ = count // cancellation may still deliver a few; key check is termination
+}
+
+func TestPortalAndCancelledProbe(t *testing.T) {
+	s := relay(t, func(c net.Conn, _ *http.Request) { fmt.Fprint(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nlogin") })
+	if _, err := measure(t.Context(), s, Delay, target, time.Second, nil); err == nil {
+		t.Fatal("accepted portal")
+	}
+	started := make(chan struct{}, 2)
+	s = relay(t, func(c net.Conn, _ *http.Request) { started <- struct{}{}; io.Copy(io.Discard, c) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := measure(ctx, s, Delay, target, 10*time.Second, nil); done <- err }()
+	select {
+	case <-started:
+		cancel()
+	case <-time.After(time.Second):
+		t.Fatal("no tunneled request")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not stop request")
+	}
+}
+
+func TestCancelClosesPendingWebSocketUpgrade(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.(*net.TCPListener).SetDeadline(time.Now().Add(2 * time.Second))
+	s := &servers.Server{Protocol: servers.ProtocolVLESS, Transport: servers.TransportWS,
+		UUID: "11111111-1111-1111-1111-111111111111", Address: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go measure(ctx, s, Delay, target, 10*time.Second, nil)
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	r := bufio.NewReader(c)
+	if _, err := http.ReadRequest(r); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("cancel did not close the pending WebSocket upgrade: %v", err)
+	}
 }

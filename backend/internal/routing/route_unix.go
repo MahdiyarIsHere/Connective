@@ -4,11 +4,21 @@ package routing
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 )
+
+// Uplink uses the main table, before sing-box policy routing.
+func Uplink() (*net.Interface, error) {
+	name, _, err := DefaultRoute()
+	if err != nil {
+		return nil, err
+	}
+	return net.InterfaceByName(name)
+}
 
 // DefaultRoute returns the system default route's interface and gateway
 // by reading /proc/net/route (unprivileged, always truthful).

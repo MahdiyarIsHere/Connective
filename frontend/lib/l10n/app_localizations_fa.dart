@@ -18,6 +18,21 @@ class AppLocalizationsFa extends AppLocalizations {
   String get dashboardTitle => 'داشبورد';
 
   @override
+  String get realDelay => 'آزمایش تأخیر واقعی';
+
+  @override
+  String get downloadSpeed => 'آزمایش سرعت دانلود';
+
+  @override
+  String get downloadLimit => 'حداکثر ۱۰ مگابایت برای هر سرور';
+
+  @override
+  String get stopTests => 'توقف آزمایش‌ها';
+
+  @override
+  String get serverTests => 'آزمایش سرورها';
+
+  @override
   String get protectedBadge => 'محافظت‌شده';
 
   @override
@@ -34,6 +49,9 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get statusConnecting => 'در حال اتصال…';
+
+  @override
+  String get statusReconnecting => 'در حال اتصال مجدد…';
 
   @override
   String get statusDisconnecting => 'در حال قطع اتصال…';

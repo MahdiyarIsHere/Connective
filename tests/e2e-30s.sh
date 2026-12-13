@@ -24,7 +24,7 @@ if ! mkdir -p "$GO_CACHE" 2>/dev/null || [ ! -w "$GO_CACHE" ]; then
 fi
 export GOCACHE="$GO_CACHE"
 mkdir -p "$GOCACHE"
-( cd "$REPO/backend" && go build -o "$RUN/connectived" ./cmd/connectived ) || {
+( cd "$REPO/backend" && go build -tags with_utls -o "$RUN/connectived" ./cmd/connectived ) || {
   echo "FAIL: build connectived from $REPO/backend"; exit 1;
 }
 freeport() { python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()"; }
