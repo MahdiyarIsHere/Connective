@@ -12,7 +12,7 @@ import (
 
 // CurrentVersion is the running application's version. Release tooling
 // must keep this in lockstep with the Flutter pubspec and RPM spec.
-const CurrentVersion = "6.0.6"
+const CurrentVersion = "6.0.7"
 
 // Channels supported by update queries. The UI exposes the setting;
 // the backend already filters on it.
