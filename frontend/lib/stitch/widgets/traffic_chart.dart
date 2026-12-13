@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -106,9 +107,7 @@ class _TrafficChartState extends State<TrafficChart>
           _last == Duration.zero ? 0.0 : (elapsed - _last).inMicroseconds / 1e6;
       _last = elapsed;
       if (dt == 0) return;
-      if (widget.connected && !MediaQuery.disableAnimationsOf(context)) {
-        _phase.value += dt;
-      }
+      _phase.value += dt;
     });
   }
 
@@ -116,8 +115,10 @@ class _TrafficChartState extends State<TrafficChart>
   // disconnected or reduced-motion charts previously kept a
   // per-frame ticker alive doing nothing.
   void _syncTicker() {
-    final animate =
-        widget.connected && !MediaQuery.disableAnimationsOf(context);
+    final animate = widget.connected &&
+        !widget.live &&
+        (widget.upValues.length < 2 || widget.downValues.length < 2) &&
+        !MediaQuery.disableAnimationsOf(context);
     if (animate && !_ticker.isActive) {
       _last = Duration.zero;
       _ticker.start();
@@ -233,20 +234,19 @@ class _TrafficChartState extends State<TrafficChart>
               // Lines/tooltip never paint outside the plot area.
               clipBehavior: Clip.hardEdge,
               children: [
-                Opacity(
+                AnimatedOpacity(
+                  duration: reduced ? Duration.zero : C.stateChange,
+                  curve: C.easeStateChange,
                   opacity: opacity,
                   child: widget.live &&
                           (widget.upValues.length < 2 ||
                               widget.downValues.length < 2)
                       ? const SizedBox.expand()
-                      : AnimatedBuilder(
-                          animation: _phase,
-                          builder: (context, _) => CustomPaint(
-                            painter: _ChartPainter(_phase, context.palette,
-                                reducedMotion: reduced,
-                                upValues: widget.upValues,
-                                downValues: widget.downValues),
-                          ),
+                      : CustomPaint(
+                          painter: _ChartPainter(_phase, context.palette,
+                              reducedMotion: reduced,
+                              upValues: widget.upValues,
+                              downValues: widget.downValues),
                         ),
                 ),
                 if (_hoverX != null)
@@ -332,7 +332,8 @@ class _ChartPainter extends CustomPainter {
   _ChartPainter(this.phase, this.palette,
       {required this.reducedMotion,
       this.upValues = const [],
-      this.downValues = const []});
+      this.downValues = const []})
+      : super(repaint: phase);
 
   bool get _live => upValues.length >= 2 && downValues.length >= 2;
 
@@ -421,18 +422,11 @@ class _ChartPainter extends CustomPainter {
     canvas.restore();
   }
 
-  static bool _seriesChanged(List<double> a, List<double> b) {
-    if (identical(a, b)) return false;
-    if (a.length != b.length) return true;
-    if (a.isEmpty) return false;
-    return a.first != b.first || a.last != b.last;
-  }
-
   @override
   bool shouldRepaint(_ChartPainter old) =>
       old.palette != palette ||
       old.phase != phase ||
       old.reducedMotion != reducedMotion ||
-      _seriesChanged(old.upValues, upValues) ||
-      _seriesChanged(old.downValues, downValues);
+      !listEquals(old.upValues, upValues) ||
+      !listEquals(old.downValues, downValues);
 }

@@ -292,14 +292,16 @@ class _LogsPageState extends State<LogsPage> {
   Widget _iconButton(IconData icon, String label, VoidCallback? onTap,
       {bool danger = false, bool hoverBorderPrimary = false}) {
     return HoverBuilder(
-      builder: (context, hovered) => GestureDetector(
+      builder: (context, hovered) => MotionTap(
+        pressedScale: .88,
         onTap: onTap,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: Semantics(
             label: label,
             button: true,
-            child: Container(
+            child: AnimatedContainer(
+              duration: motionDuration(context),
               width: 36,
               height: 36,
               decoration: BoxDecoration(
@@ -314,13 +316,21 @@ class _LogsPageState extends State<LogsPage> {
                 ),
               ),
               alignment: Alignment.center,
-              child: Icon(icon,
-                  size: 15,
-                  color: hovered && danger
-                      ? context.palette.danger
-                      : (hovered
-                          ? context.palette.textPrimary
-                          : context.palette.textSecondary)),
+              child: AnimatedRotation(
+                  turns: hovered &&
+                          icon == Icons.refresh &&
+                          !MediaQuery.disableAnimationsOf(context)
+                      ? .125
+                      : 0,
+                  duration: motionDuration(context, C.tabSlide),
+                  curve: C.easeTabSlide,
+                  child: Icon(icon,
+                      size: 15,
+                      color: hovered && danger
+                          ? context.palette.danger
+                          : (hovered
+                              ? context.palette.textPrimary
+                              : context.palette.textSecondary))),
             ),
           ),
         ),

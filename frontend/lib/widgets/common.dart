@@ -259,7 +259,12 @@ Future<T?> showConnectiveDialog<T>({
                         0,
                         ConnectiveMotion.dialogSlide * (1 - shown),
                       ),
-                      child: child,
+                      child: Transform.scale(
+                        scale: ConnectiveMotion.dialogScale +
+                            (1 - ConnectiveMotion.dialogScale) *
+                                Curves.easeOutBack.transform(animation.value),
+                        child: child,
+                      ),
                     ),
                   ),
                 ),
@@ -284,7 +289,10 @@ Future<T?> showConnectiveDialog<T>({
                       0,
                       ConnectiveMotion.dialogSlide * hidden,
                     ),
-                    child: child,
+                    child: Transform.scale(
+                      scale: 1 - (1 - ConnectiveMotion.dialogScale) * hidden,
+                      child: child,
+                    ),
                   ),
                 ),
               ),
@@ -296,7 +304,16 @@ Future<T?> showConnectiveDialog<T>({
   );
 }
 
-/// Fade-only swap used for status text/dot colour changes (no slide).
+Widget _liftLabel(Widget child, Animation<double> animation) => FadeTransition(
+      opacity: animation,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, .22), end: Offset.zero)
+            .animate(animation),
+        child: child,
+      ),
+    );
+
+/// Lift the incoming status into the old label's slot.
 class CStatusSwap extends StatelessWidget {
   final Widget child;
 
@@ -308,10 +325,7 @@ class CStatusSwap extends StatelessWidget {
       duration: ConnectiveMotion.dur(context, ConnectiveMotion.statusSwitch),
       switchInCurve: ConnectiveMotion.standard,
       switchOutCurve: ConnectiveMotion.standard,
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation,
-        child: child,
-      ),
+      transitionBuilder: _liftLabel,
       child: child,
     );
   }
@@ -1232,6 +1246,11 @@ class _CButtonState extends State<CButton> {
                 duration: ConnectiveMotion.dur(context, _hoverDuration),
                 curve: ConnectiveMotion.standard,
                 height: _buttonHeight,
+                transformAlignment: Alignment.center,
+                transform: Matrix4.diagonal3Values(
+                    interactive && _pressed ? .97 : 1,
+                    interactive && _pressed ? .95 : 1,
+                    1),
                 padding: const EdgeInsets.symmetric(horizontal: _buttonPadH),
                 decoration: BoxDecoration(
                   color: background,
@@ -1244,6 +1263,7 @@ class _CButtonState extends State<CButton> {
                 child: AnimatedSwitcher(
                   duration:
                       ConnectiveMotion.dur(context, ConnectiveMotion.fast),
+                  transitionBuilder: _liftLabel,
                   child: widget.loading ? spinner : label,
                 ),
               ),
@@ -1333,10 +1353,16 @@ class _CIconButtonState extends State<CIconButton> {
                     width: ConnectiveTheme.borderWidth,
                   ),
                 ),
-                child: Icon(
-                  widget.icon,
-                  size: _iconButtonIcon,
-                  color: color,
+                child: AnimatedScale(
+                  scale: enabled && _hover ? 1.1 : 1,
+                  duration:
+                      ConnectiveMotion.dur(context, ConnectiveMotion.fast),
+                  curve: Curves.easeOutBack,
+                  child: Icon(
+                    widget.icon,
+                    size: _iconButtonIcon,
+                    color: color,
+                  ),
                 ),
               ),
             ),

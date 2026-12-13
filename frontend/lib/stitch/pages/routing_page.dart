@@ -457,11 +457,12 @@ class _RoutingPageState extends State<RoutingPage> {
                               ),
                               const SizedBox(width: C.md),
                               HoverBuilder(
-                                builder: (context, hovered) => GestureDetector(
+                                builder: (context, hovered) => MotionTap(
                                   key: const Key('routing-refresh-apps'),
                                   onTap: () =>
                                       widget.state.onRefreshApps?.call(),
-                                  child: Container(
+                                  child: AnimatedContainer(
+                                    duration: motionDuration(context),
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: C.md, vertical: 6),
                                     decoration: BoxDecoration(
@@ -478,9 +479,19 @@ class _RoutingPageState extends State<RoutingPage> {
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(Icons.refresh,
-                                            size: 15,
-                                            color: context.palette.accent),
+                                        AnimatedRotation(
+                                            turns: hovered &&
+                                                    !MediaQuery
+                                                        .disableAnimationsOf(
+                                                            context)
+                                                ? .125
+                                                : 0,
+                                            duration: motionDuration(
+                                                context, C.tabSlide),
+                                            curve: C.easeTabSlide,
+                                            child: Icon(Icons.refresh,
+                                                size: 15,
+                                                color: context.palette.accent)),
                                         const SizedBox(width: C.xs),
                                         Text('Refresh',
                                             style: T.labelSm(
@@ -555,11 +566,13 @@ class _RoutingPageState extends State<RoutingPage> {
                 children: [
                   for (final app in visible)
                     HoverBuilder(
-                      builder: (context, hovered) => GestureDetector(
+                      builder: (context, hovered) => MotionTap(
+                        pressedScale: .985,
                         onTap: () => _toggleApp(app, !app.checked),
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
-                          child: Container(
+                          child: AnimatedContainer(
+                            duration: motionDuration(context),
                             padding: const EdgeInsets.symmetric(
                                 horizontal: C.md, vertical: C.sm),
                             decoration: BoxDecoration(
@@ -588,8 +601,10 @@ class _RoutingPageState extends State<RoutingPage> {
                                         color: context.palette.textTertiary),
                                     fillColor: WidgetStateProperty.resolveWith(
                                         (states) {
-                                      if (states.contains(WidgetState.selected))
+                                      if (states
+                                          .contains(WidgetState.selected)) {
                                         return context.palette.accent;
+                                      }
                                       return context.palette.surfaceHover;
                                     }),
                                     checkColor: context.palette.onAccent,

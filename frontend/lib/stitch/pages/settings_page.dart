@@ -347,20 +347,24 @@ class _SettingsPageState extends State<SettingsPage> {
                                         ? widget.state.updateSubtitle
                                         : 'Connective Desktop v6.0.4 (latest)',
                                     monoSubtitle: true,
-                                    trailing: PillButton(
-                                        key:
-                                            const Key('settings-check-updates'),
-                                        label: widget.state.isLive
-                                            ? widget.state.updateButtonLabel
-                                            : _updateLabel,
-                                        kind: PillKind.primary,
-                                        onPressed: widget.state.isLive
-                                            ? () => widget
-                                                .state.onCheckForUpdates
-                                                ?.call(context)
-                                            : (_updateLabel == 'Check Now'
-                                                ? _checkUpdate
-                                                : null)),
+                                    trailing: AnimatedSize(
+                                        alignment: Alignment.centerRight,
+                                        curve: C.easeStateChange,
+                                        duration: motionDuration(context),
+                                        child: PillButton(
+                                            key: const Key(
+                                                'settings-check-updates'),
+                                            label: widget.state.isLive
+                                                ? widget.state.updateButtonLabel
+                                                : _updateLabel,
+                                            kind: PillKind.primary,
+                                            onPressed: widget.state.isLive
+                                                ? () => widget
+                                                    .state.onCheckForUpdates
+                                                    ?.call(context)
+                                                : (_updateLabel == 'Check Now'
+                                                    ? _checkUpdate
+                                                    : null))),
                                   ),
                                   if (widget.state.updateChannel != null)
                                     SettingRow(
@@ -394,11 +398,14 @@ class _SettingsPageState extends State<SettingsPage> {
                                             border: Border.all(
                                                 color: context.palette.border),
                                           ),
-                                          child: Text(
-                                              widget.state.updateChannel!,
-                                              style: T.monoSm(
-                                                  color: context
-                                                      .palette.textSecondary)),
+                                          child: AnimatedSize(
+                                              duration: motionDuration(context),
+                                              curve: C.easeStateChange,
+                                              child: Text(
+                                                  widget.state.updateChannel!,
+                                                  style: T.monoSm(
+                                                      color: context.palette
+                                                          .textSecondary))),
                                         ),
                                       ),
                                     ),

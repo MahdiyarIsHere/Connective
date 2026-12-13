@@ -518,8 +518,12 @@ class _BentoGridState extends State<BentoGrid> {
                 item,
                 SizedBox.square(
                     dimension: 28,
-                    child: Icon(Icons.south_east,
-                        size: 16, color: context.palette.accent)),
+                    child: AnimatedScale(
+                        scale: resizing == item ? 1.2 : 1,
+                        duration: duration,
+                        curve: const Cubic(.2, .85, .3, 1.22),
+                        child: Icon(Icons.south_east,
+                            size: 16, color: context.palette.accent))),
                 resize: true)),
       ]
     ]);
@@ -533,7 +537,11 @@ class _BentoGridState extends State<BentoGrid> {
         height: rect.height,
         child: ValueListenableBuilder(
             valueListenable: translation,
-            child: Opacity(opacity: drag ? 0.76 : 1, child: panel),
+            child: AnimatedOpacity(
+                duration: duration,
+                curve: C.easeBento,
+                opacity: drag ? 0.76 : 1,
+                child: panel),
             builder: (context, offset, child) => Transform.translate(
                 offset: drag
                     ? offset - (rect.topLeft - origin.topLeft)

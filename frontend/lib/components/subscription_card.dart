@@ -290,7 +290,10 @@ class TrafficBar extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   ColoredBox(color: t.border),
-                  FractionallySizedBox(
+                  AnimatedFractionallySizedBox(
+                    duration:
+                        ConnectiveMotion.dur(context, ConnectiveMotion.slow),
+                    curve: ConnectiveMotion.standard,
                     alignment: Alignment.centerLeft,
                     widthFactor: fraction,
                     child: ColoredBox(color: fill),
@@ -405,7 +408,18 @@ class _RefreshButtonState extends State<_RefreshButton>
       duration: ConnectiveMotion.refresh,
     );
     _rotating = widget.updating;
-    if (_rotating && !_reduced) _c.repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_reduced) {
+      _finishing = false;
+      _rotating = widget.updating;
+      _c.reset();
+    } else if (widget.updating && !_c.isAnimating) {
+      _c.repeat();
+    }
   }
 
   @override
@@ -416,7 +430,11 @@ class _RefreshButtonState extends State<_RefreshButton>
       _rotating = true;
       if (!_reduced) _c.repeat();
     } else if (!widget.updating && oldWidget.updating) {
-      _finishTurn();
+      if (_reduced) {
+        _rotating = false;
+      } else {
+        _finishTurn();
+      }
     }
   }
 

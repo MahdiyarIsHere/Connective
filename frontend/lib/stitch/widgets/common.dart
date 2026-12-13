@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../state.dart';
 import '../theme.dart';
@@ -96,6 +99,57 @@ class MIcon extends StatelessWidget {
       Icon(iconFor(name), size: size, color: color);
 }
 
+Duration motionDuration(BuildContext context,
+        [Duration duration = C.stateChange]) =>
+    MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration;
+
+/// Keep the hit target fixed while the surface compresses under the pointer.
+class MotionTap extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final double pressedScale;
+  const MotionTap(
+      {super.key,
+      required this.child,
+      required this.onTap,
+      this.pressedScale = .96});
+
+  @override
+  State<MotionTap> createState() => _MotionTapState();
+}
+
+class _MotionTapState extends State<MotionTap> {
+  bool _down = false;
+
+  void _press(bool down) {
+    if (_down != down) setState(() => _down = down);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onTap,
+      onTapCancel: enabled ? () => _press(false) : null,
+      child: Listener(
+        onPointerDown: enabled ? (_) => _press(true) : null,
+        onPointerUp: (_) => _press(false),
+        onPointerCancel: (_) => _press(false),
+        child: AnimatedScale(
+          scale: _down && enabled && !MediaQuery.disableAnimationsOf(context)
+              ? widget.pressedScale
+              : 1,
+          duration: motionDuration(
+              context, _down ? const Duration(milliseconds: 80) : C.tabSlide),
+          curve: _down ? Curves.easeOut : Curves.easeOutBack,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
 /// MouseRegion hover state builder (hover: variants in Tailwind).
 class HoverBuilder extends StatefulWidget {
   final Widget Function(BuildContext context, bool hovered) builder;
@@ -135,12 +189,13 @@ class ConnectiveSwitch extends StatelessWidget {
       label: semanticsLabel,
       toggled: value,
       button: true,
-      child: GestureDetector(
+      child: MotionTap(
+        pressedScale: .91,
         onTap: onChanged,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: AnimatedContainer(
-            duration: C.stateChange,
+            duration: motionDuration(context),
             curve: C.easeStateChange,
             width: 36,
             height: 20,
@@ -152,13 +207,14 @@ class ConnectiveSwitch extends StatelessWidget {
             child: Stack(
               children: [
                 AnimatedPositioned(
-                  duration: C.stateChange,
-                  curve: C.easeStateChange,
+                  duration: motionDuration(context, C.tabSlide),
+                  curve: Curves.easeOutBack,
                   left: value ? 16 : 2,
                   top: 3,
                   width: 14,
                   height: 14,
-                  child: Container(
+                  child: AnimatedContainer(
+                    duration: motionDuration(context),
                     decoration: BoxDecoration(
                       color: value
                           ? context.palette.onAccent
@@ -329,12 +385,13 @@ class RadioOption extends StatelessWidget {
   Widget build(BuildContext context) {
     return HoverBuilder(
       builder: (context, hovered) {
-        return GestureDetector(
+        return MotionTap(
+          pressedScale: .985,
           onTap: onTap,
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             child: AnimatedContainer(
-              duration: C.stateChange,
+              duration: motionDuration(context),
               curve: C.easeStateChange,
               width: double.infinity,
               color: active
@@ -367,7 +424,8 @@ class RadioOption extends StatelessWidget {
                     ),
                   ),
                   // route-radio/dns-radio/split-radio: w-4 h-4 rounded-full
-                  Container(
+                  AnimatedContainer(
+                    duration: motionDuration(context),
                     width: 16,
                     height: 16,
                     decoration: BoxDecoration(
@@ -379,14 +437,16 @@ class RadioOption extends StatelessWidget {
                           width: active ? 2 : 1),
                     ),
                     alignment: Alignment.center,
-                    child: active
-                        ? Container(
+                    child: AnimatedScale(
+                        scale: active ? 1 : 0,
+                        duration: motionDuration(context, C.tabSlide),
+                        curve: active ? Curves.easeOutBack : Curves.easeOut,
+                        child: Container(
                             width: 8,
                             height: 8,
                             decoration: BoxDecoration(
                                 color: context.palette.accent,
-                                shape: BoxShape.circle))
-                        : null,
+                                shape: BoxShape.circle))),
                   ),
                 ],
               ),
@@ -486,7 +546,6 @@ class PillButton extends StatefulWidget {
 
 class _PillButtonState extends State<PillButton> {
   bool _hovered = false;
-  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -525,38 +584,35 @@ class _PillButtonState extends State<PillButton> {
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTapDown: (_) => setState(() => _pressed = true),
-          onTapUp: (_) => setState(() => _pressed = false),
-          onTapCancel: () => setState(() => _pressed = false),
+        child: MotionTap(
           onTap: widget.onPressed,
-          child: AnimatedScale(
-            scale: _pressed ? 0.97 : 1,
-            duration: C.stateChange,
+          pressedScale: .97,
+          child: AnimatedContainer(
+            duration: motionDuration(context),
             curve: C.easeStateChange,
-            child: AnimatedContainer(
-              duration: C.stateChange,
-              curve: C.easeStateChange,
-              padding: EdgeInsets.symmetric(
-                  horizontal: widget.kind == PillKind.primary ? C.lg : C.md,
-                  vertical: 6),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(C.rDefault),
-                border: Border.all(color: border),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (widget.icon != null) ...[
-                    Icon(widget.icon,
-                        size: widget.iconSize ?? 15,
-                        color: widget.iconColor ?? fg),
-                    const SizedBox(width: C.xs),
-                  ],
-                  Text(widget.label, style: labelStyle),
+            padding: EdgeInsets.symmetric(
+                horizontal: widget.kind == PillKind.primary ? C.lg : C.md,
+                vertical: 6),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(C.rDefault),
+              border: Border.all(color: border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.icon != null) ...[
+                  Icon(widget.icon,
+                      size: widget.iconSize ?? 15,
+                      color: widget.iconColor ?? fg),
+                  const SizedBox(width: C.xs),
                 ],
-              ),
+                Flexible(
+                    child: Text(widget.label,
+                        style: labelStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis)),
+              ],
             ),
           ),
         ),
@@ -578,7 +634,8 @@ class TunPill extends StatelessWidget {
         final on = state.tunOn;
         return HoverBuilder(
           builder: (context, hovered) {
-            return Container(
+            return AnimatedContainer(
+              duration: motionDuration(context),
               padding:
                   const EdgeInsets.symmetric(horizontal: C.md, vertical: 6),
               decoration: BoxDecoration(
@@ -660,6 +717,14 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
       value: widget.state.sidebarExpanded ? 1 : 0);
   late final Animation<double> _curve =
       CurvedAnimation(parent: _ctrl, curve: C.easeTabSlide);
+  bool _reduced = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = MediaQuery.disableAnimationsOf(context);
+    _syncFromState();
+  }
 
   @override
   void initState() {
@@ -679,6 +744,11 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
 
   void _syncFromState() {
     if (!mounted) return;
+    if (_reduced) {
+      final target = widget.state.sidebarExpanded ? 1.0 : 0.0;
+      if (_ctrl.isAnimating || _ctrl.value != target) _ctrl.value = target;
+      return;
+    }
     if (widget.state.sidebarExpanded) {
       if (_ctrl.status != AnimationStatus.forward &&
           _ctrl.status != AnimationStatus.completed) {
@@ -722,48 +792,52 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
             child: ClipRect(
               child: Column(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.all(C.md),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                                width: 38,
-                                height: 38,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                    color: context.palette.accent,
-                                    borderRadius: BorderRadius.circular(12)),
-                                child: Icon(Icons.all_inclusive_rounded,
-                                    size: 23, color: context.palette.onAccent)),
-                            SizedBox(width: C.md * t),
-                            Expanded(
-                                child: Opacity(
-                                    opacity: t,
-                                    child: Text('Connective',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.clip,
-                                        style: T.headlineMd(
-                                            color:
-                                                context.palette.textPrimary)))),
-                          ],
-                        ),
-                        const SizedBox(height: C.xl),
-                        for (var i = 0; i < navEntries.length; i++) ...[
-                          if (i > 0) const SizedBox(height: C.sm),
-                          _NavItem(
-                            entry: navEntries[i],
-                            active: i == widget.currentIndex,
-                            labelOpacity: t,
-                            onTap: () => widget.onNavigate(i),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const Spacer(),
+                  Expanded(
+                      child: SingleChildScrollView(
+                          primary: false,
+                          child: Padding(
+                            padding: const EdgeInsets.all(C.md),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                        width: 38,
+                                        height: 38,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                            color: context.palette.accent,
+                                            borderRadius:
+                                                BorderRadius.circular(12)),
+                                        child: Icon(Icons.all_inclusive_rounded,
+                                            size: 23,
+                                            color: context.palette.onAccent)),
+                                    SizedBox(width: C.md * t),
+                                    Expanded(
+                                        child: Opacity(
+                                            opacity: t,
+                                            child: Text('Connective',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.clip,
+                                                style: T.headlineMd(
+                                                    color: context.palette
+                                                        .textPrimary)))),
+                                  ],
+                                ),
+                                const SizedBox(height: C.xl),
+                                for (var i = 0; i < navEntries.length; i++) ...[
+                                  if (i > 0) const SizedBox(height: C.sm),
+                                  _NavItem(
+                                    entry: navEntries[i],
+                                    active: i == widget.currentIndex,
+                                    labelOpacity: t,
+                                    onTap: () => widget.onNavigate(i),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ))),
                   // Explicit expand/collapse toggle: the only way the
                   // rail changes width (hover never does). IconButton
                   // gives keyboard focus + tooltip for free.
@@ -783,9 +857,12 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         onPressed: _toggle,
-                        icon: Icon(widget.state.sidebarExpanded
-                            ? Icons.chevron_left
-                            : Icons.chevron_right),
+                        icon: Transform.rotate(
+                          angle: (t < .5 ? t : t - 1) * math.pi,
+                          child: Icon(t < .5
+                              ? Icons.chevron_right
+                              : Icons.chevron_left),
+                        ),
                       ),
                     ),
                   ),
@@ -806,7 +883,8 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                           children: [
                             Padding(
                               padding: const EdgeInsets.only(left: 6),
-                              child: Container(
+                              child: AnimatedContainer(
+                                duration: motionDuration(context),
                                 width: 10,
                                 height: 10,
                                 decoration: BoxDecoration(
@@ -821,8 +899,13 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                             Expanded(
                               child: Opacity(
                                 opacity: t,
-                                child: SizedBox(
-                                  width: 150,
+                                child: ClipRect(
+                                    child: OverflowBox(
+                                  alignment: Alignment.centerLeft,
+                                  fit: OverflowBoxFit.deferToChild,
+                                  // Keep the expanded text layout as the rail clips it.
+                                  minWidth: 162,
+                                  maxWidth: 162,
                                   child: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
@@ -836,10 +919,6 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                                         mainAxisAlignment:
                                             MainAxisAlignment.spaceBetween,
                                         children: [
-                                          // Flexible: at intermediate
-                                          // animation widths the card is
-                                          // narrower than SizedBox(150);
-                                          // ellipsize instead of overflowing.
                                           Flexible(
                                             child: Text(
                                               s.isConnected
@@ -863,7 +942,7 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                                       ),
                                     ],
                                   ),
-                                ),
+                                )),
                               ),
                             ),
                           ],
@@ -896,12 +975,12 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     return HoverBuilder(
       builder: (context, hovered) {
-        return GestureDetector(
+        return MotionTap(
           onTap: onTap,
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             child: AnimatedContainer(
-              duration: C.stateChange,
+              duration: motionDuration(context),
               curve: C.easeStateChange,
               padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 9),
               decoration: BoxDecoration(
@@ -917,25 +996,23 @@ class _NavItem extends StatelessWidget {
                 children: [
                   // Collapsed rail: the label is hidden, so name the
                   // destination on the icon instead.
-                  if (labelOpacity < 0.5)
-                    Tooltip(
-                      message: entry.label,
-                      child: Icon(entry.icon,
-                          size: 18,
-                          color: active
-                              ? context.palette.accent
-                              : (hovered
-                                  ? context.palette.textPrimary
-                                  : context.palette.textSecondary)),
-                    )
-                  else
-                    Icon(entry.icon,
-                        size: 18,
-                        color: active
-                            ? context.palette.accent
-                            : (hovered
-                                ? context.palette.textPrimary
-                                : context.palette.textSecondary)),
+                  Tooltip(
+                      message: labelOpacity < .5 ? entry.label : '',
+                      child: AnimatedScale(
+                        scale:
+                            hovered && !MediaQuery.disableAnimationsOf(context)
+                                ? 1.1
+                                : 1,
+                        duration: motionDuration(context),
+                        curve: C.easeStateChange,
+                        child: Icon(entry.icon,
+                            size: 18,
+                            color: active
+                                ? context.palette.accent
+                                : (hovered
+                                    ? context.palette.textPrimary
+                                    : context.palette.textSecondary)),
+                      )),
                   SizedBox(width: C.md * labelOpacity),
                   Flexible(
                     child: Opacity(
@@ -1039,7 +1116,21 @@ class ConnectivePageShell extends StatelessWidget {
                         ],
                       ),
                     ),
-                  Expanded(child: child),
+                  Expanded(
+                      child: ClipRect(
+                          child: TweenAnimationBuilder<double>(
+                    key: ValueKey(currentIndex),
+                    tween: Tween(
+                        begin: MediaQuery.disableAnimationsOf(context)
+                            ? 0.0
+                            : 10.0,
+                        end: 0.0),
+                    duration: motionDuration(context, C.tabSlide),
+                    curve: Curves.easeOutCubic,
+                    child: child,
+                    builder: (_, offset, content) => Transform.translate(
+                        offset: Offset(0, offset), child: content),
+                  ))),
                 ],
               ),
             ),

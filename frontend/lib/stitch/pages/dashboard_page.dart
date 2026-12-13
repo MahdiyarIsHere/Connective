@@ -799,7 +799,9 @@ class _DashboardPageState extends State<DashboardPage> {
             onTapCancel: () => setState(() => _dialPressed = false),
             onLongPress: () => _roamingKey.currentState?.triggerEscape(),
             child: AnimatedScale(
-                scale: _dialPressed ? .96 : 1,
+                scale: _dialPressed && !MediaQuery.disableAnimationsOf(context)
+                    ? .96
+                    : 1,
                 duration: C.stateChange,
                 child: AnimatedContainer(
                     key: _dialKey,
@@ -838,6 +840,8 @@ class _DashboardPageState extends State<DashboardPage> {
                                       child: ConnectionRobot(
                                           key: _robotKey,
                                           pose: pose,
+                                          pressed: _dialPressed,
+                                          hovered: _dialHovered || _dialFocus,
                                           pointer: _pointer,
                                           events: s.bentoEvent,
                                           sweat: _sweat)))),
@@ -982,7 +986,18 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  Widget _statCard(String label, String value, Color color) => Column(
+  static const _settle = Cubic(.2, .85, .3, 1.22);
+
+  Duration _feedbackDuration(BuildContext context, {bool spring = false}) =>
+      MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : spring
+              ? const Duration(milliseconds: 240)
+              : C.stateChange;
+
+  Widget _statCard(String label, String value, Color color,
+          {bool rate = false}) =>
+      Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -990,13 +1005,22 @@ class _DashboardPageState extends State<DashboardPage> {
             const SizedBox(height: 2),
             FittedBox(
                 fit: BoxFit.scaleDown,
-                child: Text(value, style: T.monoLg(color: color))),
+                child: rate && !MediaQuery.disableAnimationsOf(context)
+                    ? TweenAnimationBuilder<double>(
+                        key: ValueKey(value),
+                        duration: const Duration(milliseconds: 220),
+                        curve: _settle,
+                        tween: Tween(begin: 2, end: 0),
+                        builder: (_, y, child) => Transform.translate(
+                            offset: Offset(0, y), child: child),
+                        child: Text(value, style: T.monoLg(color: color)))
+                    : Text(value, style: T.monoLg(color: color))),
           ]);
 
   Widget _statCards() {
     final cards = [
-      _statCard('Downlink', _downText, context.palette.chartDown),
-      _statCard('Uplink', _upText, context.palette.chartUp),
+      _statCard('Downlink', _downText, context.palette.chartDown, rate: true),
+      _statCard('Uplink', _upText, context.palette.chartUp, rate: true),
       _statCard('Session', s.isLive ? s.sessionText : '1.82 GB',
           context.palette.textPrimary),
       _statCard('Uptime', s.isLive ? s.uptimeText : '1h 09m',
@@ -1190,13 +1214,14 @@ class _DashboardPageState extends State<DashboardPage> {
         sec.manual ? false : (s.isLive ? s.syncingSubscription : _syncSpinning);
     final testing = s.isLive ? s.testingServers : _pingSpinning;
     return HoverBuilder(
+      key: ValueKey(('section', sec.id)),
       builder: (context, hovered) => GestureDetector(
         key: Key('dash-sub-header-${sec.id}'),
         onTap: () => _toggleSection(sec, sections),
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: AnimatedContainer(
-            duration: C.stateChange,
+            duration: _feedbackDuration(context),
             curve: C.easeStateChange,
             padding:
                 const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
@@ -1291,8 +1316,8 @@ class _DashboardPageState extends State<DashboardPage> {
                 ],
                 AnimatedRotation(
                   turns: expanded ? 0.5 : 0,
-                  duration: C.stateChange,
-                  curve: C.easeStateChange,
+                  duration: _feedbackDuration(context, spring: true),
+                  curve: _settle,
                   child: Icon(Icons.expand_more,
                       size: 18, color: context.palette.textSecondary),
                 ),
@@ -1330,6 +1355,7 @@ class _DashboardPageState extends State<DashboardPage> {
         }
         for (final srv in visible) {
           out.add(Padding(
+            key: ValueKey((sec.id, srv.id.isEmpty ? srv.name : srv.id)),
             padding: const EdgeInsets.only(bottom: 6),
             child: _serverRow(srv),
           ));
@@ -1387,7 +1413,7 @@ class _DashboardPageState extends State<DashboardPage> {
                           child: MouseRegion(
                             cursor: SystemMouseCursors.click,
                             child: AnimatedContainer(
-                              duration: C.stateChange,
+                              duration: _feedbackDuration(context),
                               padding: const EdgeInsets.symmetric(
                                   horizontal: C.md, vertical: 6),
                               decoration: BoxDecoration(
@@ -1532,7 +1558,9 @@ class _DashboardPageState extends State<DashboardPage> {
         onTap: onTap,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          child: Container(
+          child: AnimatedContainer(
+            duration: _feedbackDuration(context),
+            curve: C.easeStateChange,
             padding: EdgeInsets.symmetric(
                 horizontal: compact ? C.sm : C.md, vertical: C.xs),
             decoration: BoxDecoration(
@@ -1542,15 +1570,23 @@ class _DashboardPageState extends State<DashboardPage> {
                         ? context.palette.surfaceHover
                         : null,
                 borderRadius: BorderRadius.circular(7)),
-            child: Text(label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: T.labelLg(
-                    color: active
-                        ? context.palette.accent
-                        : (hovered
-                            ? context.palette.textPrimary
-                            : context.palette.textSecondary))),
+            child: AnimatedScale(
+                scale: active
+                    ? 1.04
+                    : hovered
+                        ? 1.02
+                        : 1,
+                duration: _feedbackDuration(context, spring: true),
+                curve: _settle,
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: T.labelLg(
+                        color: active
+                            ? context.palette.accent
+                            : (hovered
+                                ? context.palette.textPrimary
+                                : context.palette.textSecondary)))),
           ),
         ),
       ),
@@ -1578,10 +1614,11 @@ class _DashboardPageState extends State<DashboardPage> {
             cursor: srv.offline
                 ? SystemMouseCursors.basic
                 : SystemMouseCursors.click,
-            child: Opacity(
+            child: AnimatedOpacity(
+              duration: _feedbackDuration(context),
               opacity: srv.offline && !hovered ? 0.75 : 1,
               child: AnimatedContainer(
-                duration: C.stateChange,
+                duration: _feedbackDuration(context),
                 curve: C.easeStateChange,
                 padding: const EdgeInsets.symmetric(
                     horizontal: C.md, vertical: C.sm),
@@ -1611,18 +1648,27 @@ class _DashboardPageState extends State<DashboardPage> {
                         cursor: SystemMouseCursors.click,
                         child: Padding(
                           padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            srv.fav ? Icons.star : Icons.star_outline,
-                            size: 15,
-                            color: srv.fav
-                                ? context.palette.accent
-                                : context.palette.textSecondary,
-                          ),
+                          child: AnimatedScale(
+                              scale: srv.fav ? 1.14 : 1,
+                              duration:
+                                  _feedbackDuration(context, spring: true),
+                              curve: _settle,
+                              child: Icon(
+                                srv.fav ? Icons.star : Icons.star_outline,
+                                size: 15,
+                                color: srv.fav
+                                    ? context.palette.accent
+                                    : context.palette.textSecondary,
+                              )),
                         ),
                       ),
                     ),
                     const SizedBox(width: C.md),
-                    FlagView(code: srv.flag, width: 20),
+                    AnimatedScale(
+                        scale: hovered && !srv.offline ? 1.10 : 1,
+                        duration: _feedbackDuration(context, spring: true),
+                        curve: _settle,
+                        child: FlagView(code: srv.flag, width: 20)),
                     const SizedBox(width: C.md),
                     Expanded(
                       child: Column(
@@ -1776,17 +1822,22 @@ class _SpinningIconState extends State<_SpinningIcon>
       vsync: this, duration: const Duration(milliseconds: 800));
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.spinning) _c.repeat();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncSpin();
   }
 
   @override
   void didUpdateWidget(_SpinningIcon old) {
     super.didUpdateWidget(old);
-    if (widget.spinning && !_c.isAnimating) {
+    _syncSpin();
+  }
+
+  void _syncSpin() {
+    final spin = !MediaQuery.disableAnimationsOf(context) && widget.spinning;
+    if (spin && !_c.isAnimating) {
       _c.repeat();
-    } else if (!widget.spinning && _c.isAnimating) {
+    } else if (!spin && _c.isAnimating) {
       _c.stop();
       _c.value = 0;
     }
@@ -1800,8 +1851,9 @@ class _SpinningIconState extends State<_SpinningIcon>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.spinning)
+    if (!widget.spinning) {
       return Icon(widget.icon, size: widget.size, color: widget.color);
+    }
     return RotationTransition(
       turns: _c,
       child: Icon(widget.icon, size: widget.size, color: widget.color),
