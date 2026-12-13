@@ -110,7 +110,7 @@ func (m *Manager) StartContext(ctx context.Context) error {
 	return m.startLocked(ctx)
 }
 
-func (m *Manager) startLocked(ctx context.Context) error {
+func (m *Manager) startLocked(startCtx context.Context) error {
 	m.mu.Lock()
 	if m.run != nil && m.status == StatusRunning {
 		m.mu.Unlock()
@@ -118,7 +118,13 @@ func (m *Manager) startLocked(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(ctx)
+	// The child must OUTLIVE ctx: ctx bounds only the connect
+	// attempt (its cancel fires when connectLocked returns), so
+	// CommandContext(ctx) killed the core the moment a successful
+	// connect returned — state said connected, mixed inbound dead.
+	// Detach the process lifetime; ctx cancellation during the
+	// readiness wait below still kills the half-started child.
+	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, m.Config.Binary, m.Config.Args...)
 	if attr := deathSignal(); attr != nil {
 		cmd.SysProcAttr = attr
@@ -168,9 +174,9 @@ func (m *Manager) startLocked(ctx context.Context) error {
 	deadline := time.Now().Add(m.Config.StartupTimeout)
 	for {
 		select {
-		case <-ctx.Done():
+		case <-startCtx.Done():
 			m.killLocked(run)
-			return fmt.Errorf("core start cancelled: %w", ctx.Err())
+			return fmt.Errorf("core start cancelled: %w", startCtx.Err())
 		default:
 		}
 		// Exit check BEFORE the readiness probe: a stale/foreign
