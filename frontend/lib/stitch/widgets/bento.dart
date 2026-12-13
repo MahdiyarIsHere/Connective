@@ -7,12 +7,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../theme.dart';
 import 'common.dart';
 
-/// Bento customize v2 from code1.html script 1 (initBentoCustomize):
-/// STORAGE_KEY 'connective-bento-layout-v1', DEFAULT_ORDER
-/// ['connection','traffic','subscription','servers'], COLS=12, MINSPAN=3,
-/// squeeze-resize, live drop preview, cancel-safe drag, hidden panels,
-/// column guides, size badges. Persistence uses shared_preferences with the
-/// same key and JSON shape {order, spans, heights, hidden} as localStorage.
+/// Bento customize: panel order/spans/heights/hidden persisted with
+/// shared_preferences under 'connective-bento-layout-v1' as JSON
+/// {order, spans, heights, hidden}. Layouts saved before the
+/// 'subscription' (quick-switch) panel was removed migrate on load:
+/// the unknown id is dropped and short rows are stretched to fill.
 
 class BentoItemState {
   final String id;
@@ -37,12 +36,7 @@ class BentoItemState {
 
 class BentoController extends ChangeNotifier {
   static const storageKey = 'connective-bento-layout-v1';
-  static const defaultOrder = [
-    'connection',
-    'traffic',
-    'subscription',
-    'servers'
-  ];
+  static const defaultOrder = ['connection', 'traffic', 'servers'];
   static const cols = 12;
   static const minSpan = 3;
 
@@ -223,6 +217,13 @@ class BentoController extends ChangeNotifier {
         for (final id in hidden) {
           map[id]?.hidden = true;
         }
+      }
+      // One-time migration for layouts saved while the quick-switch
+      // 'subscription' panel existed: it is dropped above (unknown
+      // id), so stretch short rows (e.g. Servers alone at its old
+      // 7-col span) back to full width instead of leaving a gap.
+      if (order is List && order.contains('subscription')) {
+        normalize(visible);
       }
       notifyListeners();
     } catch (_) {}

@@ -40,7 +40,7 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 250));
     }
     // Deterministic latencies (see design_system_test): measured
-    // loopback values flip quick-switch order/labels between runs.
+    // loopback values flip server-row latency labels between runs.
     store.servers = [
       for (final s in store.servers)
         s.copyWith(latencyMs: s.name == 'T2' ? 45 : 23),

@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'lab.dart';
 
 /// Stitch dashboard coverage: the generated bento cockpit (dial connect,
-/// subscription card, quick switch, servers panel) against the REAL
+/// servers panel) against the REAL
 /// backend via the live adapter. Same harness rules as app_test.dart:
 /// boot in setUp, every backend/store call in tester.runAsync, bounded
 /// pump(). The page scrolls (SingleChildScrollView, key `dash-scroll`);
@@ -319,20 +319,23 @@ void main() {
     await seedLab(tester);
     await settle(tester);
 
-    // Before filtering T2 shows twice: quick-switch card + server row.
+    // Before filtering T2 shows once, in its server row (there is no
+    // quick-switch/suggestion card duplicating it).
     await see(tester, find.text('T2'));
-    expect(find.text('T2'), findsNWidgets(2));
+    expect(find.text('T2'), findsOneWidget);
+    expect(find.text('Quick Switch · Fastest'), findsNothing);
+    expect(find.text('One-click connect'), findsNothing);
 
-    // Search narrows the server rows (quick cards stay).
+    // Search narrows the server rows; nothing else resurfaces T2.
     await see(tester, find.byKey(const Key('dash-search')));
     await tester.enterText(find.byKey(const Key('dash-search')), 'T1');
     await settle(tester);
     expect(find.text('T1'), findsWidgets);
-    expect(find.text('T2'), findsOneWidget);
+    expect(find.text('T2'), findsNothing);
     await tester.enterText(find.byKey(const Key('dash-search')), '');
     await settle(tester);
     await see(tester, find.text('T2'));
-    expect(find.text('T2'), findsNWidgets(2));
+    expect(find.text('T2'), findsOneWidget);
 
     // Ping All drives the real latency test.
     await see(tester, find.text('Ping All'));
@@ -377,11 +380,10 @@ void main() {
     expect(find.byTooltip('Delete subscription'), findsOneWidget);
     await see(tester, find.text('T1'));
     final expandedCount = find.text('T1').evaluate().length;
-    expect(expandedCount, greaterThanOrEqualTo(2),
-        reason: 'quick-switch card + server row both show T1');
+    expect(expandedCount, greaterThanOrEqualTo(1),
+        reason: 'the server row shows T1 (no quick-switch duplicate)');
 
-    // Tapping the header collapses the section: the server row goes,
-    // the quick-switch card stays.
+    // Tapping the header collapses the section: the server row goes.
     await tester.tap(header);
     await settle(tester);
     expect(find.text('T1').evaluate().length, expandedCount - 1);

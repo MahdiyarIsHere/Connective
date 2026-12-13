@@ -38,16 +38,6 @@ class _Server {
   String get msText => offline || ms < 0 ? '---' : '$ms ms';
 }
 
-class _QuickNode {
-  final String name;
-  final String ms;
-  final String flag;
-  final String id;
-  final String protocol;
-  const _QuickNode(this.name, this.ms, this.flag,
-      {this.id = '', this.protocol = 'VLESS / REALITY'});
-}
-
 /// One collapsible subscription section in the merged Servers panel.
 class _SubSection {
   final String id; // subscription id; '__manual__' / '__demo__' buckets
@@ -65,13 +55,6 @@ class _SubSection {
     this.manual = false,
   });
 }
-
-const _quickNodes = [
-  _QuickNode('Turkey-1', '23 ms', 'tr'),
-  _QuickNode('Turkey-2', '23 ms', 'tr'),
-  _QuickNode('Germany-5', '24 ms', 'de'),
-  _QuickNode('Germany-6', '25 ms', 'de'),
-];
 
 /// code1.html — Connective Dashboard (bento cockpit).
 class DashboardPage extends StatefulWidget {
@@ -96,7 +79,6 @@ class _DashboardPageState extends State<DashboardPage> {
   final Map<String, GlobalKey> _panelKeys = {
     'connection': GlobalKey(),
     'traffic': GlobalKey(),
-    'subscription': GlobalKey(),
     'servers': GlobalKey(),
   };
 
@@ -111,13 +93,11 @@ class _DashboardPageState extends State<DashboardPage> {
         title: 'Live Traffic',
         defaultSpan: 7,
         defaultHeight: 384),
+    // No suggestion/quick-switch panel: manual selection lives in the
+    // Servers panel (subscriptions + manual servers). Servers takes
+    // the full second row.
     BentoItemState(
-        id: 'subscription',
-        title: 'Subscription',
-        defaultSpan: 5,
-        defaultHeight: 392),
-    BentoItemState(
-        id: 'servers', title: 'Servers', defaultSpan: 7, defaultHeight: 432),
+        id: 'servers', title: 'Servers', defaultSpan: 12, defaultHeight: 432),
   ]);
 
   // live traffic stats (initial HTML values)
@@ -169,24 +149,6 @@ class _DashboardPageState extends State<DashboardPage> {
             id: r.id,
             protocol: r.protocolLine,
             subscriptionId: r.subscriptionId),
-    ];
-  }
-
-  /// Quick-switch nodes: fastest healthy live servers (untested last,
-  /// shown as '---'), demo list otherwise.
-  List<_QuickNode> get _quickNodesNow {
-    final live = s.liveServers;
-    if (live == null) return _quickNodes;
-    final usable = live.where((r) => !r.offline).toList()
-      ..sort((a, b) {
-        final am = a.ms < 0 ? 1 << 30 : a.ms;
-        final bm = b.ms < 0 ? 1 << 30 : b.ms;
-        return am.compareTo(bm);
-      });
-    return [
-      for (final r in usable.take(4))
-        _QuickNode(r.name, r.msText, r.flag,
-            id: r.id, protocol: r.protocolLine),
     ];
   }
 
@@ -512,7 +474,6 @@ class _DashboardPageState extends State<DashboardPage> {
                             builders: {
                               'connection': (_) => _connectionPanel(),
                               'traffic': (_) => _trafficPanel(),
-                              'subscription': (_) => _subscriptionPanel(),
                               'servers': (_) => _serversPanel(),
                             },
                           ),
@@ -1241,147 +1202,6 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
         ],
       ),
-    );
-  }
-
-  // -------------------------------------------------------------- subscription
-  // Quick Switch only now: subscription management (collapsible
-  // sections with per-sub Update/Test/Delete) lives in the merged
-  // Servers panel; this cell keeps the one-click fastest servers.
-  Widget _subscriptionPanel() {
-    return _panelWithKey(
-      'subscription',
-      Panel(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text('Quick Switch · Fastest',
-                          style: T.titleMd(color: C.onSurface)),
-                    ),
-                    const SizedBox(width: C.sm),
-                    Flexible(
-                      child: Text('One-click connect',
-                          style: T.bodySm(color: C.onSurfaceVariant),
-                          textAlign: TextAlign.end),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: C.sm),
-                _quickGrid(),
-              ],
-            ),
-            Text(
-                'Subscriptions live in the Servers panel — expand one to see its servers.',
-                style: T.bodySm(color: C.onSurfaceVariant)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _quickGrid() {
-    final nodes = _quickNodesNow;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final perRow = ((constraints.maxWidth + C.sm) ~/ 158).clamp(1, 4);
-        final rows = <Widget>[];
-        for (var i = 0; i < nodes.length; i += perRow) {
-          final slice = nodes.sublist(i, math.min(i + perRow, nodes.length));
-          rows.add(Row(
-            children: [
-              for (final q in slice) ...[
-                Expanded(child: _quickCard(q)),
-                if (q != slice.last) const SizedBox(width: C.sm),
-              ],
-            ],
-          ));
-        }
-        return Column(children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) const SizedBox(height: C.sm),
-            rows[i]
-          ]
-        ]);
-      },
-    );
-  }
-
-  Widget _quickCard(_QuickNode q) {
-    // Identity by id when rows carry ids (live); name fallback only
-    // for demo rows (id '').
-    final selected = q.id.isNotEmpty
-        ? q.id == s.activeServerId
-        : s.activeNode == q.name;
-    return HoverBuilder(
-      builder: (context, hovered) {
-        return GestureDetector(
-          onTap: () => _switchToNode(q.name, q.ms, q.flag, id: q.id),
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: AnimatedContainer(
-              duration: C.stateChange,
-              curve: C.easeStateChange,
-              padding: const EdgeInsets.all(C.md),
-              decoration: BoxDecoration(
-                color: selected
-                    ? C.surfaceContainerHigh.withValues(alpha: 0.95)
-                    : C.surfaceContainer
-                        .withValues(alpha: hovered ? 0.85 : 0.75),
-                borderRadius: BorderRadius.circular(C.rDefault),
-                border: Border.all(
-                    color: selected
-                        ? C.tertiary.withValues(alpha: 0.50)
-                        : (hovered
-                            ? C.primary.withValues(alpha: 0.6)
-                            : C.onSurfaceA(0.10))),
-                boxShadow: selected
-                    ? const [
-                        BoxShadow(
-                            color: Color(0xB3000000),
-                            blurRadius: 24,
-                            offset: Offset(0, 10),
-                            spreadRadius: -4),
-                      ]
-                    : const [
-                        BoxShadow(
-                            color: Color(0x8C000000),
-                            blurRadius: 16,
-                            offset: Offset(0, 6),
-                            spreadRadius: -6)
-                      ],
-                // border-t lighter (approx via top highlight handled by panel order)
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      FlagView(code: q.flag, width: 20),
-                      const SizedBox(width: C.sm),
-                      Expanded(
-                          child: Text(q.name,
-                              style: T.titleMd(color: C.onSurface),
-                              overflow: TextOverflow.ellipsis)),
-                      Text(q.ms, style: T.monoSm(color: C.tertiary)),
-                    ],
-                  ),
-                  const SizedBox(height: C.xs),
-                  Text(q.protocol, style: T.monoSm(color: C.onSurfaceVariant)),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 

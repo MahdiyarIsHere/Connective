@@ -84,7 +84,7 @@ void main() {
     }
     store.foreignTun = [];
     // Deterministic latencies: measured loopback values vary per run
-    // and flip quick-switch card order/labels between captures.
+    // and flip server-row latency labels between captures.
     store.servers = [
       for (final s in store.servers)
         s.copyWith(latencyMs: s.name == 'T2' ? 45 : 23),
