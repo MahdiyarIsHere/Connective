@@ -73,19 +73,30 @@ func TestLiveDaemonPid(t *testing.T) {
 	if got := liveDaemonPid(sock); got != 0 {
 		t.Fatalf("no pidfile: got %d, want 0", got)
 	}
-	// Garbage pidfile.
-	if err := os.WriteFile(pidfile, []byte("not-a-pid"), 0o600); err != nil {
-		t.Fatal(err)
+	// Garbage pidfile, plus the shapes that must never reach the
+	// process probe: empty, zero/negative (kill(-1, 0) would probe
+	// a whole process group), trailing junk, and an overflowing
+	// number.
+	for _, raw := range []string{"not-a-pid", "", "0", "-1", "12x", "99999999999999999999999"} {
+		if err := os.WriteFile(pidfile, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := liveDaemonPid(sock); got != 0 {
+			t.Fatalf("pidfile %q: got %d, want 0", raw, got)
+		}
 	}
+	// A stale pidfile naming THIS process (PID reuse handed the new
+	// daemon its predecessor's pid) must not refuse its own start.
+	writePid(os.Getpid())
 	if got := liveDaemonPid(sock); got != 0 {
-		t.Fatalf("garbage pidfile: got %d, want 0", got)
+		t.Fatalf("self pidfile: got %d, want 0", got)
 	}
 
-	spawnNamed := func(name string) *exec.Cmd {
+	spawnArgv0 := func(argv0, name string) *exec.Cmd {
 		cmd := exec.Command(self)
 		// argv[0] is what /proc/<pid>/cmdline (and liveDaemonPid)
 		// sees; the binary actually exec'd is this test binary.
-		cmd.Args = []string{filepath.Join(dir, name)}
+		cmd.Args = []string{argv0}
 		cmd.Env = append(os.Environ(), "CONNECTIVED_TEST_HELPER_SLEEP=1")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -113,6 +124,9 @@ func TestLiveDaemonPid(t *testing.T) {
 		t.Fatalf("helper %q cmdline never settled, cmdline=%q", name, raw)
 		return cmd
 	}
+	spawnNamed := func(name string) *exec.Cmd {
+		return spawnArgv0(filepath.Join(dir, name), name)
+	}
 
 	// Live process under a foreign name (PID-reuse shape): ignored.
 	foreign := spawnNamed("some-editor")
@@ -122,11 +136,32 @@ func TestLiveDaemonPid(t *testing.T) {
 	}
 
 	// Lookalike names containing "connectived" must NOT qualify
-	// (the old substring match accepted them after PID reuse).
-	lookalike := spawnNamed("malware-connectived")
-	writePid(lookalike.Process.Pid)
-	if got := liveDaemonPid(sock); got != 0 {
-		t.Fatalf("lookalike argv0: got %d, want 0", got)
+	// (the old substring match accepted them after PID reuse) —
+	// prefixed, suffixed, and the log-file shape an editor argv[0]
+	// path can carry.
+	for _, name := range []string{"malware-connectived", "connectived-evil", "connectived.log"} {
+		lookalike := spawnNamed(name)
+		writePid(lookalike.Process.Pid)
+		if got := liveDaemonPid(sock); got != 0 {
+			t.Fatalf("lookalike argv0 %q: got %d, want 0", name, got)
+		}
+	}
+
+	// The shipped Windows name and a case variant (the basename
+	// compare lowercases, matching the UI-side daemonNameMatches)
+	// DO qualify, as does a bare argv[0] with no directory (a
+	// PATH-launched daemon).
+	for _, name := range []string{"connectived.exe", "CONNECTIVED"} {
+		helper := spawnNamed(name)
+		writePid(helper.Process.Pid)
+		if got := liveDaemonPid(sock); got != helper.Process.Pid {
+			t.Fatalf("argv0 %q: got %d, want %d", name, got, helper.Process.Pid)
+		}
+	}
+	bare := spawnArgv0("connectived", "connectived")
+	writePid(bare.Process.Pid)
+	if got := liveDaemonPid(sock); got != bare.Process.Pid {
+		t.Fatalf("bare argv0: got %d, want %d", got, bare.Process.Pid)
 	}
 
 	// Live connectived-shaped process: recognised. (/proc cmdline is
@@ -149,12 +184,40 @@ func TestLiveDaemonPid(t *testing.T) {
 		t.Fatalf("live connectived: got %d, want %d, cmdline=%q", got, daemon.Process.Pid, raw)
 	}
 
+	// A pidfile with surrounding whitespace/newline (hand-written or
+	// shell-redirected) still names the live daemon.
+	if err := os.WriteFile(pidfile, []byte("  "+strconv.Itoa(daemon.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := liveDaemonPid(sock); got != daemon.Process.Pid {
+		t.Fatalf("whitespace pidfile: got %d, want %d", got, daemon.Process.Pid)
+	}
+
 	// Dead daemon PID (stale pidfile): ignored.
 	_ = daemon.Process.Kill()
 	_ = daemon.Wait()
 	if got := liveDaemonPid(sock); got != 0 {
 		t.Fatalf("dead pid: got %d, want 0", got)
 	}
+
+	// Zombie daemon (killed but not yet reaped — the detached-child
+	// shape): kill(pid, 0) still succeeds on it, so only the empty
+	// /proc cmdline keeps a stale pidfile from refusing every new
+	// daemon until the parent reaps. Poll: the kill lands async.
+	zombie := spawnNamed("connectived")
+	writePid(zombie.Process.Pid)
+	if got := liveDaemonPid(sock); got != zombie.Process.Pid {
+		t.Fatalf("pre-zombie live connectived: got %d, want %d", got, zombie.Process.Pid)
+	}
+	_ = zombie.Process.Kill()
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) && liveDaemonPid(sock) != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := liveDaemonPid(sock); got != 0 {
+		t.Fatalf("zombie pid: got %d, want 0", got)
+	}
+	_ = zombie.Wait()
 }
 
 func TestWriteSecretFileEnforces600(t *testing.T) {
