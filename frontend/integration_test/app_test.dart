@@ -198,7 +198,7 @@ void main() {
     expect(store.servers.any((s) => s.latencyMs >= 0), isTrue, reason: 'connect-diag latency ${store.servers.map((s) => s.latencyMs)}');
 
     // Connect through the REAL dashboard button.
-    await tester.tap(find.text('Dashboard').first);
+    await tester.ensureVisible(find.byKey(const Key('connect-button')));
     await settle(tester);
     await tester
         .tap(find.byKey(const Key('connect-button')));
@@ -240,7 +240,7 @@ void main() {
     await settle(tester);
 
     // Disconnect through the REAL button; cleanup verified below.
-    await tester.tap(find.text('Dashboard').first);
+    await tester.ensureVisible(find.byKey(const Key('connect-button')));
     await settle(tester);
     await tester.tap(find.byKey(const Key('connect-button')));
     var off = false;

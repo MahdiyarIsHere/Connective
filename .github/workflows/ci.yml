@@ -109,11 +109,8 @@ jobs:
           # details after it were eating the whole budget.
           # ONLY diag: annotation cap keeps the LAST ~10, names
           # after diag pushed it out entirely (verified).
-          grep -E 'connect-diag|Expected:|Actual:|Which:|Timer is still|overflowed by|EXCEPTION' /tmp/flutter-test.log | head -5 | while IFS= read -r line; do
+          grep -E 'connect-diag|The test description was: [a-z]|Timer is still|overflowed by' /tmp/flutter-test.log | head -8 | while IFS= read -r line; do
             echo "::error::frontend detail: $line"
-          done
-          grep -A1 'The test description was:' /tmp/flutter-test.log | grep -v '^--$' | head -3 | while IFS= read -r line; do
-            echo "::error::frontend failed: $line"
           done
           true
       # Compile the Linux runner on every push: a broken CMake/runner
