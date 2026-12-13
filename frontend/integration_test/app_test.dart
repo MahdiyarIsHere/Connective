@@ -220,17 +220,11 @@ void main() {
     await store.refreshLogs();
     final diagLines = [
       for (final e in store.logs)
-        if (e.message.contains('degraded') ||
-            e.message.contains('verification') ||
-            e.message.contains('sysproxy') ||
-            e.message.contains('core:'))
-          e.message.length > 220
-              ? e.message.substring(0, 220)
-              : e.message,
+        e.message.length > 160 ? e.message.substring(0, 160) : e.message,
     ];
     expect(code, 204,
         reason:
-            'connect-diag curl state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(3).join(' | ')}');
+            'connect-diag curl state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(5).join(' | ')}');
     await tester.pump(const Duration(seconds: 3));
     await settle(tester);
     expect(store.stats.downTotal, greaterThan(0));
