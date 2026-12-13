@@ -51,16 +51,25 @@ func (s *Stub) Active() (bool, error) { return s.active, nil }
 
 type snapshotFile struct {
 	Values map[string]string `json:"values"`
+	// Complete means Values is the whole pending set: a key absent
+	// from Values needs no restore. Snapshots written before this
+	// field existed (and a fresh Apply whose snapshot reads failed
+	// for some keys) are incomplete — absent keys there mean "no
+	// previous value", so Restore must reset them to defaults.
+	// A partial Restore failure rewrites the snapshot Complete with
+	// only the failed keys, so a retry can never reset a key it
+	// already restored back to its default.
+	Complete bool `json:"complete,omitempty"`
 }
 
 // saveSnapshot persists the pre-Apply values (0600; they are the
 // user's proxy config, not secrets, but keep them owner-only like
 // the rest of the daemon state).
-func saveSnapshot(path string, values map[string]string) error {
+func saveSnapshot(path string, values map[string]string, complete bool) error {
 	if path == "" {
 		return nil
 	}
-	raw, err := json.Marshal(snapshotFile{Values: values})
+	raw, err := json.Marshal(snapshotFile{Values: values, Complete: complete})
 	if err != nil {
 		return err
 	}
@@ -68,18 +77,23 @@ func saveSnapshot(path string, values map[string]string) error {
 }
 
 func loadSnapshot(path string) (map[string]string, bool) {
+	values, _, ok := loadSnapshotState(path)
+	return values, ok
+}
+
+func loadSnapshotState(path string) (values map[string]string, complete bool, ok bool) {
 	if path == "" {
-		return nil, false
+		return nil, false, false
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	var f snapshotFile
 	if err := json.Unmarshal(raw, &f); err != nil || len(f.Values) == 0 {
-		return nil, false
+		return nil, false, false
 	}
-	return f.Values, true
+	return f.Values, f.Complete, true
 }
 
 func clearSnapshot(path string) {

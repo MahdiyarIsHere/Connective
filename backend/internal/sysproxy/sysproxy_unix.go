@@ -25,7 +25,10 @@ type GSettingsManager struct {
 	runner    platform.Runner
 	StatePath string
 	prev      map[string]string
-	active    bool
+	// prevComplete: prev is the whole pending-restore set (see
+	// snapshotFile.Complete); absent keys need no restore.
+	prevComplete bool
+	active       bool
 }
 
 const (
@@ -100,20 +103,47 @@ func (m *GSettingsManager) Apply(c Config) error {
 	if m.prev == nil {
 		m.prev = map[string]string{}
 	}
-	for _, k := range gsKeys {
-		if v, ok := m.get(k); ok {
-			if _, seen := m.prev[gsID(k)]; !seen {
+	wasActive := m.active
+	hadPrev := len(m.prev) > 0
+	persistedVals, persistedComplete, persisted := loadSnapshotState(m.StatePath)
+	// A persisted snapshot while inactive is crash recovery pending:
+	// it holds the true originals, while the live gsettings values
+	// are our own stranded applied values. Adopt it before reading
+	// anything, or Restore would "restore" the applied values and
+	// strand the proxy on disconnect.
+	adopted := false
+	if !wasActive && persisted {
+		m.prev = persistedVals
+		m.prevComplete = persistedComplete
+		adopted = true
+	}
+	// Fill unseen keys from live values only for a fresh snapshot or
+	// a complete pending-restore set (absent keys there were already
+	// restored, so live == original). An incomplete legacy snapshot
+	// must keep absent = default: live values may be our applied
+	// ones, and recording them would strand the proxy.
+	if (!adopted && (!hadPrev || m.prevComplete)) || (adopted && persistedComplete) {
+		for _, k := range gsKeys {
+			if _, seen := m.prev[gsID(k)]; seen {
+				continue
+			}
+			if v, ok := m.get(k); ok {
 				m.prev[gsID(k)] = v
+			} else {
+				// No readable previous value: the schema default
+				// is what Restore must return this key to. Record
+				// it explicitly so the snapshot is complete.
+				m.prev[gsID(k)] = k.def
 			}
 		}
+		m.prevComplete = true
 	}
-	if _, persisted := loadSnapshot(m.StatePath); !persisted {
-		if err := saveSnapshot(m.StatePath, m.prev); err != nil {
+	// An adopted complete pending set was just expanded with the
+	// live (already-restored) values of its absent keys, so the
+	// file must be rewritten to match before we re-apply over them.
+	if !persisted || (adopted && persistedComplete) {
+		if err := saveSnapshot(m.StatePath, m.prev, m.prevComplete); err != nil {
 			return fmt.Errorf("sysproxy: persist snapshot: %w", err)
-		}
-	} else if len(m.prev) == 0 {
-		if vals, ok := loadSnapshot(m.StatePath); ok {
-			m.prev = vals
 		}
 	}
 	host := fmt.Sprintf("'%s'", c.Host)
@@ -139,14 +169,23 @@ func (m *GSettingsManager) Apply(c Config) error {
 	applied := 0
 	for _, s := range steps {
 		if err := set(s.schema, s.key, s.value); err != nil {
-			if applied == 0 {
+			if applied == 0 && !wasActive && !hadPrev {
 				// No backend at all (headless/CI, no gsettings
-				// schema): nothing was changed, so no snapshot
-				// may survive — Restore would otherwise try to
-				// write defaults through the same dead backend
-				// and fail disconnect cleanup.
+				// schema): nothing was changed by this Apply, so
+				// no fresh snapshot may survive — Restore would
+				// otherwise try to write defaults through the
+				// same dead backend and fail disconnect cleanup.
+				// A pre-existing persisted snapshot is NOT ours
+				// to drop, though: it is crash recovery for a
+				// session that really did change the proxy, so
+				// keep the file and let Restore adopt it. An
+				// already-active session likewise keeps its
+				// snapshot (handled by wasActive above).
 				m.prev = map[string]string{}
-				clearSnapshot(m.StatePath)
+				m.prevComplete = false
+				if !persisted {
+					clearSnapshot(m.StatePath)
+				}
 			}
 			return err
 		}
@@ -161,35 +200,47 @@ func (m *GSettingsManager) Apply(c Config) error {
 // retained for retry, mirroring the Windows manager.
 func (m *GSettingsManager) Restore() error {
 	if !m.active && len(m.prev) == 0 {
-		if vals, ok := loadSnapshot(m.StatePath); ok {
+		if vals, complete, ok := loadSnapshotState(m.StatePath); ok {
 			m.prev = vals
+			m.prevComplete = complete
 			m.active = true
 		}
 	}
 	if !m.active && len(m.prev) == 0 {
 		return nil
 	}
+	if m.prev == nil {
+		m.prev = map[string]string{}
+	}
 	var firstErr error
 	for _, k := range gsKeys {
 		v, had := m.prev[gsID(k)]
 		if !had {
+			if m.prevComplete {
+				continue // already restored / never pending
+			}
 			v = k.def
 		}
 		if err := m.set(k, v); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			// Retain explicitly (incl. default resets) so the
+			// trimmed snapshot below is the exact pending set.
+			m.prev[gsID(k)] = v
 			continue
 		}
 		delete(m.prev, gsID(k))
 	}
 	if firstErr != nil {
 		m.active = len(m.prev) > 0
-		_ = saveSnapshot(m.StatePath, m.prev)
+		m.prevComplete = true
+		_ = saveSnapshot(m.StatePath, m.prev, true)
 		return firstErr
 	}
 	m.active = false
 	m.prev = map[string]string{}
+	m.prevComplete = false
 	clearSnapshot(m.StatePath)
 	return nil
 }
