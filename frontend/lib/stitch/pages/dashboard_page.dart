@@ -87,7 +87,7 @@ class _DashboardPageState extends State<DashboardPage> {
         id: 'connection',
         title: 'Connection',
         defaultSpan: 5,
-        defaultHeight: 310),
+        defaultHeight: 384),
     BentoItemState(
         id: 'traffic',
         title: 'Live Traffic',
@@ -348,8 +348,8 @@ class _DashboardPageState extends State<DashboardPage> {
         _SubSection(
           id: '__demo__',
           name: s.liveSubscription?.name ?? 'شلنگگ',
-          detail: s.liveSubscription?.detail ??
-              '18 servers · Expires Jan 9, 2027',
+          detail:
+              s.liveSubscription?.detail ?? '18 servers · Expires Jan 9, 2027',
           badge: s.liveSubscription?.badgeLetter ?? 'ش',
           servers: all,
         ),
@@ -420,7 +420,9 @@ class _DashboardPageState extends State<DashboardPage> {
 
   void _toggleSection(_SubSection sec, List<_SubSection> sections) {
     setState(() {
-      final set = {...(_expandedSubs ?? {_defaultExpandedId(sections)})};
+      final set = {
+        ...(_expandedSubs ?? {_defaultExpandedId(sections)})
+      };
       if (!set.remove(sec.id)) set.add(sec.id);
       _expandedSubs = set;
     });
@@ -616,23 +618,23 @@ class _DashboardPageState extends State<DashboardPage> {
             child: Tooltip(
               message: 'Show panel',
               child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: C.sm, vertical: C.xs),
-              decoration: BoxDecoration(
-                color: C.surfaceContainerHigh.withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(9999),
-                border: Border.all(color: C.primary.withValues(alpha: 0.40)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.visibility_outlined,
-                      size: 13, color: C.primary),
-                  const SizedBox(width: 4),
-                  Text(b.title, style: T.labelSm(color: C.primary)),
-                ],
-              ),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: C.sm, vertical: C.xs),
+                decoration: BoxDecoration(
+                  color: C.surfaceContainerHigh.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(9999),
+                  border: Border.all(color: C.primary.withValues(alpha: 0.40)),
                 ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.visibility_outlined,
+                        size: 13, color: C.primary),
+                    const SizedBox(width: 4),
+                    Text(b.title, style: T.labelSm(color: C.primary)),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -1051,8 +1053,8 @@ class _DashboardPageState extends State<DashboardPage> {
                     ),
                     const SizedBox(width: C.sm),
                     Container(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: C.sm, vertical: 2),
                       decoration: BoxDecoration(
                         color: s.isConnected
                             ? C.tertiaryContainer.withValues(alpha: 0.20)
@@ -1095,7 +1097,7 @@ class _DashboardPageState extends State<DashboardPage> {
             const SizedBox(height: C.md),
             _statCards(),
             const SizedBox(height: C.md),
-            _chartBox(),
+            Expanded(child: _chartBox()),
           ],
         ),
       ),
@@ -1148,7 +1150,7 @@ class _DashboardPageState extends State<DashboardPage> {
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
-        final perRow = ((constraints.maxWidth + C.sm) ~/ 120).clamp(1, 4);
+        final perRow = constraints.maxWidth >= 480 ? 4 : 2;
         final rows = <Widget>[];
         for (var i = 0; i < cards.length; i += perRow) {
           final slice = cards.sublist(i, math.min(i + perRow, cards.length));
@@ -1200,7 +1202,7 @@ class _DashboardPageState extends State<DashboardPage> {
         : const ['13:19:44', '13:20:04', '13:20:23', '13:20:43'];
     return Container(
       key: const Key('dash-chart-box'),
-      height: 176,
+
       // Nothing (lines, labels, tooltip) may paint outside the card.
       clipBehavior: Clip.antiAlias,
       padding:
@@ -1214,8 +1216,7 @@ class _DashboardPageState extends State<DashboardPage> {
         builder: (context, constraints) {
           final plotWidth = constraints.maxWidth - axisWidth - C.sm;
           // ~62px per HH:mm:ss label; drop middle labels when narrow.
-          final maxLabels =
-              (plotWidth / 62).floor().clamp(1, labels.length);
+          final maxLabels = (plotWidth / 62).floor().clamp(1, labels.length);
           final shown = _pickTimeLabels(labels, maxLabels);
           return Column(
             children: [
@@ -1264,8 +1265,7 @@ class _DashboardPageState extends State<DashboardPage> {
                           child: Text(shown[i],
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style:
-                                  T.monoSm(color: C.onSurfaceVariant)),
+                              style: T.monoSm(color: C.onSurfaceVariant)),
                         ),
                       ),
                   ],
@@ -1302,7 +1302,9 @@ class _DashboardPageState extends State<DashboardPage> {
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: hovered
-                      ? (danger ? C.error.withValues(alpha: 0.6) : C.primary.withValues(alpha: 0.6))
+                      ? (danger
+                          ? C.error.withValues(alpha: 0.6)
+                          : C.primary.withValues(alpha: 0.6))
                       : C.onSurfaceA(0.15),
                 ),
               ),
@@ -1324,7 +1326,8 @@ class _DashboardPageState extends State<DashboardPage> {
   /// Collapsible subscription header for the merged Servers panel:
   /// tap anywhere toggles expansion; Update / Test all / Delete sit
   /// beside the name and never toggle (inner detectors win the arena).
-  Widget _subHeader(_SubSection sec, List<_SubSection> sections, bool expanded) {
+  Widget _subHeader(
+      _SubSection sec, List<_SubSection> sections, bool expanded) {
     final syncing =
         sec.manual ? false : (s.isLive ? s.syncingSubscription : _syncSpinning);
     final testing = s.isLive ? s.testingServers : _pingSpinning;
@@ -1337,10 +1340,11 @@ class _DashboardPageState extends State<DashboardPage> {
           child: AnimatedContainer(
             duration: C.stateChange,
             curve: C.easeStateChange,
-            padding: const EdgeInsets.symmetric(
-                horizontal: C.md, vertical: C.sm),
+            padding:
+                const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
             decoration: BoxDecoration(
-              color: C.surfaceContainer.withValues(alpha: hovered ? 0.85 : 0.60),
+              color:
+                  C.surfaceContainer.withValues(alpha: hovered ? 0.85 : 0.60),
               borderRadius: BorderRadius.circular(C.rDefault),
               border: Border.all(
                   color: hovered
@@ -1358,8 +1362,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     border: Border.all(color: C.onSurfaceA(0.15)),
                   ),
                   alignment: Alignment.center,
-                  child: Text(sec.badge,
-                      style: T.titleMd(color: C.primary)),
+                  child: Text(sec.badge, style: T.titleMd(color: C.primary)),
                 ),
                 const SizedBox(width: C.sm),
                 Expanded(
@@ -1458,8 +1461,8 @@ class _DashboardPageState extends State<DashboardPage> {
         out.add(const SizedBox(height: C.sm));
         if (visible.isEmpty) {
           out.add(Padding(
-            padding: const EdgeInsets.symmetric(
-                horizontal: C.md, vertical: C.sm),
+            padding:
+                const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
             child: Text('No servers in this subscription yet',
                 style: T.monoSm(color: C.onSurfaceVariant)),
           ));
@@ -1695,8 +1698,7 @@ class _DashboardPageState extends State<DashboardPage> {
     final isActive = srv.id.isNotEmpty
         ? srv.id == s.activeServerId
         : srv.name == s.activeNode;
-    final selected =
-        isActive && !srv.offline && (s.isConnected || !s.isLive);
+    final selected = isActive && !srv.offline && (s.isConnected || !s.isLive);
     return HoverBuilder(
       builder: (context, hovered) {
         return GestureDetector(

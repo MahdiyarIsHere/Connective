@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme.dart';
@@ -17,7 +18,7 @@ class BentoItemState {
   final int defaultSpan;
   final double defaultHeight;
   int span;
-  double? height; // minHeight px (220..680 when set)
+  double? height; // preferred height, bounded per panel
   bool hidden;
   BentoItemState(
       {required this.id,
@@ -40,6 +41,7 @@ class BentoController extends ChangeNotifier {
 
   final List<BentoItemState> items;
   bool customizing = false;
+  Future<void> _saveQueue = Future<void>.value();
 
   /// robotReact('drop'|'resize')
   ValueChanged<String>? onRobotReact;
@@ -52,15 +54,25 @@ class BentoController extends ChangeNotifier {
 
   int spanOf(BentoItemState b) => b.span.clamp(minSpan, cols);
 
+  double minHeightOf(BentoItemState b) => switch (b.id) {
+        'traffic' => 340,
+        'servers' => 300,
+        _ => 296,
+      };
+
   /// Public notify for grid/handle code.
   void poke() => notifyListeners();
+
+  bool get _isDefault => items.length == defaultOrder.length &&
+      items.indexed.every((entry) => entry.$2.id == defaultOrder[entry.$1] &&
+          !entry.$2.hidden && entry.$2.height == null && entry.$2.span == entry.$2.defaultSpan);
 
   void setCustomizing(bool v) {
     customizing = v;
     // Leaving customize mode persists whatever the controls changed
     // (each control also saves on its own, so Done is a safety net,
     // never the only save).
-    if (!v) saveLayout();
+    if (!v && !_isDefault) saveLayout();
     notifyListeners();
   }
 
@@ -81,7 +93,18 @@ class BentoController extends ChangeNotifier {
   }
 
   void setHeight(BentoItemState b, double px) {
-    b.height = px.clamp(220, 680).roundToDouble();
+    b.height = px.clamp(minHeightOf(b), 680).roundToDouble();
+    notifyListeners();
+  }
+
+  void resizeHeight(BentoItemState b, double delta, {bool persist = true}) {
+    final next = ((b.height ?? b.defaultHeight) + delta)
+        .clamp(minHeightOf(b), 680.0)
+        .roundToDouble();
+    if (next == b.naturalHeight) return;
+    b.height = next;
+    if (persist) saveLayout();
+    onRobotReact?.call('resize');
     notifyListeners();
   }
 
@@ -105,6 +128,22 @@ class BentoController extends ChangeNotifier {
     items[i] = b;
     items[j] = a;
     saveLayout();
+    notifyListeners();
+  }
+
+  void reorderBox(BentoItemState box, BentoItemState target) {
+    final order = visible;
+    final sourceIndex = order.indexOf(box);
+    final targetIndex = order.indexOf(target);
+    if (sourceIndex < 0 || targetIndex < 0 || box == target) return;
+    order.removeAt(sourceIndex);
+    order.insert(targetIndex, box);
+    var cursor = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (!items[i].hidden) items[i] = order[cursor++];
+    }
+    saveLayout();
+    onRobotReact?.call('drop');
     notifyListeners();
   }
 
@@ -160,10 +199,13 @@ class BentoController extends ChangeNotifier {
   /// after the clear and resurrect the pref.)
   Future<void> resetAndClear() async {
     _resetInMemory();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(storageKey);
-    } catch (_) {}
+    _saveQueue = _saveQueue.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(storageKey);
+      } catch (_) {}
+    });
+    await _saveQueue;
   }
 
   void _resetInMemory() {
@@ -180,28 +222,26 @@ class BentoController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> saveLayout() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final spans = <String, int>{};
-      final heights = <String, int>{};
-      final hidden = <String>[];
-      final order = <String>[];
-      for (final b in items) {
-        order.add(b.id);
-        spans[b.id] = spanOf(b);
-        if (b.height != null) heights[b.id] = b.height!.round();
-        if (b.hidden) hidden.add(b.id);
-      }
-      await prefs.setString(
-          storageKey,
-          jsonEncode({
-            'order': order,
-            'spans': spans,
-            'heights': heights,
-            'hidden': hidden
-          }));
-    } catch (_) {}
+  Future<void> saveLayout() {
+    final spans = <String, int>{};
+    final heights = <String, int>{};
+    final hidden = <String>[];
+    final order = <String>[];
+    for (final b in items) {
+      order.add(b.id);
+      spans[b.id] = spanOf(b);
+      if (b.height != null) heights[b.id] = b.height!.round();
+      if (b.hidden) hidden.add(b.id);
+    }
+    final snapshot = jsonEncode(
+        {'order': order, 'spans': spans, 'heights': heights, 'hidden': hidden});
+    _saveQueue = _saveQueue.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(storageKey, snapshot);
+      } catch (_) {}
+    });
+    return _saveQueue;
   }
 
   Future<void> loadLayout() async {
@@ -216,7 +256,7 @@ class BentoController extends ChangeNotifier {
         final reordered = <BentoItemState>[];
         for (final id in order) {
           final b = map[id];
-          if (b != null) reordered.add(b);
+          if (b != null && !reordered.contains(b)) reordered.add(b);
         }
         for (final b in items) {
           if (!reordered.contains(b)) reordered.add(b);
@@ -236,7 +276,9 @@ class BentoController extends ChangeNotifier {
       if (heights is Map) {
         heights.forEach((k, v) {
           final b = map[k];
-          if (b != null && v is num) b.height = v.toDouble().clamp(220, 680);
+          if (b != null && v is num) {
+            b.height = v.toDouble().clamp(minHeightOf(b), 680);
+          }
         });
       }
       final hidden = data['hidden'];
@@ -263,14 +305,11 @@ class BentoController extends ChangeNotifier {
     } catch (_) {}
   }
 }
-/// The bento grid: rows packed by span (12 cols), extra height
-/// distributed over rows. In customize mode each panel gains a bar
-/// of plain buttons — narrower/wider, move earlier/later, hide —
-/// every one of which applies immediately and persists. (The old
-/// long-press drag, ghost preview and 4px edge resize handles were
-/// removed: they were effectively unusable and the grip was
-/// decorative.)
-class BentoGrid extends StatelessWidget {
+
+/// Twelve-column bento grid with live reorder previews and grid-snapped
+/// resize handles in customize mode. The panel's live widget remains the
+/// same while its order and dimensions change.
+class BentoGrid extends StatefulWidget {
   final BentoController controller;
   final Map<String, Widget Function(BentoItemState)> builders;
   final bool reduceMotion;
@@ -280,92 +319,222 @@ class BentoGrid extends StatelessWidget {
       required this.builders,
       this.reduceMotion = false});
 
-  BentoController get c => controller;
+  @override
+  State<BentoGrid> createState() => _BentoGridState();
+}
+
+class _BentoGridState extends State<BentoGrid> {
+  BentoController get c => widget.controller;
+  BentoItemState? moving;
+  BentoItemState? resizing;
+  late Offset start;
+  late Rect origin;
+  final translation = ValueNotifier(Offset.zero);
+  Map<BentoItemState, Rect> slots = {};
+  int destination = 0;
+  int span = 0;
+  double? height;
+  double pitch = 1;
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: c,
-      builder: (context, _) {
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            const gap = C.md;
-            final unit = (width - 11 * gap) / BentoController.cols;
-            final rows = c.rowsOf(c.visible);
-            // Rows stretch to fill the available height (align-items:
-            // stretch in the original CSS grid): distribute any extra
-            // height equally over the rows.
-            double rowHeight(List<BentoItemState> r) => r
-                .map((e) => e.naturalHeight + (c.customizing ? 40 : 0))
-                .fold<double>(0.0, (a, b) => a > b ? a : b);
-            final naturalTotal =
-                rows.fold<double>(0.0, (a, r) => a + rowHeight(r)) +
-                    (rows.length > 1 ? (rows.length - 1) * gap : 0);
-            final target = constraints.maxHeight.isFinite
-                ? constraints.maxHeight
-                : constraints.minHeight;
-            final extra =
-                (target - naturalTotal) / (rows.isEmpty ? 1 : rows.length);
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var ri = 0; ri < rows.length; ri++) ...[
-                  if (ri > 0) const SizedBox(height: gap),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var ii = 0; ii < rows[ri].length; ii++) ...[
-                        if (ii > 0) const SizedBox(width: gap),
-                        SizedBox(
-                          width: rows[ri][ii].span * unit +
-                              (rows[ri][ii].span - 1) * gap,
-                          height: rowHeight(rows[ri]) + (extra > 0 ? extra : 0),
-                          child: _buildPanel(rows[ri][ii]),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ],
-            );
-          },
-        );
-      },
-    );
+  void dispose() {
+    translation.dispose();
+    super.dispose();
   }
 
-  Widget _buildPanel(BentoItemState item) {
-    final child = builders[item.id]!(item);
-    Widget panel = child;
-    if (c.customizing) {
-      panel = Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _customizeBar(item),
-          const SizedBox(height: 4),
-          Container(height: 1, color: C.primary.withValues(alpha: 0.25)),
-          const SizedBox(height: C.xs),
-          Expanded(child: child),
-        ],
-      );
-      panel = Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(C.rMd),
-          border: Border.all(color: C.primary.withValues(alpha: .40)),
-        ),
-        child: panel,
-      );
+  int minimum(BentoItemState item) {
+    final pixels =
+        switch (item.id) { 'servers' => 620, 'connection' => 378, _ => 340 };
+    return ((pixels + C.md) / pitch).ceil().clamp(BentoController.minSpan, 12);
+  }
+
+  void begin(BentoItemState item, DragStartDetails details, bool resize) {
+    if (moving != null || resizing != null) return;
+    start = details.globalPosition;
+    origin = slots[item]!;
+    destination = c.visible.indexOf(item);
+    span = ((origin.width + C.md) / pitch).round();
+    height = item.height;
+    translation.value = Offset.zero;
+    setState(() {
+      if (resize) {
+        resizing = item;
+      } else {
+        moving = item;
+      }
+    });
+  }
+
+  void update(DragUpdateDetails details) {
+    final delta = details.globalPosition - start;
+    if (resizing case final item?) {
+      final next = ((origin.width + C.md + delta.dx) / pitch)
+          .round()
+          .clamp(minimum(item), 12);
+      final dy = (delta.dy / 24).round() * 24;
+      final h = dy == 0
+          ? item.height
+          : (item.naturalHeight + dy).clamp(c.minHeightOf(item), 680.0);
+      if (span != next || height != h)
+        setState(() {
+          span = next;
+          height = h;
+        });
+    } else if (moving != null) {
+      translation.value = delta;
+      // Hit-test the original slots so animation cannot change the target.
+      final point = (context.findRenderObject() as RenderBox)
+          .globalToLocal(details.globalPosition);
+      for (final entry in slots.entries) {
+        if (entry.value.inflate(C.md / 2).contains(point)) {
+          final index = c.visible.indexOf(entry.key);
+          if (index != destination) setState(() => destination = index);
+          break;
+        }
+      }
     }
-    // minHeight from a previously saved vertical resize.
-    if (item.height != null) {
-      panel = ConstrainedBox(
-          constraints: BoxConstraints(minHeight: item.height!), child: panel);
+  }
+
+  void finish(bool commit) {
+    final drag = moving, resize = resizing;
+    setState(() {
+      moving = null;
+      resizing = null;
+    });
+    if (!commit) return;
+    if (drag != null) {
+      c.reorderBox(drag, c.visible[destination]);
     }
-    return panel;
+    if (resize != null) {
+      resize.span = span;
+      resize.height = height;
+      c.saveLayout();
+      c.onRobotReact?.call('resize');
+      c.poke();
+    }
+  }
+
+  Widget handle(BentoItemState item, Widget child, {bool resize = false}) =>
+      MouseRegion(
+          cursor: resize
+              ? SystemMouseCursors.resizeDownRight
+              : moving == item
+                  ? SystemMouseCursors.grabbing
+                  : SystemMouseCursors.grab,
+          child: GestureDetector(
+              key: Key('bento-${resize ? 'resize' : 'drag'}-${item.id}'),
+              behavior: HitTestBehavior.opaque,
+              dragStartBehavior: DragStartBehavior.down,
+              onPanStart: (d) => begin(item, d, resize),
+              onPanUpdate: update,
+              onPanEnd: (_) => finish(true),
+              onPanCancel: () {
+                if (moving == item || resizing == item) finish(false);
+              },
+              child: child));
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+      listenable: c,
+      builder: (context, _) => LayoutBuilder(builder: (context, bounds) {
+            pitch = (bounds.maxWidth + C.md) / 12;
+            final order = c.visible;
+            if (moving != null) {
+              order.remove(moving);
+              order.insert(destination, moving!);
+            }
+            final layout = <BentoItemState, Rect>{};
+            var col = 0;
+            double top = 0, bottom = 0;
+            for (final item in order) {
+              final columns = (resizing == item ? span : item.span)
+                  .clamp(minimum(item), 12);
+              if (col + columns > 12) {
+                col = 0;
+                top = bottom + C.md;
+              }
+              final h =
+                  (resizing == item ? height : null) ?? item.naturalHeight;
+              final rect = Rect.fromLTWH(col * pitch, top,
+                  columns * pitch - C.md, h + (c.customizing ? 36 : 0));
+              layout[item] = rect;
+              if (rect.bottom > bottom) bottom = rect.bottom;
+              col += columns;
+            }
+            if (moving == null && resizing == null) slots = layout;
+            final duration = widget.reduceMotion ||
+                    MediaQuery.disableAnimationsOf(context) ||
+                    !c.customizing
+                ? Duration.zero
+                : const Duration(milliseconds: 160);
+            final active = moving ?? resizing;
+            if (active != null) {
+              order.remove(active);
+              order.add(active);
+            }
+            return SizedBox(
+                height: bottom,
+                width: bounds.maxWidth,
+                child: Stack(clipBehavior: Clip.none, children: [
+                  if (moving != null)
+                    Positioned.fromRect(
+                        rect: layout[moving]!,
+                        child: Container(
+                            key: const Key('bento-drop'),
+                            decoration: BoxDecoration(
+                                color: C.primary.withValues(alpha: .12),
+                                border: Border.all(color: C.primary, width: 2),
+                                borderRadius: BorderRadius.circular(C.rLg)))),
+                  for (final item in order)
+                    card(
+                        item,
+                        item == moving
+                            ? origin.shift(translation.value)
+                            : layout[item]!,
+                        duration),
+                ]));
+          }));
+
+  Widget card(BentoItemState item, Rect rect, Duration duration) {
+    final drag = item == moving;
+    final body = RepaintBoundary(child: widget.builders[item.id]!(item));
+    final panel = Stack(fit: StackFit.expand, children: [
+      Padding(
+          padding: EdgeInsets.only(top: c.customizing ? 36 : 0), child: body),
+      if (c.customizing) ...[
+        Positioned(
+            top: 0, left: 6, right: 4, height: 36, child: _customizeBar(item)),
+        Positioned(
+            bottom: 0,
+            right: 0,
+            child: handle(
+                item,
+                const SizedBox.square(
+                    dimension: 28,
+                    child: Icon(Icons.south_east, size: 16, color: C.primary)),
+                resize: true)),
+      ]
+    ]);
+    return AnimatedPositioned(
+        key: ValueKey(item.id),
+        duration: drag ? Duration.zero : duration,
+        curve: C.easeBento,
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        child: ValueListenableBuilder(
+            valueListenable: translation,
+            child: Opacity(opacity: drag ? 0.76 : 1, child: panel),
+            builder: (context, offset, child) => Transform.translate(
+                offset: drag
+                    ? offset - (rect.topLeft - origin.topLeft)
+                    : Offset.zero,
+                child: child)));
   }
 
   Widget _customizeBar(BentoItemState item) {
+    final effective = item.span.clamp(minimum(item), BentoController.cols);
     final vis = c.visible;
     final idx = vis.indexOf(item);
 
@@ -389,37 +558,34 @@ class BentoGrid extends StatelessWidget {
 
     return Row(
       children: [
-        Flexible(
-          child: Text(item.title.toUpperCase(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: T.monoSm(color: C.primary)),
-        ),
-        const SizedBox(width: C.sm),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: C.surfaceDim.withValues(alpha: 0.7),
-            borderRadius: BorderRadius.circular(C.rSm),
-            border: Border.all(color: C.onSurfaceA(0.10)),
-          ),
-          child: Text(c.sizeBadge(item),
-              style: T.monoSm(color: C.onSurfaceVariant)),
-        ),
-        const Spacer(),
+        Expanded(
+            child: handle(
+                item,
+                Row(children: [
+                  const Icon(Icons.drag_indicator,
+                      size: 18, color: C.onSurfaceVariant),
+                  const SizedBox(width: 4),
+                  Expanded(
+                      child: Text(item.title.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: T.labelSm())),
+                  Text(resizing == item ? '$span col' : '$effective col',
+                      style: T.monoSm()),
+                ]))),
         barButton(
             Key('bento-narrow-${item.id}'),
             Icons.chevron_left,
             'Make narrower',
-            c.spanOf(item) > BentoController.minSpan
+            c.spanOf(item) > minimum(item)
                 ? () => c.resizeBox(item, -1)
                 : null),
         barButton(
             Key('bento-widen-${item.id}'),
             Icons.chevron_right,
             'Make wider',
-            c.spanOf(item) < BentoController.cols
-                ? () => c.resizeBox(item, 1)
+            effective < BentoController.cols
+                ? () => c.resizeBox(item, effective + 1 - item.span)
                 : null),
         barButton(Key('bento-move-earlier-${item.id}'), Icons.arrow_back,
             'Move earlier', idx > 0 ? () => c.moveBox(item, -1) : null),
@@ -427,11 +593,9 @@ class BentoGrid extends StatelessWidget {
             Key('bento-move-later-${item.id}'),
             Icons.arrow_forward,
             'Move later',
-            idx >= 0 && idx < vis.length - 1
-                ? () => c.moveBox(item, 1)
-                : null),
-        barButton(Key('bento-hide-${item.id}'),
-            Icons.visibility_off_outlined, 'Hide panel', () => c.hideBox(item)),
+            idx >= 0 && idx < vis.length - 1 ? () => c.moveBox(item, 1) : null),
+        barButton(Key('bento-hide-${item.id}'), Icons.visibility_off_outlined,
+            'Hide panel', () => c.hideBox(item)),
       ],
     );
   }

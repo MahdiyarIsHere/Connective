@@ -49,8 +49,7 @@ void main() {
       }
     }
 
-    testWidgets('hover never expands or collapses the rail',
-        (tester) async {
+    testWidgets('hover never expands or collapses the rail', (tester) async {
       final state = ConnectiveState();
       await pumpDemoDashboard(tester, state);
       expect(sidebarWidth(tester), 64);
@@ -58,8 +57,7 @@ void main() {
       expect(find.byTooltip('Expand sidebar'), findsOneWidget);
 
       // Hover deep into the rail and back out: width must not move.
-      final gesture =
-          await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
       await tester.pump();
       await gesture.moveTo(tester.getCenter(find.byType(ConnectiveSidebar)));
@@ -130,8 +128,7 @@ void main() {
       }
     }
 
-    testWidgets('toggle saves sidebarExpanded to preferences',
-        (tester) async {
+    testWidgets('toggle saves sidebarExpanded to preferences', (tester) async {
       SharedPreferences.setMockInitialValues({});
       await pumpApp(tester);
       final toggle = find.byKey(const Key('sidebar-toggle'));
@@ -155,8 +152,7 @@ void main() {
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      final width =
-          tester.getSize(find.byType(ConnectiveSidebar)).width;
+      final width = tester.getSize(find.byType(ConnectiveSidebar)).width;
       expect(width, 224);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
@@ -360,6 +356,30 @@ void main() {
       expect(c.spanOf(traffic), BentoController.cols);
     });
 
+    test('drag reorder and drag resize stay bounded and persist', () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = makeController();
+      addTearDown(c.dispose);
+      c.setCustomizing(true);
+      c.reorderBox(c.byId('servers'), c.byId('connection'));
+      expect(c.visible.map((e) => e.id).first, 'servers');
+      c.resizeBox(c.byId('traffic'), -20);
+      expect(c.spanOf(c.byId('traffic')), BentoController.minSpan);
+      c.resizeHeight(c.byId('traffic'), -1000);
+      expect(c.byId('traffic').naturalHeight, 340);
+      c.resizeHeight(c.byId('traffic'), 1000);
+      expect(c.byId('traffic').naturalHeight, 680);
+      final saved = await savedLayout();
+      expect((saved['order'] as List).first, 'servers');
+      expect(saved['spans']['traffic'], BentoController.minSpan);
+      expect(saved['heights']['traffic'], 680);
+      final loaded = makeController();
+      addTearDown(loaded.dispose);
+      await loaded.loadLayout();
+      expect(loaded.visible.map((e) => e.id).first, 'servers');
+      expect(loaded.byId('traffic').naturalHeight, 680);
+    });
+
     test('leaving customize mode (Done) saves pending changes', () async {
       SharedPreferences.setMockInitialValues({});
       final c = makeController();
@@ -432,15 +452,18 @@ void main() {
 
       // Wider: badge and chart apply immediately.
       await tester.tap(find.byKey(const Key('bento-widen-traffic')));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       expect(find.text('8 col'), findsOneWidget);
       expect(chartWidth(), greaterThan(before));
 
       // Narrower twice lands back below the start.
       await tester.tap(find.byKey(const Key('bento-narrow-traffic')));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       await tester.tap(find.byKey(const Key('bento-narrow-traffic')));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       expect(find.text('6 col'), findsOneWidget);
       expect(chartWidth(), lessThan(before));
 
@@ -450,7 +473,8 @@ void main() {
       expect(tester.getCenter(find.text('LIVE TRAFFIC')).dx,
           greaterThan(connectionX));
       await tester.tap(find.byKey(const Key('bento-move-earlier-traffic')));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       expect(tester.getCenter(find.text('LIVE TRAFFIC')).dx,
           lessThan(tester.getCenter(find.text('CONNECTION')).dx));
       final earlier = tester.widget<IconButton>(
@@ -460,17 +484,20 @@ void main() {
 
       // Hide removes the panel; the header chip restores it.
       await tester.tap(find.byKey(const Key('bento-hide-traffic')));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       expect(find.byKey(const Key('dash-traffic-chart')), findsNothing);
       expect(find.text('Live Traffic'), findsOneWidget,
           reason: 'restore chip in the header');
       await tester.tap(find.byTooltip('Show panel'));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       expect(find.byKey(const Key('dash-traffic-chart')), findsOneWidget);
 
       // Done leaves customize mode and saves (checked below).
       await tester.tap(find.text('Done'));
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
       expect(find.byKey(const Key('bento-widen-traffic')), findsNothing);
       expect(tester.takeException(), isNull);
 
@@ -485,6 +512,63 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
+    });
+
+    testWidgets('card drag reorders and corner drag resizes the live grid',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1440, 1024);
+      addTearDown(tester.view.reset);
+      final state = ConnectiveState();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: stitch.DashboardPage(state: state, onNavigate: (_) {}),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(find.text('Customize'));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      final source = tester.getCenter(find.text('LIVE TRAFFIC'));
+      final target = tester.getCenter(find.text('CONNECTION'));
+      final drag = await tester.startGesture(source);
+      await tester.pump(const Duration(milliseconds: 180));
+      await drag.moveTo(target);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('bento-drop')), findsOneWidget);
+      await drag.up();
+      await tester.pump(const Duration(milliseconds: 280));
+      expect(tester.getCenter(find.text('LIVE TRAFFIC')).dx,
+          lessThan(tester.getCenter(find.text('CONNECTION')).dx));
+
+      final before =
+          tester.getSize(find.byKey(const Key('dash-traffic-chart')));
+      final handle = find.byKey(const Key('bento-resize-traffic'));
+      final resize = await tester.startGesture(tester.getCenter(handle));
+      await resize.moveBy(const Offset(120, 48));
+      await tester.pump(const Duration(milliseconds: 100));
+      await resize.up();
+      await tester.pump(const Duration(milliseconds: 280));
+      final expanded =
+          tester.getSize(find.byKey(const Key('dash-traffic-chart')));
+      expect(expanded.width, greaterThan(before.width));
+      expect(expanded.height, greaterThan(before.height));
+
+      final shrink = await tester.startGesture(tester.getCenter(handle));
+      await shrink.moveBy(const Offset(-300, -80));
+      await tester.pump(const Duration(milliseconds: 100));
+      await shrink.up();
+      await tester.pump(const Duration(milliseconds: 280));
+      final after = tester.getSize(find.byKey(const Key('dash-traffic-chart')));
+      expect(after.width, lessThan(expanded.width));
+      expect(after.height, lessThan(expanded.height));
+      final chart = tester.getRect(find.byKey(const Key('dash-traffic-chart')));
+      final chartBox = tester.getRect(find.byKey(const Key('dash-chart-box')));
+      expect(chartBox.inflate(.5).contains(chart.topLeft), isTrue);
+      expect(chartBox.inflate(.5).contains(chart.bottomRight), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   });
 }
@@ -503,7 +587,6 @@ class _FakeClient extends BackendClient {
   @override
   Future<void> dispose() async => _events.close();
   @override
-  Future<dynamic> call(String method,
-          [Map<String, dynamic>? payload]) async =>
+  Future<dynamic> call(String method, [Map<String, dynamic>? payload]) async =>
       null;
 }
