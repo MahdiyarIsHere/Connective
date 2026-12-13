@@ -1033,47 +1033,61 @@ class _DashboardPageState extends State<DashboardPage> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Text('Live Traffic', style: T.headlineMd(color: C.onSurface)),
-                const SizedBox(width: C.sm),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: s.isConnected
-                        ? C.tertiaryContainer.withValues(alpha: 0.20)
-                        : C.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(C.rSm),
-                    border: Border.all(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                // Narrow panel: dot-only legends + ellipsized title
+                // instead of overflowing the header row.
+                final showLegendLabels = constraints.maxWidth >= 520;
+                return Row(
+                  children: [
+                    Flexible(
+                      child: Text('Live Traffic',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: T.headlineMd(color: C.onSurface)),
+                    ),
+                    const SizedBox(width: C.sm),
+                    Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
+                      decoration: BoxDecoration(
                         color: s.isConnected
-                            ? C.tertiary.withValues(alpha: 0.30)
-                            : C.outlineVariant),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                            color: s.isConnected ? C.tertiary : C.outline,
-                            shape: BoxShape.circle),
+                            ? C.tertiaryContainer.withValues(alpha: 0.20)
+                            : C.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(C.rSm),
+                        border: Border.all(
+                            color: s.isConnected
+                                ? C.tertiary.withValues(alpha: 0.30)
+                                : C.outlineVariant),
                       ),
-                      const SizedBox(width: C.xs),
-                      Text(s.isConnected ? 'Live' : 'Paused',
-                          style: T.monoSm(
-                              color: s.isConnected
-                                  ? C.tertiary
-                                  : C.onSurfaceVariant)),
-                    ],
-                  ),
-                ),
-                const Spacer(),
-                _legendDot(C.tertiary, 'Upload'),
-                const SizedBox(width: C.lg),
-                _legendDot(C.secondary, 'Download'),
-              ],
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                                color: s.isConnected ? C.tertiary : C.outline,
+                                shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: C.xs),
+                          Text(s.isConnected ? 'Live' : 'Paused',
+                              style: T.monoSm(
+                                  color: s.isConnected
+                                      ? C.tertiary
+                                      : C.onSurfaceVariant)),
+                        ],
+                      ),
+                    ),
+                    const Spacer(),
+                    _legendDot(C.tertiary, 'Upload',
+                        showLabel: showLegendLabels),
+                    SizedBox(width: showLegendLabels ? C.lg : C.sm),
+                    _legendDot(C.secondary, 'Download',
+                        showLabel: showLegendLabels),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: C.md),
             _statCards(),
@@ -1085,7 +1099,7 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  Widget _legendDot(Color c, String label) {
+  Widget _legendDot(Color c, String label, {bool showLabel = true}) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1093,8 +1107,10 @@ class _DashboardPageState extends State<DashboardPage> {
             width: 10,
             height: 10,
             decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-        const SizedBox(width: C.xs),
-        Text(label, style: T.bodySm(color: C.onSurfaceVariant)),
+        if (showLabel) ...[
+          const SizedBox(width: C.xs),
+          Text(label, style: T.bodySm(color: C.onSurfaceVariant)),
+        ],
       ],
     );
   }
@@ -1152,9 +1168,38 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
+  Widget _chartAxisLabel(String text) => Text(text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.right,
+      style: T.monoSm(color: C.onSurfaceVariant));
+
+  /// Evenly spaced subset of [labels] (at most [maxCount], ends kept)
+  /// so the x-axis fits the plot width instead of overflowing it.
+  List<String> _pickTimeLabels(List<String> labels, int maxCount) {
+    if (labels.length <= maxCount) return labels;
+    if (maxCount <= 1) return [labels.first];
+    final out = <String>[];
+    for (var i = 0; i < maxCount; i++) {
+      final idx = (i * (labels.length - 1) / (maxCount - 1)).round();
+      if (out.isEmpty || out.last != labels[idx]) out.add(labels[idx]);
+    }
+    return out;
+  }
+
   Widget _chartBox() {
+    // Fixed axis column: y labels and x labels share the exact same
+    // axis width + gap, so the x labels always align with (and stay
+    // inside) the plot area at any panel width.
+    const axisWidth = 76.0;
+    final labels = s.chartTimeLabels.isNotEmpty
+        ? s.chartTimeLabels
+        : const ['13:19:44', '13:20:04', '13:20:23', '13:20:43'];
     return Container(
+      key: const Key('dash-chart-box'),
       height: 176,
+      // Nothing (lines, labels, tooltip) may paint outside the card.
+      clipBehavior: Clip.antiAlias,
       padding:
           const EdgeInsets.only(left: C.md, right: C.md, top: C.sm, bottom: 4),
       decoration: BoxDecoration(
@@ -1162,45 +1207,70 @@ class _DashboardPageState extends State<DashboardPage> {
         borderRadius: BorderRadius.circular(C.rDefault),
         border: Border.all(color: C.onSurfaceA(0.10)),
       ),
-      child: Column(
-        children: [
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final plotWidth = constraints.maxWidth - axisWidth - C.sm;
+          // ~62px per HH:mm:ss label; drop middle labels when narrow.
+          final maxLabels =
+              (plotWidth / 62).floor().clamp(1, labels.length);
+          final shown = _pickTimeLabels(labels, maxLabels);
+          return Column(
+            children: [
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(s.isLive ? s.chartAxisTopText : '5.0 MB/s',
-                        style: T.monoSm(color: C.onSurfaceVariant)),
-                    Text(s.isLive ? s.chartAxisMidText : '2.5 MB/s',
-                        style: T.monoSm(color: C.onSurfaceVariant)),
-                    Text('0 B/s', style: T.monoSm(color: C.onSurfaceVariant)),
+                    SizedBox(
+                      width: axisWidth,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          _chartAxisLabel(
+                              s.isLive ? s.chartAxisTopText : '5.0 MB/s'),
+                          _chartAxisLabel(
+                              s.isLive ? s.chartAxisMidText : '2.5 MB/s'),
+                          _chartAxisLabel('0 B/s'),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: C.sm),
+                    Expanded(
+                        child: TrafficChart(
+                            key: const Key('dash-traffic-chart'),
+                            connected: s.isConnected,
+                            upValues: s.chartUpValues,
+                            downValues: s.chartDownValues)),
                   ],
                 ),
-                const SizedBox(width: C.sm),
-                Expanded(
-                    child: TrafficChart(
-                        connected: s.isConnected,
-                        upValues: s.chartUpValues,
-                        downValues: s.chartDownValues)),
-              ],
-            ),
-          ),
-          Container(height: 1, color: C.onSurfaceA(0.10)),
-          Padding(
-            padding: const EdgeInsets.only(left: 64, top: 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                for (final t in (s.chartTimeLabels.isNotEmpty
-                    ? s.chartTimeLabels
-                    : const ['13:19:44', '13:20:04', '13:20:23', '13:20:43']))
-                  Text(t, style: T.monoSm(color: C.onSurfaceVariant)),
-              ],
-            ),
-          ),
-        ],
+              ),
+              Container(height: 1, color: C.onSurfaceA(0.10)),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  children: [
+                    const SizedBox(width: axisWidth + C.sm),
+                    for (var i = 0; i < shown.length; i++)
+                      Expanded(
+                        child: Align(
+                          alignment: i == 0
+                              ? Alignment.centerLeft
+                              : (i == shown.length - 1
+                                  ? Alignment.centerRight
+                                  : Alignment.center),
+                          child: Text(shown[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  T.monoSm(color: C.onSurfaceVariant)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

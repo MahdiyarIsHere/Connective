@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as dartui;
 
 import 'package:flutter/material.dart';
@@ -199,9 +200,14 @@ class _TrafficChartState extends State<TrafficChart>
         double? tooltipLeft;
         if (_hoverX != null && width > 0) {
           final ratio = _hoverX! / width;
-          tooltipLeft = ratio > 0.68
-              ? (_hoverX! - tooltipWidth - 10).clamp(4.0, double.infinity)
-              : (_hoverX! + 10).clamp(0.0, width - tooltipWidth - 4);
+          // Safe at tiny widths: clamp bounds must never invert
+          // (width - tooltipWidth - 4 can go negative when the chart
+          // is narrower than the tooltip).
+          final maxLeft = math.max(0.0, width - tooltipWidth - 4);
+          final desired = ratio > 0.68
+              ? _hoverX! - tooltipWidth - 10
+              : _hoverX! + 10;
+          tooltipLeft = desired.clamp(0.0, maxLeft);
         }
         return MouseRegion(
           cursor: SystemMouseCursors.precise,
@@ -216,6 +222,8 @@ class _TrafficChartState extends State<TrafficChart>
             onPanUpdate: (d) => _updateHover(d.localPosition.dx, width),
             child: Stack(
               fit: StackFit.expand,
+              // Lines/tooltip never paint outside the plot area.
+              clipBehavior: Clip.hardEdge,
               children: [
                 Opacity(
                   opacity: opacity,
@@ -319,7 +327,7 @@ class _ChartPainter extends CustomPainter {
   (Path, Path) _seriesPaths(List<double> values, double maxV) {
     final pts = <Offset>[
       for (var i = 0; i < values.length; i++)
-        Offset(i / (values.length - 1) * 680,
+        Offset(i / (values.length - 1) * 640,
             108 - (maxV <= 0 ? 0 : values[i] / maxV) * 78),
     ];
     final line = Path()..moveTo(pts.first.dx, pts.first.dy);
@@ -339,8 +347,11 @@ class _ChartPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
-    // viewBox 0 0 640 120, preserveAspectRatio="none"
+    // viewBox 0 0 640 120, preserveAspectRatio="none". Clip to the
+    // viewBox: the synthetic design paths run to x=680 and shift
+    // sideways while animating — none of that may leave the plot.
     canvas.scale(size.width / 640, size.height / 120);
+    canvas.clipRect(const Rect.fromLTWH(0, 0, 640, 120));
 
     void dashedLine(double y) {
       final p = Paint()
