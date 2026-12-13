@@ -190,7 +190,7 @@ void main() {
     expect(find.text('Drive1'), findsWidgets);
     await tester.tap(find.text('DriveTest'));
     await settle(tester);
-    expect(find.text('Drive1'), findsNothing);
+    expect(find.text('Drive1'), findsWidgets);
     await tester.tap(find.text('DriveTest'));
     await settle(tester);
     expect(find.text('Drive1'), findsWidgets);

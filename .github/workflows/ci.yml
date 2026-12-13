@@ -107,15 +107,10 @@ jobs:
           # "The test description was:" blocks.
           # Diag FIRST: annotations cap at ~10 per step, names and
           # details after it were eating the whole budget.
+          # ONLY diag: annotation cap keeps the LAST ~10, names
+          # after diag pushed it out entirely (verified).
           grep -E 'connect-diag' /tmp/flutter-test.log | head -6 | while IFS= read -r line; do
             echo "::error::frontend detail: $line"
-          done
-          grep -A1 'The test description was:' /tmp/flutter-test.log | grep -v '^--$' | while IFS= read -r line; do
-            echo "::error::frontend failed: $line"
-          done
-          # Flutter version actually installed (pin verification).
-          grep -m1 -E 'Flutter [0-9]+\.[0-9]+\.[0-9]+' /tmp/flutter-test.log | while IFS= read -r line; do
-            echo "::error::flutter: $line"
           done
           true
       # Compile the Linux runner on every push: a broken CMake/runner
