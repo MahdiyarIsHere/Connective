@@ -508,11 +508,12 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 2),
                               decoration: BoxDecoration(
-                                color: C.surfaceContainerHighest
+                                color: context.palette.neutralChip
                                     .withValues(alpha: 0.95),
-                                borderRadius: BorderRadius.circular(9999),
+                                borderRadius: BorderRadius.circular(C.rDefault),
                                 border: Border.all(
-                                    color: C.primary.withValues(alpha: 0.45)),
+                                    color: context.palette.accent
+                                        .withValues(alpha: 0.45)),
                                 boxShadow: const [
                                   BoxShadow(
                                       color: Color(0x66000000),
@@ -521,7 +522,8 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
                                 ],
                               ),
                               child: Text(_bubble,
-                                  style: T.monoSm(color: C.onSurface)),
+                                  style: T.monoSm(
+                                      color: context.palette.textPrimary)),
                             ),
                           ),
                         ),
@@ -992,9 +994,10 @@ class DialToolbox extends StatelessWidget {
           width: 36,
           height: 32,
           decoration: BoxDecoration(
-            color: C.surfaceContainerHighest,
+            color: context.palette.neutralChip,
             borderRadius: BorderRadius.circular(C.rDefault),
-            border: Border.all(color: C.onSurfaceA(0.20)),
+            border: Border.all(
+                color: context.palette.textPrimary.withValues(alpha: 0.20)),
             boxShadow: const [
               BoxShadow(
                   color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 4))

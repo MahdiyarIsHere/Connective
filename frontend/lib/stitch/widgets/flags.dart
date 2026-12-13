@@ -25,7 +25,8 @@ class FlagView extends StatelessWidget {
         height: h,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(C.rXs),
-          border: Border.all(color: C.onSurfaceA(0.15)),
+          border: Border.all(
+              color: context.palette.textPrimary.withValues(alpha: 0.15)),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(C.rXs),
@@ -43,11 +44,13 @@ class FlagView extends StatelessWidget {
         height: h,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: C.surfaceContainerHigh,
+          color: context.palette.surfacePressed,
           borderRadius: BorderRadius.circular(C.rXs),
-          border: Border.all(color: C.onSurfaceA(0.15)),
+          border: Border.all(
+              color: context.palette.textPrimary.withValues(alpha: 0.15)),
         ),
-        child: Icon(Icons.public, size: width * 0.7, color: C.outline),
+        child: Icon(Icons.public,
+            size: width * 0.7, color: context.palette.textTertiary),
       );
     }
     return Container(
@@ -55,7 +58,8 @@ class FlagView extends StatelessWidget {
       height: h,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(C.rXs),
-        border: Border.all(color: C.onSurfaceA(0.15)),
+        border: Border.all(
+            color: context.palette.textPrimary.withValues(alpha: 0.15)),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(C.rXs),

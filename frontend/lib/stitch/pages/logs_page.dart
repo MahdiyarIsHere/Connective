@@ -181,19 +181,22 @@ class _LogsPageState extends State<LogsPage> {
                       children: [
                         Text(
                             'Secrets are redacted before they reach this view.',
-                            style: T.bodySm(color: C.onSurfaceVariant)),
+                            style:
+                                T.bodySm(color: context.palette.textSecondary)),
                         const Spacer(),
                         Container(
                             width: 8,
                             height: 8,
-                            decoration: const BoxDecoration(
-                                color: C.tertiary, shape: BoxShape.circle)),
+                            decoration: BoxDecoration(
+                                color: context.palette.success,
+                                shape: BoxShape.circle)),
                         const SizedBox(width: C.xs),
                         Text(
                             (q.isNotEmpty || _level != 'all')
                                 ? 'Filtered · ${visibleLogs.length} entries'
                                 : 'Live · ${_rows.length} entries',
-                            style: T.monoSm(color: C.onSurfaceVariant)),
+                            style:
+                                T.monoSm(color: context.palette.textSecondary)),
                       ],
                     ),
                     const SizedBox(height: C.md),
@@ -202,9 +205,9 @@ class _LogsPageState extends State<LogsPage> {
                       height: 680,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: C.surfaceDim.withValues(alpha: 0.70),
+                          color: context.palette.bg.withValues(alpha: 0.70),
                           borderRadius: BorderRadius.circular(C.rDefault),
-                          border: Border.all(color: C.onSurfaceA(0.10)),
+                          border: Border.all(color: context.palette.border),
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(C.rDefault),
@@ -213,8 +216,9 @@ class _LogsPageState extends State<LogsPage> {
                                   child: Padding(
                                     padding: const EdgeInsets.all(C.lg),
                                     child: Text('Log buffer cleared',
-                                        style:
-                                            T.monoSm(color: C.onSurfaceVariant),
+                                        style: T.monoSm(
+                                            color:
+                                                context.palette.textSecondary),
                                         textAlign: TextAlign.center),
                                   ),
                                 )
@@ -223,8 +227,8 @@ class _LogsPageState extends State<LogsPage> {
                                     thumbColor: WidgetStateProperty.resolveWith(
                                         (states) =>
                                             states.contains(WidgetState.hovered)
-                                                ? C.outline
-                                                : C.outlineVariant),
+                                                ? context.palette.textTertiary
+                                                : context.palette.border),
                                     thickness: WidgetStateProperty.all(6),
                                     radius: const Radius.circular(6),
                                   ),
@@ -234,7 +238,8 @@ class _LogsPageState extends State<LogsPage> {
                                       controller: _logScroll,
                                       itemCount: visibleLogs.length,
                                       separatorBuilder: (_, __) => Container(
-                                          height: 1, color: C.onSurfaceA(0.10)),
+                                          height: 1,
+                                          color: context.palette.border),
                                       itemBuilder: (context, i) =>
                                           _logRow(visibleLogs[i]),
                                     ),
@@ -258,17 +263,18 @@ class _LogsPageState extends State<LogsPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: C.md),
       decoration: BoxDecoration(
-        color: C.surfaceContainerHigh,
+        color: context.palette.surfacePressed,
         borderRadius: BorderRadius.circular(C.rSm),
-        border: Border.all(color: C.onSurfaceA(0.15)),
+        border: Border.all(
+            color: context.palette.textPrimary.withValues(alpha: 0.15)),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _level,
-          dropdownColor: C.surfaceContainerHigh,
-          style: T.labelLg(color: C.onSurface),
-          icon: const Icon(Icons.arrow_drop_down,
-              color: C.onSurfaceVariant, size: 18),
+          dropdownColor: context.palette.surfacePressed,
+          style: T.labelLg(color: context.palette.textPrimary),
+          icon: Icon(Icons.arrow_drop_down,
+              color: context.palette.textSecondary, size: 18),
           items: const [
             DropdownMenuItem(value: 'all', child: Text('All')),
             DropdownMenuItem(value: 'ERROR', child: Text('Error')),
@@ -299,22 +305,24 @@ class _LogsPageState extends State<LogsPage> {
               width: 36,
               height: 36,
               decoration: BoxDecoration(
-                color: C.surfaceContainerHigh.withValues(alpha: 0.85),
+                color: context.palette.surfacePressed.withValues(alpha: 0.85),
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: hovered
                       ? (danger
-                          ? C.error.withValues(alpha: 0.6)
-                          : C.primary.withValues(alpha: 0.6))
-                      : C.onSurfaceA(0.15),
+                          ? context.palette.danger.withValues(alpha: 0.6)
+                          : context.palette.accent.withValues(alpha: 0.6))
+                      : context.palette.textPrimary.withValues(alpha: 0.15),
                 ),
               ),
               alignment: Alignment.center,
               child: Icon(icon,
                   size: 15,
                   color: hovered && danger
-                      ? C.error
-                      : (hovered ? C.onSurface : C.onSurfaceVariant)),
+                      ? context.palette.danger
+                      : (hovered
+                          ? context.palette.textPrimary
+                          : context.palette.textSecondary)),
             ),
           ),
         ),
@@ -326,17 +334,17 @@ class _LogsPageState extends State<LogsPage> {
     Color bg, fg, border;
     switch (log.level) {
       case 'ERROR':
-        bg = C.errorContainer.withValues(alpha: 0.6);
-        fg = C.error;
-        border = C.error.withValues(alpha: 0.30);
+        bg = context.palette.dangerTint;
+        fg = context.palette.danger;
+        border = context.palette.danger.withValues(alpha: 0.30);
       case 'WARN':
-        bg = C.primaryContainer.withValues(alpha: 0.25);
-        fg = C.primary;
-        border = C.primary.withValues(alpha: 0.30);
+        bg = context.palette.accentTint;
+        fg = context.palette.accent;
+        border = context.palette.accent.withValues(alpha: 0.30);
       default:
-        bg = C.tertiaryContainer.withValues(alpha: 0.25);
-        fg = C.tertiary;
-        border = C.tertiary.withValues(alpha: 0.30);
+        bg = context.palette.successTint;
+        fg = context.palette.success;
+        border = context.palette.success.withValues(alpha: 0.30);
     }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
@@ -345,7 +353,8 @@ class _LogsPageState extends State<LogsPage> {
         children: [
           SizedBox(
             width: 56,
-            child: Text(log.time, style: T.monoSm(color: C.onSurfaceVariant)),
+            child: Text(log.time,
+                style: T.monoSm(color: context.palette.textSecondary)),
           ),
           const SizedBox(width: C.md),
           Container(
@@ -358,7 +367,8 @@ class _LogsPageState extends State<LogsPage> {
           ),
           const SizedBox(width: C.md),
           Expanded(
-              child: Text(log.message, style: T.monoSm(color: C.onSurface))),
+              child: Text(log.message,
+                  style: T.monoSm(color: context.palette.textPrimary))),
         ],
       ),
     );

@@ -203,7 +203,8 @@ class _RoutingPageState extends State<RoutingPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('Routing mode',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [
@@ -243,7 +244,8 @@ class _RoutingPageState extends State<RoutingPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('TUN',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [
@@ -277,8 +279,8 @@ class _RoutingPageState extends State<RoutingPage> {
                                         onChanged: (v) {
                                           _mtuDebounce?.cancel();
                                           _mtuDebounce = Timer(
-                                              const Duration(
-                                                  milliseconds: 600), () {
+                                              const Duration(milliseconds: 600),
+                                              () {
                                             final n = int.tryParse(v.trim());
                                             if (n != null) {
                                               widget.state.onMtuChanged
@@ -301,7 +303,8 @@ class _RoutingPageState extends State<RoutingPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text('DNS',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [
@@ -326,7 +329,8 @@ class _RoutingPageState extends State<RoutingPage> {
                               ),
                               const SizedBox(height: C.sm),
                               Text('Kill switch',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [
@@ -377,20 +381,23 @@ class _RoutingPageState extends State<RoutingPage> {
                           Row(
                             children: [
                               Text('Split tunneling',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const Spacer(),
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: C.sm, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: C.primaryContainer
+                                  color: context.palette.accent
                                       .withValues(alpha: 0.20),
                                   borderRadius: BorderRadius.circular(C.rSm),
                                   border: Border.all(
-                                      color: C.primary.withValues(alpha: 0.35)),
+                                      color: context.palette.accent
+                                          .withValues(alpha: 0.35)),
                                 ),
                                 child: Text('Per-app rules',
-                                    style: T.monoSm(color: C.primary)),
+                                    style: T.monoSm(
+                                        color: context.palette.accent)),
                               ),
                             ],
                           ),
@@ -463,22 +470,26 @@ class _RoutingPageState extends State<RoutingPage> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: C.md, vertical: 6),
                                     decoration: BoxDecoration(
-                                      color: C.surfaceContainerHigh
+                                      color: context.palette.surfacePressed
                                           .withValues(alpha: 0.85),
-                                      borderRadius: BorderRadius.circular(9999),
+                                      borderRadius:
+                                          BorderRadius.circular(C.rDefault),
                                       border: Border.all(
                                           color: hovered
-                                              ? C.primary
-                                              : C.onSurfaceA(0.15)),
+                                              ? context.palette.accent
+                                              : context.palette.textPrimary
+                                                  .withValues(alpha: 0.15)),
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Icon(Icons.refresh,
-                                            size: 15, color: C.primary),
+                                            size: 15,
+                                            color: context.palette.accent),
                                         const SizedBox(width: C.xs),
                                         Text('Refresh',
-                                            style: T.labelSm(color: C.primary)),
+                                            style: T.labelSm(
+                                                color: context.palette.accent)),
                                       ],
                                     ),
                                   ),
@@ -491,13 +502,15 @@ class _RoutingPageState extends State<RoutingPage> {
                           const SizedBox(height: C.md),
                           Row(
                             children: [
-                              const Icon(Icons.info_outline,
-                                  size: 14, color: C.onSurfaceVariant),
+                              Icon(Icons.info_outline,
+                                  size: 14,
+                                  color: context.palette.textSecondary),
                               const SizedBox(width: C.xs),
                               Expanded(
                                 child: Text(
                                   'Routing, TUN, kill-switch and split-tunnel changes apply on the next connect. Per-app rules need TUN enabled.',
-                                  style: T.bodySm(color: C.onSurfaceVariant),
+                                  style: T.bodySm(
+                                      color: context.palette.textSecondary),
                                 ),
                               ),
                             ],
@@ -523,9 +536,9 @@ class _RoutingPageState extends State<RoutingPage> {
     return Container(
       constraints: const BoxConstraints(maxHeight: 288),
       decoration: BoxDecoration(
-        color: C.surfaceDim.withValues(alpha: 0.50),
+        color: context.palette.bg.withValues(alpha: 0.50),
         borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: C.onSurfaceA(0.10)),
+        border: Border.all(color: context.palette.border),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(C.rDefault),
@@ -533,8 +546,8 @@ class _RoutingPageState extends State<RoutingPage> {
           data: ScrollbarThemeData(
             thumbColor: WidgetStateProperty.resolveWith((states) =>
                 states.contains(WidgetState.hovered)
-                    ? C.outline
-                    : C.outlineVariant),
+                    ? context.palette.textTertiary
+                    : context.palette.border),
             thickness: WidgetStateProperty.all(6),
             radius: const Radius.circular(6),
           ),
@@ -556,7 +569,8 @@ class _RoutingPageState extends State<RoutingPage> {
                                 horizontal: C.md, vertical: C.sm),
                             decoration: BoxDecoration(
                               color: hovered
-                                  ? C.surfaceContainer.withValues(alpha: 0.70)
+                                  ? context.palette.surfaceHover
+                                      .withValues(alpha: 0.70)
                                   : Colors.transparent,
                               borderRadius: BorderRadius.circular(C.rDefault),
                             ),
@@ -575,14 +589,15 @@ class _RoutingPageState extends State<RoutingPage> {
                                     shape: RoundedRectangleBorder(
                                         borderRadius:
                                             BorderRadius.circular(C.rXs)),
-                                    side: const BorderSide(color: C.outline),
+                                    side: BorderSide(
+                                        color: context.palette.textTertiary),
                                     fillColor: WidgetStateProperty.resolveWith(
                                         (states) {
                                       if (states.contains(WidgetState.selected))
-                                        return C.primaryContainer;
-                                      return C.surfaceContainer;
+                                        return context.palette.accent;
+                                      return context.palette.surfaceHover;
                                     }),
-                                    checkColor: C.onPrimaryContainer,
+                                    checkColor: context.palette.onAccent,
                                   ),
                                 ),
                                 const SizedBox(width: C.md),
@@ -593,10 +608,13 @@ class _RoutingPageState extends State<RoutingPage> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(app.name,
-                                          style: T.monoMd(color: C.onSurface)),
+                                          style: T.monoMd(
+                                              color:
+                                                  context.palette.textPrimary)),
                                       Text(app.subtitle,
                                           style: T.monoSm(
-                                              color: C.onSurfaceVariant)),
+                                              color: context
+                                                  .palette.textSecondary)),
                                     ],
                                   ),
                                 ),

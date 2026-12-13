@@ -113,10 +113,36 @@ class _SettingsPageState extends State<SettingsPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text('General & Startup',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [
+                                  if (widget.state.onThemeChanged != null)
+                                    SettingRow(
+                                        title: 'Appearance',
+                                        subtitle: 'App theme',
+                                        trailing: DropdownButton<String>(
+                                          value: widget.state.themeMode,
+                                          items: [
+                                            for (final mode in [
+                                              'system',
+                                              'light',
+                                              'dark'
+                                            ])
+                                              DropdownMenuItem(
+                                                  value: mode,
+                                                  child: Text(
+                                                      mode[0].toUpperCase() +
+                                                          mode.substring(1)))
+                                          ],
+                                          onChanged: (mode) {
+                                            if (mode != null) {
+                                              widget
+                                                  .state.onThemeChanged!(mode);
+                                            }
+                                          },
+                                        )),
                                   SettingRow(
                                     title: 'Launch on system startup',
                                     subtitle:
@@ -175,22 +201,24 @@ class _SettingsPageState extends State<SettingsPage> {
                               Row(
                                 children: [
                                   Text('Proxy Core & Ports',
-                                      style: T.headlineMd(color: C.onSurface)),
+                                      style: T.headlineMd(
+                                          color: context.palette.textPrimary)),
                                   const Spacer(),
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: C.sm, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: C.tertiaryContainer
+                                      color: context.palette.success
                                           .withValues(alpha: 0.20),
                                       borderRadius:
                                           BorderRadius.circular(C.rSm),
                                       border: Border.all(
-                                          color: C.tertiary
+                                          color: context.palette.success
                                               .withValues(alpha: 0.30)),
                                     ),
                                     child: Text('sing-box 1.11',
-                                        style: T.monoSm(color: C.tertiary)),
+                                        style: T.monoSm(
+                                            color: context.palette.success)),
                                   ),
                                 ],
                               ),
@@ -247,11 +275,11 @@ class _SettingsPageState extends State<SettingsPage> {
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: C.sm, vertical: C.xs),
                                         decoration: BoxDecoration(
-                                          color: C.surfaceContainer,
+                                          color: context.palette.surfaceHover,
                                           borderRadius:
                                               BorderRadius.circular(C.rSm),
                                           border: Border.all(
-                                              color: C.onSurfaceA(0.10)),
+                                              color: context.palette.border),
                                         ),
                                         child: Text(
                                             widget.state.liveTestUrlText ??
@@ -259,7 +287,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: T.monoSm(
-                                                color: C.onSurfaceVariant)),
+                                                color: context
+                                                    .palette.textSecondary)),
                                       ),
                                     ),
                                   ),
@@ -283,7 +312,8 @@ class _SettingsPageState extends State<SettingsPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text('Subscriptions & Updates',
-                                  style: T.headlineMd(color: C.onSurface)),
+                                  style: T.headlineMd(
+                                      color: context.palette.textPrimary)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [
@@ -358,16 +388,17 @@ class _SettingsPageState extends State<SettingsPage> {
                                           padding: const EdgeInsets.symmetric(
                                               horizontal: C.sm, vertical: C.xs),
                                           decoration: BoxDecoration(
-                                            color: C.surfaceContainer,
+                                            color: context.palette.surfaceHover,
                                             borderRadius:
                                                 BorderRadius.circular(C.rSm),
                                             border: Border.all(
-                                                color: C.onSurfaceA(0.10)),
+                                                color: context.palette.border),
                                           ),
                                           child: Text(
                                               widget.state.updateChannel!,
                                               style: T.monoSm(
-                                                  color: C.onSurfaceVariant)),
+                                                  color: context
+                                                      .palette.textSecondary)),
                                         ),
                                       ),
                                     ),
@@ -383,7 +414,8 @@ class _SettingsPageState extends State<SettingsPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text('Maintenance',
-                                  style: T.headlineMd(color: C.error)),
+                                  style: T.headlineMd(
+                                      color: context.palette.danger)),
                               const SizedBox(height: C.sm),
                               InnerGroup(
                                 children: [

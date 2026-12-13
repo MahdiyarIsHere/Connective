@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' as dartui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -68,6 +67,8 @@ String _fmtRate(double bps) {
 
 class TrafficChart extends StatefulWidget {
   final bool connected;
+  final bool live;
+  final List<String> times;
 
   /// Live samples (bytes/sec, oldest first). Empty keeps the exact
   /// synthetic SVG waveform from the generated design.
@@ -76,6 +77,8 @@ class TrafficChart extends StatefulWidget {
   const TrafficChart(
       {super.key,
       required this.connected,
+      this.live = false,
+      this.times = const [],
       this.upValues = const [],
       this.downValues = const []});
 
@@ -113,8 +116,8 @@ class _TrafficChartState extends State<TrafficChart>
   // disconnected or reduced-motion charts previously kept a
   // per-frame ticker alive doing nothing.
   void _syncTicker() {
-    final animate = widget.connected &&
-        !MediaQuery.disableAnimationsOf(context);
+    final animate =
+        widget.connected && !MediaQuery.disableAnimationsOf(context);
     if (animate && !_ticker.isActive) {
       _last = Duration.zero;
       _ticker.start();
@@ -152,6 +155,11 @@ class _TrafficChartState extends State<TrafficChart>
       _hoverX = clamped;
       _tooltipTime =
           '13:${min.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
+      if (widget.live) {
+        _tooltipTime = widget.times.isEmpty
+            ? '00:00:00'
+            : widget.times[(ratio * (widget.times.length - 1)).round()];
+      }
       if (widget.connected && widget.upValues.isNotEmpty) {
         final i = (ratio * (widget.upValues.length - 1)).round();
         final di = widget.downValues.isEmpty
@@ -159,7 +167,7 @@ class _TrafficChartState extends State<TrafficChart>
             : (ratio * (widget.downValues.length - 1)).round();
         _tooltipVals =
             '↑ ${_fmtRate(widget.upValues[i])} · ↓ ${_fmtRate(widget.downValues.isEmpty ? 0 : widget.downValues[di])}';
-      } else if (widget.connected) {
+      } else if (widget.connected && !widget.live) {
         final upVal = (0.8 + _sin(ratio * 14) * 0.65 + 0.5).toStringAsFixed(1);
         final downVal = (140 + _cos(ratio * 11) * 75).round();
         _tooltipVals = '↑ $upVal MB/s · ↓ $downVal KB/s';
@@ -185,8 +193,8 @@ class _TrafficChartState extends State<TrafficChart>
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         // tooltip width from text metrics (px-gutter-sm padding each side)
-        final timeStyle = T.monoSm(color: C.onSurfaceVariant);
-        final valsStyle = T.monoSm(color: C.onSurface);
+        final timeStyle = T.monoSm(color: context.palette.textSecondary);
+        final valsStyle = T.monoSm(color: context.palette.textPrimary);
         final tp1 = TextPainter(
             text: TextSpan(text: _tooltipTime, style: timeStyle),
             textDirection: TextDirection.ltr)
@@ -204,17 +212,17 @@ class _TrafficChartState extends State<TrafficChart>
           // (width - tooltipWidth - 4 can go negative when the chart
           // is narrower than the tooltip).
           final maxLeft = math.max(0.0, width - tooltipWidth - 4);
-          final desired = ratio > 0.68
-              ? _hoverX! - tooltipWidth - 10
-              : _hoverX! + 10;
+          final desired =
+              ratio > 0.68 ? _hoverX! - tooltipWidth - 10 : _hoverX! + 10;
           tooltipLeft = desired.clamp(0.0, maxLeft);
         }
         return MouseRegion(
           cursor: SystemMouseCursors.precise,
           onHover: (e) {
             final box = context.findRenderObject() as RenderBox?;
-            if (box != null)
+            if (box != null) {
               _updateHover(box.globalToLocal(e.position).dx, width);
+            }
           },
           onExit: (_) => setState(() => _hoverX = null),
           child: GestureDetector(
@@ -227,22 +235,29 @@ class _TrafficChartState extends State<TrafficChart>
               children: [
                 Opacity(
                   opacity: opacity,
-                  child: AnimatedBuilder(
-                    animation: _phase,
-                    builder: (context, _) => CustomPaint(
-                      painter: _ChartPainter(_phase,
-                          reducedMotion: reduced,
-                          upValues: widget.upValues,
-                          downValues: widget.downValues),
-                    ),
-                  ),
+                  child: widget.live &&
+                          (widget.upValues.length < 2 ||
+                              widget.downValues.length < 2)
+                      ? const SizedBox.expand()
+                      : AnimatedBuilder(
+                          animation: _phase,
+                          builder: (context, _) => CustomPaint(
+                            painter: _ChartPainter(_phase, context.palette,
+                                reducedMotion: reduced,
+                                upValues: widget.upValues,
+                                downValues: widget.downValues),
+                          ),
+                        ),
                 ),
                 if (_hoverX != null)
                   Positioned(
                     left: _hoverX,
                     top: 0,
                     bottom: 0,
-                    child: Container(width: 1, color: C.onSurfaceA(0.35)),
+                    child: Container(
+                        width: 1,
+                        color: context.palette.textPrimary
+                            .withValues(alpha: 0.35)),
                   ),
                 if (_hoverX != null && tooltipLeft != null)
                   Positioned(
@@ -253,24 +268,22 @@ class _TrafficChartState extends State<TrafficChart>
                           horizontal: C.sm, vertical: C.xs),
                       decoration: BoxDecoration(
                         color:
-                            C.surfaceContainerHighest.withValues(alpha: 0.95),
+                            context.palette.neutralChip.withValues(alpha: 0.95),
                         borderRadius: BorderRadius.circular(C.rSm),
-                        border: Border.all(color: C.onSurfaceA(0.15)),
-                        boxShadow: const [
-                          BoxShadow(
-                              color: Color(0x66000000),
-                              blurRadius: 8,
-                              offset: Offset(0, 4))
-                        ],
+                        border: Border.all(
+                            color: context.palette.textPrimary
+                                .withValues(alpha: 0.15)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(_tooltipTime,
-                              style: T.monoSm(color: C.onSurfaceVariant)),
+                              style: T.monoSm(
+                                  color: context.palette.textSecondary)),
                           Text(_tooltipVals,
-                              style: T.monoSm(color: C.onSurface)),
+                              style:
+                                  T.monoSm(color: context.palette.textPrimary)),
                         ],
                       ),
                     ),
@@ -315,7 +328,8 @@ class _ChartPainter extends CustomPainter {
   final bool reducedMotion;
   final List<double> upValues;
   final List<double> downValues;
-  _ChartPainter(this.phase,
+  final ConnectiveTheme palette;
+  _ChartPainter(this.phase, this.palette,
       {required this.reducedMotion,
       this.upValues = const [],
       this.downValues = const []});
@@ -355,7 +369,7 @@ class _ChartPainter extends CustomPainter {
 
     void dashedLine(double y) {
       final p = Paint()
-        ..color = const Color(0xFF28303E).withValues(alpha: 0.5)
+        ..color = palette.border
         ..strokeWidth = 1;
       var x = 0.0;
       while (x < 640) {
@@ -377,13 +391,7 @@ class _ChartPainter extends CustomPainter {
       canvas.save();
       canvas.translate(shift, 0);
       canvas.drawPath(
-          fill,
-          Paint()
-            ..shader = dartui.Gradient.linear(
-                const Offset(0, 0), const Offset(0, 120), [
-              color.withValues(alpha: fillOpacity),
-              color.withValues(alpha: 0),
-            ]));
+          fill, Paint()..color = color.withValues(alpha: fillOpacity * .3));
       canvas.drawPath(
           line,
           Paint()
@@ -403,11 +411,12 @@ class _ChartPainter extends CustomPainter {
       }
       final (upFill, upLine) = _seriesPaths(upValues, maxV);
       final (downFill, downLine) = _seriesPaths(downValues, maxV);
-      wave(upFill, upLine, 0, C.tertiary, 0.3, 2);
-      wave(downFill, downLine, 0, C.secondary, 0.25, 1.75);
+      wave(upFill, upLine, 0, palette.chartUp, 0.3, 2);
+      wave(downFill, downLine, 0, palette.chartDown, 0.25, 1.75);
     } else {
-      wave(_upFillPath, _upLinePath, upShift, C.tertiary, 0.3, 2);
-      wave(_downFillPath, _downLinePath, downShift, C.secondary, 0.25, 1.75);
+      wave(_upFillPath, _upLinePath, upShift, palette.chartUp, 0.3, 2);
+      wave(_downFillPath, _downLinePath, downShift, palette.chartDown, 0.25,
+          1.75);
     }
     canvas.restore();
   }
@@ -421,6 +430,7 @@ class _ChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ChartPainter old) =>
+      old.palette != palette ||
       old.phase != phase ||
       old.reducedMotion != reducedMotion ||
       _seriesChanged(old.upValues, upValues) ||

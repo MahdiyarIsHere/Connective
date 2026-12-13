@@ -260,6 +260,8 @@ class ConnectiveState extends ChangeNotifier {
 
   /// Tray / autostart preferences owned by the desktop shell. Null =
   /// the settings page keeps its demo-local switch state.
+  String get themeMode => 'system';
+  ValueChanged<String>? onThemeChanged;
   bool? trayMode;
   void Function(bool v)? onTrayModeChanged;
   bool? launchOnLoginState;

@@ -145,8 +145,9 @@ class ConnectiveSwitch extends StatelessWidget {
             width: 36,
             height: 20,
             decoration: BoxDecoration(
-              color: value ? C.primaryContainer : C.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(9999),
+              color:
+                  value ? context.palette.accent : context.palette.neutralChip,
+              borderRadius: BorderRadius.circular(C.rDefault),
             ),
             child: Stack(
               children: [
@@ -159,7 +160,9 @@ class ConnectiveSwitch extends StatelessWidget {
                   height: 14,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: value ? C.onPrimaryContainer : C.onSurfaceVariant,
+                      color: value
+                          ? context.palette.onAccent
+                          : context.palette.textSecondary,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -173,10 +176,7 @@ class ConnectiveSwitch extends StatelessWidget {
   }
 }
 
-/// Outer glass panel:
-/// bg-surface-container-low/65 border-on-surface/10 border-t-on-surface/20
-/// shadow-[0_18px_40px_-14px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.08)]
-/// rounded-md p-gutter-lg
+/// Grouped surface panel with a quiet border and consistent radius.
 class Panel extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -189,41 +189,18 @@ class Panel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final borderColor =
-        danger ? C.error.withValues(alpha: 0.25) : C.onSurfaceA(0.10);
-    final topColor =
-        danger ? C.error.withValues(alpha: 0.35) : C.onSurfaceA(0.20);
-    // NOTE: Flutter forbids non-uniform border colours with a radius, so
-    // the lighter top border (border-t-*) is drawn as a 1px line below.
+    final borderColor = danger
+        ? context.palette.danger.withValues(alpha: 0.25)
+        : context.palette.border;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: C.surfaceContainerLow.withValues(alpha: 0.65),
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(C.rMd),
         border: Border.all(color: borderColor),
-        boxShadow: C.panelShadow,
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(C.rMd),
-        child: Stack(
-          children: [
-            Positioned(
-              top: 0,
-              left: C.rMd,
-              right: C.rMd,
-              height: 1,
-              child: ColoredBox(color: topColor),
-            ),
-            Positioned(
-              top: 1,
-              left: 0,
-              right: 0,
-              height: 1,
-              child: ColoredBox(
-                  color: Colors.white.withValues(alpha: danger ? 0.06 : 0.08)),
-            ),
-            Padding(padding: padding, child: child),
-          ],
-        ),
+        child: Padding(padding: padding, child: child),
       ),
     );
   }
@@ -240,16 +217,16 @@ class InnerGroup extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: C.surfaceDim.withValues(alpha: opacity),
+        color: context.palette.bg.withValues(alpha: opacity),
         borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: C.onSurfaceA(0.10)),
+        border: Border.all(color: context.palette.border),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(C.rDefault),
         child: Column(
           children: [
             for (var i = 0; i < children.length; i++) ...[
-              if (i > 0) Container(height: 1, color: C.onSurfaceA(0.10)),
+              if (i > 0) Container(height: 1, color: context.palette.border),
               children[i],
             ],
           ],
@@ -276,11 +253,11 @@ class TitleSubtitle extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(title, style: T.titleMd(color: C.onSurface)),
+        Text(title, style: T.titleMd(color: context.palette.textPrimary)),
         Text(subtitle,
             style: monoSubtitle
-                ? T.monoSm(color: C.onSurfaceVariant)
-                : T.bodySm(color: C.onSurfaceVariant)),
+                ? T.monoSm(color: context.palette.textSecondary)
+                : T.bodySm(color: context.palette.textSecondary)),
       ],
     );
   }
@@ -310,7 +287,7 @@ class SettingRow extends StatelessWidget {
       child: Row(
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 18, color: C.onSurfaceVariant),
+            Icon(icon, size: 18, color: context.palette.textSecondary),
             const SizedBox(width: C.md),
           ],
           Expanded(
@@ -357,25 +334,31 @@ class RadioOption extends StatelessWidget {
               curve: C.easeStateChange,
               width: double.infinity,
               color: active
-                  ? C.primaryContainer.withValues(alpha: 0.20)
+                  ? context.palette.accentTint
                   : (hovered
-                      ? C.surfaceContainer.withValues(alpha: 0.60)
+                      ? context.palette.surfaceHover.withValues(alpha: 0.60)
                       : Colors.transparent),
               padding: EdgeInsets.symmetric(
                   horizontal: C.md, vertical: verticalPadding),
               child: Row(
                 children: [
                   Icon(icon,
-                      size: 18, color: active ? C.primary : C.onSurfaceVariant),
+                      size: 18,
+                      color: active
+                          ? context.palette.accent
+                          : context.palette.textSecondary),
                   const SizedBox(width: C.md),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(title, style: T.titleMd(color: C.onSurface)),
+                        Text(title,
+                            style:
+                                T.titleMd(color: context.palette.textPrimary)),
                         Text(subtitle,
-                            style: T.bodySm(color: C.onSurfaceVariant)),
+                            style:
+                                T.bodySm(color: context.palette.textSecondary)),
                       ],
                     ),
                   ),
@@ -386,7 +369,9 @@ class RadioOption extends StatelessWidget {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: active ? C.primary : C.outline,
+                          color: active
+                              ? context.palette.accent
+                              : context.palette.textTertiary,
                           width: active ? 2 : 1),
                     ),
                     alignment: Alignment.center,
@@ -394,8 +379,9 @@ class RadioOption extends StatelessWidget {
                         ? Container(
                             width: 8,
                             height: 8,
-                            decoration: const BoxDecoration(
-                                color: C.primary, shape: BoxShape.circle))
+                            decoration: BoxDecoration(
+                                color: context.palette.accent,
+                                shape: BoxShape.circle))
                         : null,
                   ),
                 ],
@@ -435,31 +421,33 @@ class DarkTextField extends StatelessWidget {
       controller: controller,
       onChanged: onChanged,
       keyboardType: keyboardType,
-      style:
-          number ? T.monoMd(color: C.onSurface) : T.bodyMd(color: C.onSurface),
+      style: number
+          ? T.monoMd(color: context.palette.textPrimary)
+          : T.bodyMd(color: context.palette.textPrimary),
       textAlign: number ? TextAlign.right : TextAlign.start,
       decoration: InputDecoration(
         hintText: hint,
-        hintStyle: T.bodyMd(color: C.onSurfaceVariant),
+        hintStyle: T.bodyMd(color: context.palette.textSecondary),
         filled: true,
-        fillColor: C.surfaceDim.withValues(alpha: opacity),
+        fillColor: context.palette.bg.withValues(alpha: opacity),
         isDense: true,
         contentPadding: EdgeInsets.only(
             left: search ? 36 : C.md, right: C.md, top: 6, bottom: 6),
         prefixIcon: search
-            ? const Padding(
-                padding: EdgeInsets.only(left: 10),
-                child: Icon(Icons.search, size: 15, color: C.onSurfaceVariant),
+            ? Padding(
+                padding: const EdgeInsets.only(left: 10),
+                child: Icon(Icons.search,
+                    size: 15, color: context.palette.textSecondary),
               )
             : null,
         prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(C.rSm),
-          borderSide: BorderSide(color: C.onSurfaceA(0.10)),
+          borderSide: BorderSide(color: context.palette.border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(C.rSm),
-          borderSide: const BorderSide(color: C.primary),
+          borderSide: BorderSide(color: context.palette.accent),
         ),
       ),
     );
@@ -503,20 +491,23 @@ class _PillButtonState extends State<PillButton> {
     Color border;
     switch (widget.kind) {
       case PillKind.primary:
-        bg = _hovered ? C.primary.withValues(alpha: 0.9) : C.primaryContainer;
-        fg = _hovered ? C.onPrimary : C.onPrimaryContainer;
+        bg = _hovered
+            ? context.palette.accent.withValues(alpha: 0.9)
+            : context.palette.accent;
+        fg = _hovered ? context.palette.onAccent : context.palette.onAccent;
         border = Colors.transparent;
       case PillKind.danger:
         bg = _hovered
-            ? C.errorContainer
-            : C.errorContainer.withValues(alpha: 0.8);
-        fg = C.onErrorContainer;
-        border = C.error.withValues(alpha: 0.45);
+            ? context.palette.danger
+            : context.palette.danger.withValues(alpha: 0.8);
+        fg = context.palette.onAccent;
+        border = context.palette.danger.withValues(alpha: 0.45);
       case PillKind.secondary:
-        bg = C.surfaceContainerHigh;
-        fg = C.onSurface;
-        border =
-            _hovered ? C.primary.withValues(alpha: 0.6) : C.onSurfaceA(0.15);
+        bg = context.palette.surfacePressed;
+        fg = context.palette.textPrimary;
+        border = _hovered
+            ? context.palette.accent.withValues(alpha: 0.6)
+            : context.palette.textPrimary.withValues(alpha: 0.15);
     }
     final labelStyle =
         widget.kind == PillKind.secondary || widget.kind == PillKind.danger
@@ -547,7 +538,7 @@ class _PillButtonState extends State<PillButton> {
                   vertical: 6),
               decoration: BoxDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(9999),
+                borderRadius: BorderRadius.circular(C.rDefault),
                 border: Border.all(color: border),
               ),
               child: Row(
@@ -587,21 +578,24 @@ class TunPill extends StatelessWidget {
               padding:
                   const EdgeInsets.symmetric(horizontal: C.md, vertical: 6),
               decoration: BoxDecoration(
-                color: C.surfaceContainer.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(9999),
+                color: context.palette.surfaceHover.withValues(alpha: 0.75),
+                borderRadius: BorderRadius.circular(C.rDefault),
                 border: Border.all(
                     color: hovered
-                        ? C.primary.withValues(alpha: 0.6)
-                        : C.onSurfaceA(0.15)),
+                        ? context.palette.accent.withValues(alpha: 0.6)
+                        : context.palette.textPrimary.withValues(alpha: 0.15)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.shield_outlined, size: 15, color: C.primary),
+                  Icon(Icons.shield_outlined,
+                      size: 15, color: context.palette.accent),
                   const SizedBox(width: C.sm),
                   Text(on ? 'TUN ON' : 'TUN OFF',
-                      style:
-                          T.monoMd(color: on ? C.primary : C.onSurfaceVariant)),
+                      style: T.monoMd(
+                          color: on
+                              ? context.palette.accent
+                              : context.palette.textSecondary)),
                   const SizedBox(width: C.sm),
                   ConnectiveSwitch(
                       key: const Key('dash-tun-toggle'),
@@ -711,196 +705,203 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-        animation: _curve,
-        builder: (context, _) {
-          final t = _curve.value;
-          return SizedBox(
-            width: 64 + 160 * t,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: C.surfaceDim.withValues(alpha: 0.85),
-                border: Border(right: BorderSide(color: C.onSurfaceA(0.10))),
-              ),
-              child: ClipRect(
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.all(C.md),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: C.primaryContainer
-                                      .withValues(alpha: 0.20),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                      color: C.primary.withValues(alpha: 0.40)),
-                                ),
-                                alignment: Alignment.center,
-                                child: const Icon(Icons.all_inclusive,
-                                    size: 18, color: C.primary),
+      animation: _curve,
+      builder: (context, _) {
+        final t = _curve.value;
+        return SizedBox(
+          width: 64 + 160 * t,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: context.palette.surface,
+              border: Border(right: BorderSide(color: context.palette.border)),
+            ),
+            child: ClipRect(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(C.md),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: context.palette.accentTint,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: context.palette.accent
+                                        .withValues(alpha: 0.40)),
                               ),
-                              SizedBox(width: C.md * t),
-                              Expanded(
-                                child: Opacity(
-                                  opacity: t,
-                                  child: Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text('Connective',
-                                            style: T.headlineMd(
-                                                color: C.onSurface),
-                                            softWrap: false,
-                                            overflow: TextOverflow.clip),
+                              alignment: Alignment.center,
+                              child: Icon(Icons.all_inclusive,
+                                  size: 18, color: context.palette.accent),
+                            ),
+                            SizedBox(width: C.md * t),
+                            Expanded(
+                              child: Opacity(
+                                opacity: t,
+                                child: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text('Connective',
+                                          style: T.headlineMd(
+                                              color:
+                                                  context.palette.textPrimary),
+                                          softWrap: false,
+                                          overflow: TextOverflow.clip),
+                                    ),
+                                    const SizedBox(width: C.md),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: C.sm, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: context.palette.surfaceHover,
+                                        borderRadius:
+                                            BorderRadius.circular(C.rSm),
+                                        border: Border.all(
+                                            color: context.palette.border),
                                       ),
-                                      const SizedBox(width: C.md),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: C.sm, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: C.surfaceContainer,
-                                          borderRadius:
-                                              BorderRadius.circular(C.rSm),
-                                          border: Border.all(
-                                              color: C.onSurfaceA(0.10)),
-                                        ),
-                                        child: Text('v6.0',
-                                            style: T.monoSm(
-                                                color: C.onSurfaceVariant)),
+                                      child: Text('v6.0',
+                                          style: T.monoSm(
+                                              color: context
+                                                  .palette.textSecondary)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: C.xl),
+                        for (var i = 0; i < navEntries.length; i++) ...[
+                          if (i > 0) const SizedBox(height: C.xs),
+                          _NavItem(
+                            entry: navEntries[i],
+                            active: i == widget.currentIndex,
+                            labelOpacity: t,
+                            onTap: () => widget.onNavigate(i),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  // Explicit expand/collapse toggle: the only way the
+                  // rail changes width (hover never does). IconButton
+                  // gives keyboard focus + tooltip for free.
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: C.sm),
+                    child: Center(
+                      child: IconButton(
+                        key: const Key('sidebar-toggle'),
+                        tooltip: widget.state.sidebarExpanded
+                            ? 'Collapse sidebar'
+                            : 'Expand sidebar',
+                        iconSize: 18,
+                        color: context.palette.textSecondary,
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size(36, 36),
+                          padding: EdgeInsets.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _toggle,
+                        icon: Icon(widget.state.sidebarExpanded
+                            ? Icons.chevron_left
+                            : Icons.chevron_right),
+                      ),
+                    ),
+                  ),
+                  ListenableBuilder(
+                    listenable: widget.state,
+                    builder: (context, _) {
+                      final s = widget.state;
+                      return Container(
+                        margin: const EdgeInsets.all(C.sm),
+                        padding: const EdgeInsets.all(C.sm),
+                        decoration: BoxDecoration(
+                          color: context.palette.surfaceHover
+                              .withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(C.rDefault),
+                          border: Border.all(color: context.palette.border),
+                        ),
+                        child: Row(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(left: 6),
+                              child: Container(
+                                width: 10,
+                                height: 10,
+                                decoration: BoxDecoration(
+                                  color: s.isConnected
+                                      ? context.palette.success
+                                      : context.palette.textTertiary,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: C.md),
+                            Expanded(
+                              child: Opacity(
+                                opacity: t,
+                                child: SizedBox(
+                                  width: 150,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(s.activeNode,
+                                          style: T.titleMd(
+                                              color:
+                                                  context.palette.textPrimary),
+                                          overflow: TextOverflow.ellipsis),
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          // Flexible: at intermediate
+                                          // animation widths the card is
+                                          // narrower than SizedBox(150);
+                                          // ellipsize instead of overflowing.
+                                          Flexible(
+                                            child: Text(
+                                              s.isConnected
+                                                  ? 'Protected'
+                                                  : 'Disconnected',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: T.monoSm(
+                                                  color: s.isConnected
+                                                      ? context.palette.success
+                                                      : context.palette
+                                                          .textSecondary),
+                                            ),
+                                          ),
+                                          const SizedBox(width: C.xs),
+                                          Text('VLESS',
+                                              style: T.monoSm(
+                                                  color: context
+                                                      .palette.textSecondary)),
+                                        ],
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
-                            ],
-                          ),
-                          const SizedBox(height: C.xl),
-                          for (var i = 0; i < navEntries.length; i++) ...[
-                            if (i > 0) const SizedBox(height: C.xs),
-                            _NavItem(
-                              entry: navEntries[i],
-                              active: i == widget.currentIndex,
-                              labelOpacity: t,
-                              onTap: () => widget.onNavigate(i),
                             ),
                           ],
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    // Explicit expand/collapse toggle: the only way the
-                    // rail changes width (hover never does). IconButton
-                    // gives keyboard focus + tooltip for free.
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: C.sm),
-                      child: Center(
-                        child: IconButton(
-                          key: const Key('sidebar-toggle'),
-                          tooltip: widget.state.sidebarExpanded
-                              ? 'Collapse sidebar'
-                              : 'Expand sidebar',
-                          iconSize: 18,
-                          color: C.onSurfaceVariant,
-                          style: IconButton.styleFrom(
-                            minimumSize: const Size(36, 36),
-                            padding: EdgeInsets.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: _toggle,
-                          icon: Icon(widget.state.sidebarExpanded
-                              ? Icons.chevron_left
-                              : Icons.chevron_right),
                         ),
-                      ),
-                    ),
-                    ListenableBuilder(
-                      listenable: widget.state,
-                      builder: (context, _) {
-                        final s = widget.state;
-                        return Container(
-                          margin: const EdgeInsets.all(C.sm),
-                          padding: const EdgeInsets.all(C.sm),
-                          decoration: BoxDecoration(
-                            color: C.surfaceContainer.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(C.rDefault),
-                            border: Border.all(color: C.onSurfaceA(0.10)),
-                          ),
-                          child: Row(
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.only(left: 6),
-                                child: Container(
-                                  width: 10,
-                                  height: 10,
-                                  decoration: BoxDecoration(
-                                    color:
-                                        s.isConnected ? C.tertiary : C.outline,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: C.md),
-                              Expanded(
-                                child: Opacity(
-                                  opacity: t,
-                                  child: SizedBox(
-                                    width: 150,
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(s.activeNode,
-                                            style:
-                                                T.titleMd(color: C.onSurface),
-                                            overflow: TextOverflow.ellipsis),
-                                        Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            // Flexible: at intermediate
-                                            // animation widths the card is
-                                            // narrower than SizedBox(150);
-                                            // ellipsize instead of overflowing.
-                                            Flexible(
-                                              child: Text(
-                                                s.isConnected
-                                                    ? 'Protected'
-                                                    : 'Disconnected',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: T.monoSm(
-                                                    color: s.isConnected
-                                                        ? C.tertiary
-                                                        : C.onSurfaceVariant),
-                                              ),
-                                            ),
-                                            const SizedBox(width: C.xs),
-                                            Text('VLESS',
-                                                style: T.monoSm(
-                                                    color: C.onSurfaceVariant)),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ),
+                      );
+                    },
+                  ),
+                ],
               ),
             ),
-          );
-        },
+          ),
+        );
+      },
     );
   }
 }
@@ -930,14 +931,14 @@ class _NavItem extends StatelessWidget {
               padding: const EdgeInsets.all(C.sm),
               decoration: BoxDecoration(
                 color: active
-                    ? C.primaryContainer.withValues(alpha: 0.20)
+                    ? context.palette.accentTint
                     : (hovered
-                        ? C.surfaceContainer.withValues(alpha: 0.70)
+                        ? context.palette.surfaceHover.withValues(alpha: 0.70)
                         : Colors.transparent),
-                borderRadius: BorderRadius.circular(9999),
+                borderRadius: BorderRadius.circular(C.rDefault),
                 border: Border.all(
                     color: active
-                        ? C.primary.withValues(alpha: 0.35)
+                        ? context.palette.accentBorder
                         : Colors.transparent),
               ),
               child: Row(
@@ -950,19 +951,19 @@ class _NavItem extends StatelessWidget {
                       child: Icon(entry.icon,
                           size: 18,
                           color: active
-                              ? C.primary
+                              ? context.palette.accent
                               : (hovered
-                                  ? C.onSurface
-                                  : C.onSurfaceVariant)),
+                                  ? context.palette.textPrimary
+                                  : context.palette.textSecondary)),
                     )
                   else
                     Icon(entry.icon,
                         size: 18,
                         color: active
-                            ? C.primary
+                            ? context.palette.accent
                             : (hovered
-                                ? C.onSurface
-                                : C.onSurfaceVariant)),
+                                ? context.palette.textPrimary
+                                : context.palette.textSecondary)),
                   SizedBox(width: C.md * labelOpacity),
                   Flexible(
                     child: Opacity(
@@ -971,8 +972,10 @@ class _NavItem extends StatelessWidget {
                         entry.label,
                         style: T.labelLg(
                             color: active
-                                ? C.onSurface
-                                : (hovered ? C.onSurface : C.onSurfaceVariant)),
+                                ? context.palette.textPrimary
+                                : (hovered
+                                    ? context.palette.textPrimary
+                                    : context.palette.textSecondary)),
                         softWrap: false,
                         overflow: TextOverflow.clip,
                       ),
@@ -1033,8 +1036,7 @@ class ConnectivePageShell extends StatelessWidget {
                   // costs nothing until an update is available —
                   // including right after a manual "Check Now" on
                   // the Settings tab.
-                  state.updateBannerBuilder?.call() ??
-                      const SizedBox.shrink(),
+                  state.updateBannerBuilder?.call() ?? const SizedBox.shrink(),
                   // Error banner on EVERY tab (bug47): previously
                   // lastError was only rendered inside the dashboard,
                   // so failures from routing/settings/logs were
@@ -1044,18 +1046,18 @@ class ConnectivePageShell extends StatelessWidget {
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(
                           horizontal: C.md, vertical: C.xs),
-                      color: C.errorContainer.withValues(alpha: 0.85),
+                      color: context.palette.danger.withValues(alpha: 0.85),
                       child: Row(
                         children: [
                           Icon(Icons.error_outline,
-                              size: 16, color: C.error),
+                              size: 16, color: context.palette.danger),
                           const SizedBox(width: C.sm),
                           Expanded(
                             child: Text(
                               state.errorText!,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: T.bodySm(color: C.onErrorContainer),
+                              style: T.bodySm(color: context.palette.onAccent),
                             ),
                           ),
                           TextButton(
@@ -1092,14 +1094,14 @@ class ConnectiveHeader extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: C.xl, vertical: C.md),
       decoration: BoxDecoration(
-        color: C.surface.withValues(alpha: 0.75),
-        border: Border(bottom: BorderSide(color: C.onSurfaceA(0.10))),
+        color: context.palette.surface,
+        border: Border(bottom: BorderSide(color: context.palette.border)),
       ),
       child: Row(
         children: [
-          Text(title, style: T.headlineLg(color: C.onSurface)),
+          Text(title, style: T.headlineLg(color: context.palette.textPrimary)),
           const SizedBox(width: C.md),
-          Container(width: 1, height: 20, color: C.outlineVariant),
+          Container(width: 1, height: 20, color: context.palette.border),
           const SizedBox(width: C.md),
           Expanded(
             child: ListenableBuilder(
@@ -1114,13 +1116,13 @@ class ConnectiveHeader extends StatelessWidget {
                           horizontal: C.md, vertical: 2),
                       decoration: BoxDecoration(
                         color: s.isConnected
-                            ? C.tertiaryContainer.withValues(alpha: 0.20)
-                            : C.surfaceContainerHighest,
+                            ? context.palette.success.withValues(alpha: 0.20)
+                            : context.palette.neutralChip,
                         borderRadius: BorderRadius.circular(C.rSm),
                         border: Border.all(
                           color: s.isConnected
-                              ? C.tertiary.withValues(alpha: 0.40)
-                              : C.outlineVariant,
+                              ? context.palette.success.withValues(alpha: 0.40)
+                              : context.palette.border,
                         ),
                       ),
                       child: Row(
@@ -1131,7 +1133,7 @@ class ConnectiveHeader extends StatelessWidget {
                             height: 8,
                             decoration: BoxDecoration(
                               color: s.isConnected
-                                  ? C.tertiary
+                                  ? context.palette.success
                                   : Colors.transparent,
                               shape: BoxShape.circle,
                             ),
@@ -1141,8 +1143,8 @@ class ConnectiveHeader extends StatelessWidget {
                             s.isConnected ? 'Protected' : 'Disconnected',
                             style: T.monoSm(
                                 color: s.isConnected
-                                    ? C.tertiary
-                                    : C.onSurfaceVariant),
+                                    ? context.palette.success
+                                    : context.palette.textSecondary),
                           ),
                         ],
                       ),
@@ -1153,7 +1155,7 @@ class ConnectiveHeader extends StatelessWidget {
                         s.isConnected
                             ? '${s.activeNode} · ${s.activeMs}'
                             : '${s.activeNode} · Standby',
-                        style: T.monoMd(color: C.onSurface),
+                        style: T.monoMd(color: context.palette.textPrimary),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

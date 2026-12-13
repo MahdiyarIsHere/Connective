@@ -63,9 +63,13 @@ class BentoController extends ChangeNotifier {
   /// Public notify for grid/handle code.
   void poke() => notifyListeners();
 
-  bool get _isDefault => items.length == defaultOrder.length &&
-      items.indexed.every((entry) => entry.$2.id == defaultOrder[entry.$1] &&
-          !entry.$2.hidden && entry.$2.height == null && entry.$2.span == entry.$2.defaultSpan);
+  bool get _isDefault =>
+      items.length == defaultOrder.length &&
+      items.indexed.every((entry) =>
+          entry.$2.id == defaultOrder[entry.$1] &&
+          !entry.$2.hidden &&
+          entry.$2.height == null &&
+          entry.$2.span == entry.$2.defaultSpan);
 
   void setCustomizing(bool v) {
     customizing = v;
@@ -375,11 +379,12 @@ class _BentoGridState extends State<BentoGrid> {
       final h = dy == 0
           ? item.height
           : (item.naturalHeight + dy).clamp(c.minHeightOf(item), 680.0);
-      if (span != next || height != h)
+      if (span != next || height != h) {
         setState(() {
           span = next;
           height = h;
         });
+      }
     } else if (moving != null) {
       translation.value = delta;
       // Hit-test the original slots so animation cannot change the target.
@@ -482,8 +487,10 @@ class _BentoGridState extends State<BentoGrid> {
                         child: Container(
                             key: const Key('bento-drop'),
                             decoration: BoxDecoration(
-                                color: C.primary.withValues(alpha: .12),
-                                border: Border.all(color: C.primary, width: 2),
+                                color: context.palette.accent
+                                    .withValues(alpha: .12),
+                                border: Border.all(
+                                    color: context.palette.accent, width: 2),
                                 borderRadius: BorderRadius.circular(C.rLg)))),
                   for (final item in order)
                     card(
@@ -509,9 +516,10 @@ class _BentoGridState extends State<BentoGrid> {
             right: 0,
             child: handle(
                 item,
-                const SizedBox.square(
+                SizedBox.square(
                     dimension: 28,
-                    child: Icon(Icons.south_east, size: 16, color: C.primary)),
+                    child: Icon(Icons.south_east,
+                        size: 16, color: context.palette.accent)),
                 resize: true)),
       ]
     ]);
@@ -544,8 +552,8 @@ class _BentoGridState extends State<BentoGrid> {
         key: key,
         tooltip: tip,
         iconSize: 16,
-        color: C.onSurfaceVariant,
-        disabledColor: C.onSurfaceVariant.withValues(alpha: 0.35),
+        color: context.palette.textSecondary,
+        disabledColor: context.palette.textSecondary.withValues(alpha: 0.35),
         style: IconButton.styleFrom(
           minimumSize: const Size(28, 28),
           padding: EdgeInsets.zero,
@@ -562,16 +570,17 @@ class _BentoGridState extends State<BentoGrid> {
             child: handle(
                 item,
                 Row(children: [
-                  const Icon(Icons.drag_indicator,
-                      size: 18, color: C.onSurfaceVariant),
+                  Icon(Icons.drag_indicator,
+                      size: 18, color: context.palette.textSecondary),
                   const SizedBox(width: 4),
                   Expanded(
                       child: Text(item.title.toUpperCase(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: T.labelSm())),
+                          style:
+                              T.labelSm(color: context.palette.textPrimary))),
                   Text(resizing == item ? '$span col' : '$effective col',
-                      style: T.monoSm()),
+                      style: T.monoSm(color: context.palette.textSecondary)),
                 ]))),
         barButton(
             Key('bento-narrow-${item.id}'),

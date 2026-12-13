@@ -21,8 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// refinement pass cares about — flag-emoji names (drawn as bundled
 /// flags in the stitch rows), ⭐ markers, a Persian-containing name, an
 /// offline row, an info entry (excluded from stitch rows), and repeated
-/// log lines. The stitch pages are dark-only by design, so page goldens
-/// are dark at 1280x800, plus the 1180px minimum-window dashboard.
+/// log lines. Both themes are covered at 1280x800, plus the 1180px minimum-window dashboard.
 class _FakeClient extends BackendClient {
   final _events = StreamController<Map<String, dynamic>>.broadcast();
 
@@ -246,9 +245,7 @@ void main() {
   void golden(String description, Future<void> Function(WidgetTester) body) =>
       testWidgets(description, body, skip: Platform.isWindows);
 
-  // Stitch pages ship dark-only (fixed C tokens); light variants of
-  // the same pixels would add no signal.
-  for (final dark in [true]) {
+  for (final dark in [true, false]) {
     final mode = dark ? 'dark' : 'light';
 
     golden('dashboard connected $mode 1280x800', (tester) async {

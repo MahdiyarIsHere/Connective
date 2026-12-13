@@ -276,9 +276,13 @@ class _DashboardPageState extends State<DashboardPage> {
   Color get _orbHintColor {
     if (_connectingHint != null) {
       // JS only changes text during connecting; class from last render stays.
-      return s.isConnected ? C.tertiary : C.onSurfaceVariant;
+      return s.isConnected
+          ? context.palette.success
+          : context.palette.textSecondary;
     }
-    return s.isConnected ? C.tertiary : C.onSurfaceVariant;
+    return s.isConnected
+        ? context.palette.success
+        : context.palette.textSecondary;
   }
 
   void _pingAll() {
@@ -459,28 +463,21 @@ class _DashboardPageState extends State<DashboardPage> {
                 headerActions: _headerActions(),
                 child: SingleChildScrollView(
                   key: const Key('dash-scroll'),
-                  child: ConstrainedBox(
-                    // Outer div is min-h-[1024px]: page height locks at
-                    // 1024 (header ~57 + padding 32 + grid 935); it does
-                    // not grow with the viewport beyond that.
-                    constraints:
-                        const BoxConstraints(minHeight: 1024 - 57 - 32),
-                    child: Padding(
-                      padding: const EdgeInsets.all(C.lg),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _notices(),
-                          BentoGrid(
-                            controller: _bento,
-                            builders: {
-                              'connection': (_) => _connectionPanel(),
-                              'traffic': (_) => _trafficPanel(),
-                              'servers': (_) => _serversPanel(),
-                            },
-                          ),
-                        ],
-                      ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(C.lg),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _notices(),
+                        BentoGrid(
+                          controller: _bento,
+                          builders: {
+                            'connection': (_) => _connectionPanel(),
+                            'traffic': (_) => _trafficPanel(),
+                            'servers': (_) => _serversPanel(),
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -535,7 +532,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!s.backendAlive) {
       add(_notice(
         icon: Icons.cloud_off_outlined,
-        color: C.primary,
+        color: context.palette.accent,
         message: 'Backend unavailable — showing last known state.',
         actionLabel: 'Retry',
         onAction: s.onReconnect,
@@ -544,7 +541,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (s.foreignTunText.isNotEmpty) {
       add(_notice(
         icon: Icons.warning_amber,
-        color: C.primary,
+        color: context.palette.accent,
         message:
             'Another VPN tunnel (${s.foreignTunText}) is active. Connecting may conflict — the backend will fail safely rather than corrupt routes.',
       ));
@@ -552,7 +549,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (s.routingPendingReconnect) {
       add(_notice(
         icon: Icons.settings_backup_restore,
-        color: C.primary,
+        color: context.palette.accent,
         message:
             'Routing changes are saved but not active yet — reconnect to apply them.',
         actionLabel: 'Reconnect',
@@ -581,7 +578,7 @@ class _DashboardPageState extends State<DashboardPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
       decoration: BoxDecoration(
-        color: C.surfaceContainer.withValues(alpha: 0.85),
+        color: context.palette.surfaceHover.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(C.rDefault),
         border: Border.all(color: color.withValues(alpha: 0.40)),
       ),
@@ -589,7 +586,9 @@ class _DashboardPageState extends State<DashboardPage> {
         children: [
           Icon(icon, size: 16, color: color),
           const SizedBox(width: C.sm),
-          Expanded(child: Text(message, style: T.bodySm(color: C.onSurface))),
+          Expanded(
+              child: Text(message,
+                  style: T.bodySm(color: context.palette.textPrimary))),
           if (actionLabel != null) ...[
             const SizedBox(width: C.sm),
             GestureDetector(
@@ -597,7 +596,8 @@ class _DashboardPageState extends State<DashboardPage> {
               onTap: onAction,
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
-                child: Text(actionLabel, style: T.labelLg(color: C.primary)),
+                child: Text(actionLabel,
+                    style: T.labelLg(color: context.palette.accent)),
               ),
             ),
           ],
@@ -621,17 +621,19 @@ class _DashboardPageState extends State<DashboardPage> {
                 padding: const EdgeInsets.symmetric(
                     horizontal: C.sm, vertical: C.xs),
                 decoration: BoxDecoration(
-                  color: C.surfaceContainerHigh.withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(9999),
-                  border: Border.all(color: C.primary.withValues(alpha: 0.40)),
+                  color: context.palette.surfacePressed.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(C.rDefault),
+                  border: Border.all(
+                      color: context.palette.accent.withValues(alpha: 0.40)),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.visibility_outlined,
-                        size: 13, color: C.primary),
+                    Icon(Icons.visibility_outlined,
+                        size: 13, color: context.palette.accent),
                     const SizedBox(width: 4),
-                    Text(b.title, style: T.labelSm(color: C.primary)),
+                    Text(b.title,
+                        style: T.labelSm(color: context.palette.accent)),
                   ],
                 ),
               ),
@@ -645,7 +647,7 @@ class _DashboardPageState extends State<DashboardPage> {
         PillButton(
           label: 'Reset',
           icon: Icons.restart_alt,
-          iconColor: C.onSurfaceVariant,
+          iconColor: context.palette.textSecondary,
           iconSize: 15,
           onPressed: () {
             // Single atomic reset+clear (no save/remove race).
@@ -671,15 +673,16 @@ class _DashboardPageState extends State<DashboardPage> {
                       const EdgeInsets.symmetric(horizontal: C.md, vertical: 6),
                   decoration: BoxDecoration(
                     color: active
-                        ? C.primaryContainer
-                        : C.surfaceContainer.withValues(alpha: 0.75),
-                    borderRadius: BorderRadius.circular(9999),
+                        ? context.palette.accent
+                        : context.palette.surfaceHover.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(C.rDefault),
                     border: Border.all(
                         color: active
-                            ? C.primary.withValues(alpha: 0.60)
+                            ? context.palette.accent.withValues(alpha: 0.60)
                             : (hovered
-                                ? C.primary.withValues(alpha: 0.6)
-                                : C.onSurfaceA(0.15))),
+                                ? context.palette.accent.withValues(alpha: 0.6)
+                                : context.palette.textPrimary
+                                    .withValues(alpha: 0.15))),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -689,13 +692,15 @@ class _DashboardPageState extends State<DashboardPage> {
                               ? Icons.check
                               : Icons.dashboard_customize_outlined,
                           size: 15,
-                          color: active ? C.onPrimaryContainer : C.primary),
+                          color: active
+                              ? context.palette.onAccent
+                              : context.palette.accent),
                       const SizedBox(width: C.xs),
                       Text(active ? 'Done' : 'Customize',
                           style: T.labelLg(
                               color: active
-                                  ? C.onPrimaryContainer
-                                  : C.onSurfaceVariant)),
+                                  ? context.palette.onAccent
+                                  : context.palette.textSecondary)),
                     ],
                   ),
                 ),
@@ -737,7 +742,8 @@ class _DashboardPageState extends State<DashboardPage> {
                               child: Text(s.activeNode,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: T.headlineLg(color: C.onSurface))),
+                                  style: T.headlineLg(
+                                      color: context.palette.textPrimary))),
                           _latencyChip(),
                         ],
                       ),
@@ -746,7 +752,8 @@ class _DashboardPageState extends State<DashboardPage> {
                           s.isLive
                               ? s.activeProtocolLine
                               : 'VLESS / REALITY · EU-West',
-                          style: T.monoMd(color: C.onSurfaceVariant)),
+                          style:
+                              T.monoMd(color: context.palette.textSecondary)),
                       const SizedBox(height: C.sm),
                       Text(_orbHintText, style: T.bodySm(color: _orbHintColor)),
                     ],
@@ -755,7 +762,7 @@ class _DashboardPageState extends State<DashboardPage> {
               ],
             ),
             const SizedBox(height: C.md),
-            Container(height: 1, color: C.onSurfaceA(0.10)),
+            Container(height: 1, color: context.palette.border),
             const SizedBox(height: C.md),
             Row(
               children: [
@@ -764,9 +771,10 @@ class _DashboardPageState extends State<DashboardPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Server selection',
-                          style: T.titleMd(color: C.onSurface)),
+                          style: T.titleMd(color: context.palette.textPrimary)),
                       Text(_modeHelperText,
-                          style: T.bodySm(color: C.onSurfaceVariant)),
+                          style:
+                              T.bodySm(color: context.palette.textSecondary)),
                     ],
                   ),
                 ),
@@ -788,9 +796,9 @@ class _DashboardPageState extends State<DashboardPage> {
               padding:
                   const EdgeInsets.symmetric(horizontal: C.md, vertical: C.xs),
               decoration: BoxDecoration(
-                color: C.surfaceContainer.withValues(alpha: 0.80),
+                color: context.palette.surfaceHover.withValues(alpha: 0.80),
                 borderRadius: BorderRadius.circular(C.rSm),
-                border: Border.all(color: C.onSurfaceA(0.10)),
+                border: Border.all(color: context.palette.border),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -799,14 +807,17 @@ class _DashboardPageState extends State<DashboardPage> {
                     width: 8,
                     height: 8,
                     decoration: BoxDecoration(
-                        color: s.isConnected ? C.tertiary : C.outline,
+                        color: s.isConnected
+                            ? context.palette.success
+                            : context.palette.textTertiary,
                         shape: BoxShape.circle),
                   ),
                   const SizedBox(width: C.xs),
                   Text(s.activeMs,
                       style: T.monoMd(
-                          color:
-                              s.isConnected ? C.tertiary : C.onSurfaceVariant)),
+                          color: s.isConnected
+                              ? context.palette.success
+                              : context.palette.textSecondary)),
                 ],
               ),
             ),
@@ -818,22 +829,25 @@ class _DashboardPageState extends State<DashboardPage> {
                   width: 192,
                   padding: const EdgeInsets.all(C.sm),
                   decoration: BoxDecoration(
-                    color: C.surfaceContainerHighest.withValues(alpha: 0.95),
+                    color: context.palette.neutralChip.withValues(alpha: 0.95),
                     borderRadius: BorderRadius.circular(C.rDefault),
-                    border: Border.all(color: C.onSurfaceA(0.15)),
+                    border: Border.all(
+                        color: context.palette.textPrimary
+                            .withValues(alpha: 0.15)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text('Latency Breakdown',
-                          style: T.labelSm(color: C.onSurface)),
+                          style: T.labelSm(color: context.palette.textPrimary)),
                       const SizedBox(height: 2),
                       Text(
                           s.isLive
                               ? s.latencyBreakdownText
                               : 'TCP: 42 ms · TLS: 55 ms',
-                          style: T.monoSm(color: C.onSurfaceVariant)),
+                          style:
+                              T.monoSm(color: context.palette.textSecondary)),
                     ],
                   ),
                 ),
@@ -846,49 +860,8 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Widget _dial() {
     final mode = s.robotMode;
-    Color borderColor;
-    List<BoxShadow> shadows;
-    Color glow;
-    switch (mode) {
-      case RobotMode.connected:
-        borderColor = _dialHovered
-            ? C.tertiary.withValues(alpha: 0.75)
-            : C.tertiary.withValues(alpha: 0.40);
-        glow = const Color(0xFF44FF9C);
-        shadows = [
-          const BoxShadow(
-              color: Color(0xD1000000), blurRadius: 32, offset: Offset(0, 16)),
-          BoxShadow(color: C.tertiary.withValues(alpha: 0.18), blurRadius: 28),
-        ];
-      case RobotMode.connecting:
-        borderColor = C.primary.withValues(alpha: 0.50);
-        glow = const Color(0xFFFFB52E);
-        shadows = [
-          const BoxShadow(
-              color: Color(0xD1000000), blurRadius: 32, offset: Offset(0, 16)),
-          BoxShadow(
-              color: C.primaryContainer.withValues(alpha: 0.22),
-              blurRadius: 28),
-        ];
-      case RobotMode.disconnected:
-        borderColor = _dialHovered
-            ? C.primary.withValues(alpha: 0.70)
-            : C.error.withValues(alpha: 0.45);
-        glow = const Color(0xFFFF4552);
-        shadows = [
-          const BoxShadow(
-              color: Color(0xD1000000), blurRadius: 32, offset: Offset(0, 16)),
-          BoxShadow(
-              color: const Color(0xFFEF4444).withValues(alpha: 0.15),
-              blurRadius: 24),
-        ];
-    }
-    if (_dialPressed) {
-      shadows = const [
-        BoxShadow(
-            color: Color(0xD9000000), blurRadius: 12, offset: Offset(0, 4))
-      ];
-    }
+    final borderColor =
+        _dialHovered ? context.palette.accent : context.palette.border;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _dialHovered = true),
@@ -920,22 +893,13 @@ class _DashboardPageState extends State<DashboardPage> {
                 key: _dialKey,
                 duration: C.stateChange,
                 curve: C.easeStateChange,
-                width: 160,
-                height: 160,
+                width: 136,
+                height: 136,
                 padding: const EdgeInsets.all(C.sm),
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      C.surfaceContainerHigh,
-                      C.surfaceContainerLow,
-                      C.surfaceDim
-                    ],
-                  ),
+                  color: context.palette.accentTint,
                   shape: BoxShape.circle,
                   border: Border.all(color: borderColor),
-                  boxShadow: shadows,
                 ),
                 child: Stack(
                   clipBehavior: Clip.none,
@@ -943,33 +907,12 @@ class _DashboardPageState extends State<DashboardPage> {
                     DecoratedBox(
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        gradient: const RadialGradient(
-                          center: Alignment(0, -0.48),
-                          radius: 1.1,
-                          colors: [
-                            Color(0xFF22252D),
-                            Color(0xFF111318),
-                            Color(0xFF08090C)
-                          ],
-                          stops: [0, 0.7, 1],
-                        ),
-                        border: Border.all(color: C.onSurfaceA(0.10)),
+                        color: context.palette.surface,
+                        border: Border.all(color: context.palette.border),
                       ),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          CustomPaint(painter: DialRingPainter(glow)),
-                          // inset top shadow of the well (approx of inset_0_6px_18px)
-                          const DecoratedBox(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.center,
-                                colors: [Color(0xE0000000), Color(0x00000000)],
-                              ),
-                            ),
-                          ),
                           Center(
                             child: Padding(
                               padding: const EdgeInsets.only(top: 4),
@@ -996,19 +939,15 @@ class _DashboardPageState extends State<DashboardPage> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 2),
                             decoration: BoxDecoration(
-                              color: C.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(9999),
+                              color: context.palette.neutralChip,
+                              borderRadius: BorderRadius.circular(C.rDefault),
                               border: Border.all(
-                                  color: C.primary.withValues(alpha: 0.40)),
-                              boxShadow: const [
-                                BoxShadow(
-                                    color: Color(0x66000000),
-                                    blurRadius: 8,
-                                    offset: Offset(0, 4))
-                              ],
+                                  color: context.palette.accent
+                                      .withValues(alpha: 0.40)),
                             ),
                             child: Text(_dialBubble!,
-                                style: T.monoSm(color: C.onSurface)),
+                                style: T.monoSm(
+                                    color: context.palette.textPrimary)),
                           ),
                         ),
                       ),
@@ -1049,7 +988,8 @@ class _DashboardPageState extends State<DashboardPage> {
                       child: Text('Live Traffic',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: T.headlineMd(color: C.onSurface)),
+                          style:
+                              T.headlineMd(color: context.palette.textPrimary)),
                     ),
                     const SizedBox(width: C.sm),
                     Container(
@@ -1057,13 +997,14 @@ class _DashboardPageState extends State<DashboardPage> {
                           horizontal: C.sm, vertical: 2),
                       decoration: BoxDecoration(
                         color: s.isConnected
-                            ? C.tertiaryContainer.withValues(alpha: 0.20)
-                            : C.surfaceContainerHighest,
+                            ? context.palette.success.withValues(alpha: 0.20)
+                            : context.palette.neutralChip,
                         borderRadius: BorderRadius.circular(C.rSm),
                         border: Border.all(
                             color: s.isConnected
-                                ? C.tertiary.withValues(alpha: 0.30)
-                                : C.outlineVariant),
+                                ? context.palette.success
+                                    .withValues(alpha: 0.30)
+                                : context.palette.border),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1072,23 +1013,25 @@ class _DashboardPageState extends State<DashboardPage> {
                             width: 6,
                             height: 6,
                             decoration: BoxDecoration(
-                                color: s.isConnected ? C.tertiary : C.outline,
+                                color: s.isConnected
+                                    ? context.palette.success
+                                    : context.palette.textTertiary,
                                 shape: BoxShape.circle),
                           ),
                           const SizedBox(width: C.xs),
                           Text(s.isConnected ? 'Live' : 'Paused',
                               style: T.monoSm(
                                   color: s.isConnected
-                                      ? C.tertiary
-                                      : C.onSurfaceVariant)),
+                                      ? context.palette.success
+                                      : context.palette.textSecondary)),
                         ],
                       ),
                     ),
                     const Spacer(),
-                    _legendDot(C.tertiary, 'Upload',
+                    _legendDot(context.palette.success, 'Upload',
                         showLabel: showLegendLabels),
                     SizedBox(width: showLegendLabels ? C.lg : C.sm),
-                    _legendDot(C.secondary, 'Download',
+                    _legendDot(context.palette.chartDown, 'Download',
                         showLabel: showLegendLabels),
                   ],
                 );
@@ -1114,7 +1057,7 @@ class _DashboardPageState extends State<DashboardPage> {
             decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
         if (showLabel) ...[
           const SizedBox(width: C.xs),
-          Text(label, style: T.bodySm(color: C.onSurfaceVariant)),
+          Text(label, style: T.bodySm(color: context.palette.textSecondary)),
         ],
       ],
     );
@@ -1124,15 +1067,15 @@ class _DashboardPageState extends State<DashboardPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
       decoration: BoxDecoration(
-        color: C.surfaceDim.withValues(alpha: 0.55),
+        color: context.palette.bg.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: C.onSurfaceA(0.10)),
+        border: Border.all(color: context.palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: T.labelSm(color: C.onSurfaceVariant)),
+          Text(label, style: T.labelSm(color: context.palette.textSecondary)),
           Text(value,
               style: T.headlineMd(color: color),
               overflow: TextOverflow.ellipsis),
@@ -1143,10 +1086,12 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Widget _statCards() {
     final cards = [
-      _statCard('Downlink', _downText, C.secondary),
-      _statCard('Uplink', _upText, C.tertiary),
-      _statCard('Session', s.isLive ? s.sessionText : '1.82 GB', C.onSurface),
-      _statCard('Uptime', s.isLive ? s.uptimeText : '1h 09m', C.onSurface),
+      _statCard('Downlink', _downText, context.palette.chartDown),
+      _statCard('Uplink', _upText, context.palette.success),
+      _statCard('Session', s.isLive ? s.sessionText : '1.82 GB',
+          context.palette.textPrimary),
+      _statCard('Uptime', s.isLive ? s.uptimeText : '1h 09m',
+          context.palette.textPrimary),
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1177,7 +1122,7 @@ class _DashboardPageState extends State<DashboardPage> {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       textAlign: TextAlign.right,
-      style: T.monoSm(color: C.onSurfaceVariant));
+      style: T.monoSm(color: context.palette.textSecondary));
 
   /// Evenly spaced subset of [labels] (at most [maxCount], ends kept)
   /// so the x-axis fits the plot width instead of overflowing it.
@@ -1197,8 +1142,9 @@ class _DashboardPageState extends State<DashboardPage> {
     // axis width + gap, so the x labels always align with (and stay
     // inside) the plot area at any panel width.
     const axisWidth = 76.0;
-    final labels = s.chartTimeLabels.isNotEmpty
-        ? s.chartTimeLabels
+    final times = s.chartTimeLabels;
+    final labels = s.isLive
+        ? (times.isEmpty ? const ['00:00:00'] : times)
         : const ['13:19:44', '13:20:04', '13:20:23', '13:20:43'];
     return Container(
       key: const Key('dash-chart-box'),
@@ -1208,16 +1154,17 @@ class _DashboardPageState extends State<DashboardPage> {
       padding:
           const EdgeInsets.only(left: C.md, right: C.md, top: C.sm, bottom: 4),
       decoration: BoxDecoration(
-        color: C.surfaceDim.withValues(alpha: 0.70),
+        color: context.palette.bg.withValues(alpha: 0.70),
         borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: C.onSurfaceA(0.10)),
+        border: Border.all(color: context.palette.border),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final plotWidth = constraints.maxWidth - axisWidth - C.sm;
           // ~62px per HH:mm:ss label; drop middle labels when narrow.
-          final maxLabels = (plotWidth / 62).floor().clamp(1, labels.length);
-          final shown = _pickTimeLabels(labels, maxLabels);
+          final maxLabels =
+              (plotWidth / 62).floor().clamp(1, math.min(4, labels.length));
+          final shown = _pickTimeLabels(labels, maxLabels.toInt());
           return Column(
             children: [
               Expanded(
@@ -1243,12 +1190,14 @@ class _DashboardPageState extends State<DashboardPage> {
                         child: TrafficChart(
                             key: const Key('dash-traffic-chart'),
                             connected: s.isConnected,
+                            live: s.isLive,
+                            times: times,
                             upValues: s.chartUpValues,
                             downValues: s.chartDownValues)),
                   ],
                 ),
               ),
-              Container(height: 1, color: C.onSurfaceA(0.10)),
+              Container(height: 1, color: context.palette.border),
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Row(
@@ -1265,7 +1214,8 @@ class _DashboardPageState extends State<DashboardPage> {
                           child: Text(shown[i],
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: T.monoSm(color: C.onSurfaceVariant)),
+                              style: T.monoSm(
+                                  color: context.palette.textSecondary)),
                         ),
                       ),
                   ],
@@ -1298,14 +1248,14 @@ class _DashboardPageState extends State<DashboardPage> {
               width: 28,
               height: 28,
               decoration: BoxDecoration(
-                color: C.surfaceContainerHigh.withValues(alpha: 0.85),
+                color: context.palette.surfacePressed.withValues(alpha: 0.85),
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: hovered
                       ? (danger
-                          ? C.error.withValues(alpha: 0.6)
-                          : C.primary.withValues(alpha: 0.6))
-                      : C.onSurfaceA(0.15),
+                          ? context.palette.danger.withValues(alpha: 0.6)
+                          : context.palette.accent.withValues(alpha: 0.6))
+                      : context.palette.textPrimary.withValues(alpha: 0.15),
                 ),
               ),
               alignment: Alignment.center,
@@ -1314,8 +1264,10 @@ class _DashboardPageState extends State<DashboardPage> {
                   spinning: spinning,
                   size: 13,
                   color: hovered
-                      ? (danger ? C.error : C.onSurface)
-                      : C.onSurfaceVariant),
+                      ? (danger
+                          ? context.palette.danger
+                          : context.palette.textPrimary)
+                      : context.palette.textSecondary),
             ),
           ),
         ),
@@ -1343,13 +1295,13 @@ class _DashboardPageState extends State<DashboardPage> {
             padding:
                 const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
             decoration: BoxDecoration(
-              color:
-                  C.surfaceContainer.withValues(alpha: hovered ? 0.85 : 0.60),
+              color: context.palette.surfaceHover
+                  .withValues(alpha: hovered ? 0.85 : 0.60),
               borderRadius: BorderRadius.circular(C.rDefault),
               border: Border.all(
                   color: hovered
-                      ? C.primary.withValues(alpha: 0.6)
-                      : C.onSurfaceA(0.10)),
+                      ? context.palette.accent.withValues(alpha: 0.6)
+                      : context.palette.border),
             ),
             child: Row(
               children: [
@@ -1357,12 +1309,15 @@ class _DashboardPageState extends State<DashboardPage> {
                   width: 28,
                   height: 28,
                   decoration: BoxDecoration(
-                    color: C.surfaceContainerHigh,
+                    color: context.palette.surfacePressed,
                     borderRadius: BorderRadius.circular(C.rSm),
-                    border: Border.all(color: C.onSurfaceA(0.15)),
+                    border: Border.all(
+                        color: context.palette.textPrimary
+                            .withValues(alpha: 0.15)),
                   ),
                   alignment: Alignment.center,
-                  child: Text(sec.badge, style: T.titleMd(color: C.primary)),
+                  child: Text(sec.badge,
+                      style: T.titleMd(color: context.palette.accent)),
                 ),
                 const SizedBox(width: C.sm),
                 Expanded(
@@ -1371,11 +1326,11 @@ class _DashboardPageState extends State<DashboardPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(sec.name,
-                          style: T.titleMd(color: C.onSurface),
+                          style: T.titleMd(color: context.palette.textPrimary),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
                       Text(sec.detail,
-                          style: T.monoSm(color: C.onSurfaceVariant),
+                          style: T.monoSm(color: context.palette.textSecondary),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
                     ],
@@ -1432,8 +1387,8 @@ class _DashboardPageState extends State<DashboardPage> {
                   turns: expanded ? 0.5 : 0,
                   duration: C.stateChange,
                   curve: C.easeStateChange,
-                  child: const Icon(Icons.expand_more,
-                      size: 18, color: C.onSurfaceVariant),
+                  child: Icon(Icons.expand_more,
+                      size: 18, color: context.palette.textSecondary),
                 ),
               ],
             ),
@@ -1464,7 +1419,7 @@ class _DashboardPageState extends State<DashboardPage> {
             padding:
                 const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
             child: Text('No servers in this subscription yet',
-                style: T.monoSm(color: C.onSurfaceVariant)),
+                style: T.monoSm(color: context.palette.textSecondary)),
           ));
         }
         for (final srv in visible) {
@@ -1489,18 +1444,19 @@ class _DashboardPageState extends State<DashboardPage> {
           children: [
             Row(
               children: [
-                Text('Servers', style: T.headlineMd(color: C.onSurface)),
+                Text('Servers',
+                    style: T.headlineMd(color: context.palette.textPrimary)),
                 const SizedBox(width: C.sm),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
                   decoration: BoxDecoration(
-                    color: C.surfaceContainerHighest,
+                    color: context.palette.neutralChip,
                     borderRadius: BorderRadius.circular(C.rSm),
-                    border: Border.all(color: C.onSurfaceA(0.10)),
+                    border: Border.all(color: context.palette.border),
                   ),
                   child: Text('${_servers.length}',
-                      style: T.monoSm(color: C.onSurface)),
+                      style: T.monoSm(color: context.palette.textPrimary)),
                 ),
                 const SizedBox(width: C.md),
                 Expanded(
@@ -1531,14 +1487,16 @@ class _DashboardPageState extends State<DashboardPage> {
                                   horizontal: C.md, vertical: 6),
                               decoration: BoxDecoration(
                                 color: hovered
-                                    ? C.surfaceContainerHighest
-                                    : C.surfaceContainerHigh
+                                    ? context.palette.neutralChip
+                                    : context.palette.surfacePressed
                                         .withValues(alpha: 0.85),
-                                borderRadius: BorderRadius.circular(9999),
+                                borderRadius: BorderRadius.circular(C.rDefault),
                                 border: Border.all(
                                     color: hovered
-                                        ? C.primary.withValues(alpha: 0.6)
-                                        : C.onSurfaceA(0.15)),
+                                        ? context.palette.accent
+                                            .withValues(alpha: 0.6)
+                                        : context.palette.textPrimary
+                                            .withValues(alpha: 0.15)),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -1547,10 +1505,11 @@ class _DashboardPageState extends State<DashboardPage> {
                                       icon: _pingIcon,
                                       spinning: _pingSpinning,
                                       size: 15,
-                                      color: C.primary),
+                                      color: context.palette.accent),
                                   const SizedBox(width: C.xs),
                                   Text(_pingLabel,
-                                      style: T.labelLg(color: C.onSurface)),
+                                      style: T.labelLg(
+                                          color: context.palette.textPrimary)),
                                 ],
                               ),
                             ),
@@ -1574,20 +1533,22 @@ class _DashboardPageState extends State<DashboardPage> {
                                 width: 36,
                                 height: 36,
                                 decoration: BoxDecoration(
-                                  color: C.surfaceContainerHigh
+                                  color: context.palette.surfacePressed
                                       .withValues(alpha: 0.85),
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                       color: hovered
-                                          ? C.primary.withValues(alpha: 0.6)
-                                          : C.onSurfaceA(0.15)),
+                                          ? context.palette.accent
+                                              .withValues(alpha: 0.6)
+                                          : context.palette.textPrimary
+                                              .withValues(alpha: 0.15)),
                                 ),
                                 alignment: Alignment.center,
                                 child: Icon(Icons.add,
                                     size: 15,
                                     color: hovered
-                                        ? C.onSurface
-                                        : C.onSurfaceVariant),
+                                        ? context.palette.textPrimary
+                                        : context.palette.textSecondary),
                               ),
                             ),
                           ),
@@ -1619,17 +1580,18 @@ class _DashboardPageState extends State<DashboardPage> {
                     Padding(
                       padding: const EdgeInsets.only(bottom: C.xs),
                       child: Text('Sort: Latency',
-                          style: T.monoSm(color: C.onSurfaceVariant)),
+                          style:
+                              T.monoSm(color: context.palette.textSecondary)),
                     ),
                 ],
               ),
             ),
-            Container(height: 1, color: C.onSurfaceA(0.10)),
+            Container(height: 1, color: context.palette.border),
             const SizedBox(height: C.md),
             Container(
               constraints: const BoxConstraints(maxHeight: 268),
               decoration: BoxDecoration(
-                color: C.surfaceDim.withValues(alpha: 0.50),
+                color: context.palette.bg.withValues(alpha: 0.50),
                 borderRadius: BorderRadius.circular(C.rDefault),
               ),
               child: ClipRRect(
@@ -1647,7 +1609,8 @@ class _DashboardPageState extends State<DashboardPage> {
                             padding: const EdgeInsets.all(C.md),
                             child: Text(
                                 'No servers yet — add a subscription to get started',
-                                style: T.monoSm(color: C.onSurfaceVariant)),
+                                style: T.monoSm(
+                                    color: context.palette.textSecondary)),
                           ),
                         ..._sectionWidgets(),
                       ],
@@ -1675,7 +1638,8 @@ class _DashboardPageState extends State<DashboardPage> {
             decoration: BoxDecoration(
               border: Border(
                   bottom: BorderSide(
-                      color: active ? C.primaryContainer : Colors.transparent,
+                      color:
+                          active ? context.palette.accent : Colors.transparent,
                       width: 2)),
             ),
             child: Text(label,
@@ -1683,8 +1647,10 @@ class _DashboardPageState extends State<DashboardPage> {
                 overflow: TextOverflow.ellipsis,
                 style: T.labelLg(
                     color: active
-                        ? C.onSurface
-                        : (hovered ? C.onSurface : C.onSurfaceVariant))),
+                        ? context.palette.textPrimary
+                        : (hovered
+                            ? context.palette.textPrimary
+                            : context.palette.textSecondary))),
           ),
         ),
       ),
@@ -1721,24 +1687,15 @@ class _DashboardPageState extends State<DashboardPage> {
                     horizontal: C.md, vertical: C.sm),
                 decoration: BoxDecoration(
                   color: selected
-                      ? C.surfaceContainerHigh.withValues(alpha: 0.95)
+                      ? context.palette.accentTint
                       : (hovered && !srv.offline
-                          ? C.surfaceContainer.withValues(alpha: 0.75)
+                          ? context.palette.surfaceHover.withValues(alpha: 0.75)
                           : Colors.transparent),
                   borderRadius: BorderRadius.circular(C.rDefault),
                   border: Border.all(
                       color: selected
-                          ? C.tertiary.withValues(alpha: 0.50)
+                          ? context.palette.accentBorder
                           : Colors.transparent),
-                  boxShadow: selected
-                      ? const [
-                          BoxShadow(
-                              color: Color(0xB3000000),
-                              blurRadius: 24,
-                              offset: Offset(0, 10),
-                              spreadRadius: -4)
-                        ]
-                      : null,
                 ),
                 child: Row(
                   children: [
@@ -1757,7 +1714,9 @@ class _DashboardPageState extends State<DashboardPage> {
                           child: Icon(
                             srv.fav ? Icons.star : Icons.star_outline,
                             size: 15,
-                            color: srv.fav ? C.primary : C.onSurfaceVariant,
+                            color: srv.fav
+                                ? context.palette.accent
+                                : context.palette.textSecondary,
                           ),
                         ),
                       ),
@@ -1776,17 +1735,20 @@ class _DashboardPageState extends State<DashboardPage> {
                                 child: Text(srv.name,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: T.titleMd(color: C.onSurface)),
+                                    style: T.titleMd(
+                                        color: context.palette.textPrimary)),
                               ),
                               if (selected) ...[
                                 const SizedBox(width: C.sm),
                                 Text('ACTIVE',
-                                    style: T.monoSm(color: C.tertiary)),
+                                    style: T.monoSm(
+                                        color: context.palette.success)),
                               ],
                             ],
                           ),
                           Text(srv.protocol,
-                              style: T.monoSm(color: C.onSurfaceVariant)),
+                              style: T.monoSm(
+                                  color: context.palette.textSecondary)),
                         ],
                       ),
                     ),
@@ -1806,14 +1768,15 @@ class _DashboardPageState extends State<DashboardPage> {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('---', style: T.monoMd(color: C.error)),
+          Text('---', style: T.monoMd(color: context.palette.danger)),
           const SizedBox(width: C.md),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: 2),
             decoration: BoxDecoration(
-              color: C.errorContainer.withValues(alpha: 0.40),
+              color: context.palette.danger.withValues(alpha: 0.40),
               borderRadius: BorderRadius.circular(C.rSm),
-              border: Border.all(color: C.error.withValues(alpha: 0.40)),
+              border: Border.all(
+                  color: context.palette.danger.withValues(alpha: 0.40)),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1821,10 +1784,10 @@ class _DashboardPageState extends State<DashboardPage> {
                 Container(
                     width: 6,
                     height: 6,
-                    decoration: const BoxDecoration(
-                        color: C.error, shape: BoxShape.circle)),
+                    decoration: BoxDecoration(
+                        color: context.palette.danger, shape: BoxShape.circle)),
                 const SizedBox(width: C.xs),
-                Text('Offline', style: T.monoSm(color: C.error)),
+                Text('Offline', style: T.monoSm(color: context.palette.danger)),
               ],
             ),
           ),
@@ -1835,21 +1798,24 @@ class _DashboardPageState extends State<DashboardPage> {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(srv.msText, style: T.monoMd(color: C.tertiary)),
+          Text(srv.msText, style: T.monoMd(color: context.palette.success)),
           const SizedBox(width: C.md),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: 2),
             decoration: BoxDecoration(
-              color: C.tertiaryContainer.withValues(alpha: 0.25),
-              borderRadius: BorderRadius.circular(9999),
-              border: Border.all(color: C.tertiary.withValues(alpha: 0.40)),
+              color: context.palette.success.withValues(alpha: 0.25),
+              borderRadius: BorderRadius.circular(C.rDefault),
+              border: Border.all(
+                  color: context.palette.success.withValues(alpha: 0.40)),
             ),
-            child: Text('Connected', style: T.monoSm(color: C.tertiary)),
+            child: Text('Connected',
+                style: T.monoSm(color: context.palette.success)),
           ),
         ],
       );
     }
-    final msColor = srv.ms > 80 ? C.onSurfaceVariant : C.tertiary;
+    final msColor =
+        srv.ms > 80 ? context.palette.textSecondary : context.palette.success;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1865,13 +1831,19 @@ class _DashboardPageState extends State<DashboardPage> {
                 padding: const EdgeInsets.symmetric(
                     horizontal: C.md, vertical: C.xs),
                 decoration: BoxDecoration(
-                  color: C.surfaceContainerHigh.withValues(alpha: 0.90),
-                  borderRadius: BorderRadius.circular(9999),
+                  color: context.palette.surfacePressed.withValues(alpha: 0.90),
+                  borderRadius: BorderRadius.circular(C.rDefault),
                   border: Border.all(
-                      color: hovered ? C.primary : C.onSurfaceA(0.15)),
+                      color: hovered
+                          ? context.palette.accent
+                          : context.palette.textPrimary
+                              .withValues(alpha: 0.15)),
                 ),
                 child: Text('Switch',
-                    style: T.labelSm(color: hovered ? C.primary : C.onSurface)),
+                    style: T.labelSm(
+                        color: hovered
+                            ? context.palette.accent
+                            : context.palette.textPrimary)),
               ),
             ),
           ),

@@ -21,6 +21,12 @@ import 'state.dart';
 /// lib/pages wrappers (one per page) and by the desktop shell.
 class StitchLiveState extends ConnectiveState {
   final AppStore store;
+  @override
+  String get themeMode => switch (store.settings.theme) {
+        'light' => 'light',
+        'system' => 'system',
+        _ => 'dark'
+      };
   bool _disposed = false;
 
   // Traffic history for the chart (newest last). Samples append on
@@ -63,8 +69,7 @@ class StitchLiveState extends ConnectiveState {
     // overrides it; picking any other routing mode leaves DNS alone.
     onRoutingModeChanged = (m) => store.updateSettings(store.settings.copyWith(
           routingMode: m,
-          dnsMode:
-              m == 'iran-direct' ? 'proxy-aware' : store.settings.dnsMode,
+          dnsMode: m == 'iran-direct' ? 'proxy-aware' : store.settings.dnsMode,
         ));
     onDnsModeChanged = (m) => store.updateSettings(store.settings
         .copyWith(dnsMode: m == 'system' ? 'system' : 'proxy-aware'));
@@ -101,6 +106,8 @@ class StitchLiveState extends ConnectiveState {
         store.notifyListeners();
       }
     };
+    onThemeChanged =
+        (mode) => store.updateSettings(store.settings.copyWith(theme: mode));
     onAutoConnectChanged =
         (v) => store.updateSettings(store.settings.copyWith(autoConnect: v));
     onMixedPortChanged = (v) {
@@ -438,22 +445,10 @@ class StitchLiveState extends ConnectiveState {
 
   @override
   List<String> get chartTimeLabels {
-    if (_histDurationsMs.isEmpty) return const [];
-    // Session-relative clock (base 13:19:44 + sample offset): stable
-    // across runs/machines, unlike wall-clock sample times.
-    final base = _histDurationsMs.first;
-    final idx = <int>[
-      0,
-      _histDurationsMs.length ~/ 3,
-      (2 * _histDurationsMs.length) ~/ 3,
-      _histDurationsMs.length - 1,
-    ];
+    // Elapsed session time, one label per sample for hover and axis ticks.
     return [
-      for (final i in idx)
-        _clock(DateTime(2026, 1, 1, 13, 19, 44).add(Duration(
-            milliseconds:
-                _histDurationsMs[i.clamp(0, _histDurationsMs.length - 1)] -
-                    base))),
+      for (final ms in _histDurationsMs)
+        Duration(milliseconds: ms).toString().split('.').first.padLeft(8, '0')
     ];
   }
 

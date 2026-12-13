@@ -242,7 +242,7 @@ void main() {
         expect(inside(box, tester.getRect(find.text(label))), isTrue,
             reason: 'y label $label inside card');
       }
-      final times = find.textContaining('13:19:');
+      final times = find.textContaining('01:01:');
       expect(times, findsWidgets);
       for (final element in times.evaluate()) {
         expect(inside(box, rectOf(element)), isTrue,
