@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../state.dart';
@@ -633,7 +631,10 @@ const navEntries = <NavEntry>[
   NavEntry('Logs', Icons.terminal),
 ];
 
-/// Collapsible left rail: w-16, hover:w-56, 200ms width transition.
+/// Left rail: w-16 collapsed, w-56 expanded, 200ms width transition.
+/// Expansion is driven ONLY by the small toggle button at the foot of
+/// the rail (state.sidebarExpanded) — hovering the rail never expands
+/// it.
 class ConnectiveSidebar extends StatefulWidget {
   final int currentIndex;
   final ConnectiveState state;
@@ -651,44 +652,65 @@ class ConnectiveSidebar extends StatefulWidget {
 class _ConnectiveSidebarState extends State<ConnectiveSidebar>
     with SingleTickerProviderStateMixin {
   // One controller drives width + label opacity together (200ms,
-  // ease-tab-slide), so they can never fight each other. Collapse is
-  // debounced 180ms: while the rail is still growing, a fast pointer
-  // can momentarily leave the animated bounds; without the debounce
-  // that caused expand/collapse flicker ("unstable" sidebar).
-  late final AnimationController _ctrl =
-      AnimationController(vsync: this, duration: C.tabSlide);
+  // ease-tab-slide), so they can never fight each other. It follows
+  // state.sidebarExpanded only (set by the toggle button); there is
+  // deliberately no hover expansion, so the rail stays exactly as
+  // wide as the user left it.
+  late final AnimationController _ctrl = AnimationController(
+      vsync: this,
+      duration: C.tabSlide,
+      value: widget.state.sidebarExpanded ? 1 : 0);
   late final Animation<double> _curve =
       CurvedAnimation(parent: _ctrl, curve: C.easeTabSlide);
-  Timer? _collapseTimer;
 
-  void _onEnter() {
-    _collapseTimer?.cancel();
-    if (_ctrl.status != AnimationStatus.forward &&
-        _ctrl.status != AnimationStatus.completed) {
-      _ctrl.forward();
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_syncFromState);
+  }
+
+  @override
+  void didUpdateWidget(covariant ConnectiveSidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_syncFromState);
+      widget.state.addListener(_syncFromState);
+      _syncFromState();
     }
   }
 
-  void _onExit() {
-    _collapseTimer?.cancel();
-    _collapseTimer = Timer(const Duration(milliseconds: 180), () {
-      if (mounted) _ctrl.reverse();
-    });
+  void _syncFromState() {
+    if (!mounted) return;
+    if (widget.state.sidebarExpanded) {
+      if (_ctrl.status != AnimationStatus.forward &&
+          _ctrl.status != AnimationStatus.completed) {
+        _ctrl.forward();
+      }
+    } else if (_ctrl.status != AnimationStatus.reverse &&
+        _ctrl.status != AnimationStatus.dismissed) {
+      _ctrl.reverse();
+    }
+  }
+
+  void _toggle() {
+    final v = !widget.state.sidebarExpanded;
+    widget.state.sidebarExpanded = v;
+    // Shell callback persists the choice (SharedPreferences), the
+    // same pattern as trayMode; poke() also drives this animation.
+    widget.state.onSidebarExpandedChanged?.call(v);
+    widget.state.poke();
   }
 
   @override
   void dispose() {
-    _collapseTimer?.cancel();
+    widget.state.removeListener(_syncFromState);
     _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => _onEnter(),
-      onExit: (_) => _onExit(),
-      child: AnimatedBuilder(
+    return AnimatedBuilder(
         animation: _curve,
         builder: (context, _) {
           final t = _curve.value;
@@ -771,6 +793,31 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                       ),
                     ),
                     const Spacer(),
+                    // Explicit expand/collapse toggle: the only way the
+                    // rail changes width (hover never does). IconButton
+                    // gives keyboard focus + tooltip for free.
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: C.sm),
+                      child: Center(
+                        child: IconButton(
+                          key: const Key('sidebar-toggle'),
+                          tooltip: widget.state.sidebarExpanded
+                              ? 'Collapse sidebar'
+                              : 'Expand sidebar',
+                          iconSize: 18,
+                          color: C.onSurfaceVariant,
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(36, 36),
+                            padding: EdgeInsets.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _toggle,
+                          icon: Icon(widget.state.sidebarExpanded
+                              ? Icons.chevron_left
+                              : Icons.chevron_right),
+                        ),
+                      ),
+                    ),
                     ListenableBuilder(
                       listenable: widget.state,
                       builder: (context, _) {
@@ -815,15 +862,24 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
                                           mainAxisAlignment:
                                               MainAxisAlignment.spaceBetween,
                                           children: [
-                                            Text(
-                                              s.isConnected
-                                                  ? 'Protected'
-                                                  : 'Disconnected',
-                                              style: T.monoSm(
-                                                  color: s.isConnected
-                                                      ? C.tertiary
-                                                      : C.onSurfaceVariant),
+                                            // Flexible: at intermediate
+                                            // animation widths the card is
+                                            // narrower than SizedBox(150);
+                                            // ellipsize instead of overflowing.
+                                            Flexible(
+                                              child: Text(
+                                                s.isConnected
+                                                    ? 'Protected'
+                                                    : 'Disconnected',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: T.monoSm(
+                                                    color: s.isConnected
+                                                        ? C.tertiary
+                                                        : C.onSurfaceVariant),
+                                              ),
                                             ),
+                                            const SizedBox(width: C.xs),
                                             Text('VLESS',
                                                 style: T.monoSm(
                                                     color: C.onSurfaceVariant)),
@@ -845,7 +901,6 @@ class _ConnectiveSidebarState extends State<ConnectiveSidebar>
             ),
           );
         },
-      ),
     );
   }
 }
@@ -887,11 +942,27 @@ class _NavItem extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  Icon(entry.icon,
-                      size: 18,
-                      color: active
-                          ? C.primary
-                          : (hovered ? C.onSurface : C.onSurfaceVariant)),
+                  // Collapsed rail: the label is hidden, so name the
+                  // destination on the icon instead.
+                  if (labelOpacity < 0.5)
+                    Tooltip(
+                      message: entry.label,
+                      child: Icon(entry.icon,
+                          size: 18,
+                          color: active
+                              ? C.primary
+                              : (hovered
+                                  ? C.onSurface
+                                  : C.onSurfaceVariant)),
+                    )
+                  else
+                    Icon(entry.icon,
+                        size: 18,
+                        color: active
+                            ? C.primary
+                            : (hovered
+                                ? C.onSurface
+                                : C.onSurfaceVariant)),
                   SizedBox(width: C.md * labelOpacity),
                   Flexible(
                     child: Opacity(

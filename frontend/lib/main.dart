@@ -241,6 +241,8 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     _stitchState.onTrayModeChanged = _setTrayMode;
     _stitchState.onLaunchOnLoginChanged =
         (v) => widget.store.setLaunchOnLogin(v);
+    _stitchState.onSidebarExpandedChanged = _setSidebarExpanded;
+    unawaited(_loadSidebarPref());
     unawaited(_loadTrayPref());
     unawaited(widget.store.refreshLoginState());
     // A logout, `kill` or session teardown must take the tunnel down
@@ -432,6 +434,26 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   }
 
   // --- tray (optional, Settings → Minimize to system tray) ---
+
+  /// Sidebar expansion persists like the tray preference: loaded at
+  /// boot, saved on every toggle-button press. Headless/test
+  /// environments just keep it as session state.
+  Future<void> _loadSidebarPref() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _stitchState.sidebarExpanded = prefs.getBool('sidebarExpanded') ?? false;
+      _stitchState.poke();
+    } catch (_) {}
+  }
+
+  Future<void> _setSidebarExpanded(bool v) async {
+    _stitchState.sidebarExpanded = v;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('sidebarExpanded', v);
+    } catch (_) {}
+    _stitchState.poke();
+  }
 
   Future<void> _loadTrayPref() async {
     try {

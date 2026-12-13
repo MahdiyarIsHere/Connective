@@ -265,6 +265,13 @@ class ConnectiveState extends ChangeNotifier {
   bool? launchOnLoginState;
   void Function(bool v)? onLaunchOnLoginChanged;
 
+  /// Sidebar expanded (false = icon rail). Flipped only by the
+  /// sidebar's own toggle button — never by hover. The desktop shell
+  /// persists it (SharedPreferences) via the callback, mirroring
+  /// [trayMode]; without a shell callback it is session state.
+  bool sidebarExpanded = false;
+  void Function(bool v)? onSidebarExpandedChanged;
+
   /// Dismiss the live error banner (store.dismissError).
   void Function()? onDismissError;
   void Function()? onReconnect;
