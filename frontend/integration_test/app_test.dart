@@ -212,8 +212,13 @@ void main() {
     await settle(tester);
 
     // Real traffic + real stats through the live core.
-    final code = await _curlProxy(mixedPort);
-    expect(code, 200);
+    var code = 0;
+    for (var i = 0; i < 5 && code != 204; i++) {
+      code = await _curlProxy(mixedPort);
+      if (code != 204) await tester.pump(const Duration(seconds: 2));
+    }
+    expect(code, 204,
+        reason: 'connect-diag curl state=${store.connectionState} err=${store.lastError}');
     await tester.pump(const Duration(seconds: 3));
     await settle(tester);
     expect(store.stats.downTotal, greaterThan(0));
@@ -236,7 +241,7 @@ void main() {
     }
     expect(recovered, isTrue,
         reason: 'failover did not move off $active (now=$now)');
-    expect(await _curlProxy(mixedPort), 200);
+    expect(await _curlProxy(mixedPort), 204);
     await settle(tester);
 
     // Disconnect through the REAL button; cleanup verified below.
@@ -270,7 +275,7 @@ Future<int> _curlProxy(int port) async {
   try {
     client.findProxy = (_) => 'PROXY 127.0.0.1:$port';
     client.connectionTimeout = const Duration(seconds: 10);
-    final req = await client.getUrl(Uri.parse('http://example.com/'));
+    final req = await client.getUrl(Uri.parse('http://connectivitycheck.gstatic.com/generate_204'));
     final resp = await req.close().timeout(
         const Duration(seconds: 10));
     await resp.drain();
