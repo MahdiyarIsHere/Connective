@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 )
@@ -80,32 +79,6 @@ func (c *Client) Totals(ctx context.Context) (Totals, error) {
 	return body.Totals, nil
 }
 
-// SwitchProxy changes a selector/urltest group's active choice without a
-// core restart: PUT /proxies/{group} {"name": target}. Used for manual
-// server switches inside a running group config.
-func (c *Client) SwitchProxy(ctx context.Context, group, target string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
-		c.BaseURL+"/proxies/"+url.PathEscape(group),
-		jsonBody(map[string]string{"name": target}))
-	if err != nil {
-		return err
-	}
-	if c.Secret != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Secret)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("clash api switch: %w", err)
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("clash api switch: %s", resp.Status)
-	}
-	return nil
-}
-
 // Tracker turns Totals polls into per-second snapshots. Sample is
 // called concurrently (1s stats loop + stats.get handler): the
 // last/lastAt pair is mutex-guarded so concurrent samples cannot
@@ -146,12 +119,4 @@ func (t *Tracker) Sample(ctx context.Context) (Snapshot, error) {
 	}
 	t.last, t.lastAt = tot, now
 	return snap, nil
-}
-
-func jsonBody(v any) io.Reader {
-	pr, pw := io.Pipe()
-	go func() {
-		pw.CloseWithError(json.NewEncoder(pw).Encode(v))
-	}()
-	return pr
 }

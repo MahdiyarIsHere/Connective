@@ -57,6 +57,25 @@ func openTestEngine(t *testing.T, c *fakeController) *Engine {
 	return e
 }
 
+// addServer adds one server by share link and returns its id (manual
+// selection is the only selection: tests must name the server).
+func addServer(t *testing.T, e *Engine, link string) string {
+	t.Helper()
+	raw, err := e.Handle("servers.add", `{"link":`+quote(link)+`}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added map[string]any
+	if err := json.Unmarshal([]byte(raw), &added); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := added["id"].(string)
+	if id == "" {
+		t.Fatalf("server add returned no id: %s", raw)
+	}
+	return id
+}
+
 func pointProbeAt(t *testing.T, e *Engine, url string) {
 	t.Helper()
 	raw, err := e.Handle("settings.get", "")
@@ -92,8 +111,8 @@ func TestConnectDisconnectLifecycle(t *testing.T) {
 		t.Fatalf("fresh engine must be disconnected (no boot auto-connect), got %q", got)
 	}
 
-	// Closed-port endpoint: TCP test fails fast, but AUTO still attempts
-	// the only candidate (documented Rank behavior).
+	// Closed-port endpoint: manual connect still attempts the chosen
+	// server (the fake controller + local probe prove the lifecycle).
 	link := "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local"
 	raw, err := e.Handle("servers.add", `{"link":`+quote(link)+`}`)
 	if err != nil {
@@ -106,7 +125,7 @@ func TestConnectDisconnectLifecycle(t *testing.T) {
 		t.Fatalf("server add returned no id: %s", raw)
 	}
 
-	stateRaw, err := e.Handle("connection.connect", `{"serverId":"auto"}`)
+	stateRaw, err := e.Handle("connection.connect", `{"serverId":`+quote(id)+`}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,10 +186,8 @@ func TestStatsGetConcurrentWithHealthTick(t *testing.T) {
 	e := openTestEngine(t, c)
 	pointProbeAt(t, e, probe.URL)
 	link := "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local"
-	if _, err := e.Handle("servers.add", `{"link":`+quote(link)+`}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Handle("connection.connect", `{"serverId":"auto"}`); err != nil {
+	id := addServer(t, e, link)
+	if _, err := e.Handle("connection.connect", `{"serverId":`+quote(id)+`}`); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = e.Disconnect() }()
@@ -211,10 +228,8 @@ func TestTrafficVerificationFailureIsNotConnected(t *testing.T) {
 	pointProbeAt(t, e, "http://127.0.0.1:1/nope")
 
 	link := "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local"
-	if _, err := e.Handle("servers.add", `{"link":`+quote(link)+`}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Handle("connection.connect", `{"serverId":"auto"}`); err == nil {
+	id := addServer(t, e, link)
+	if _, err := e.Handle("connection.connect", `{"serverId":`+quote(id)+`}`); err == nil {
 		t.Fatal("connect with black-holed probe must fail")
 	}
 	if got := e.State(); got == "connected" {
@@ -264,10 +279,8 @@ func TestRevokeAndLockdownHonesty(t *testing.T) {
 	e := openTestEngine(t, c)
 	pointProbeAt(t, e, probe.URL)
 	link := "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local"
-	if _, err := e.Handle("servers.add", `{"link":`+quote(link)+`}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Handle("connection.connect", `{"serverId":"auto"}`); err != nil {
+	id := addServer(t, e, link)
+	if _, err := e.Handle("connection.connect", `{"serverId":`+quote(id)+`}`); err != nil {
 		t.Fatal(err)
 	}
 	e.OnVpnRevoked()
@@ -334,4 +347,77 @@ func TestUnknownMethodIsError(t *testing.T) {
 func quote(s string) string {
 	buf, _ := json.Marshal(s)
 	return string(buf)
+}
+
+// Regression (manual-only): AUTO is rejected as 'auto' and with
+// no selection, a manual connect renders and stays on the chosen
+// server, and confirmed health failures end in error on that same
+// server — no core start on any other server, no degraded state.
+func TestAutoRejectedManualStaysAndHealthFailureDoesNotSwitch(t *testing.T) {
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer probe.Close()
+
+	c := &fakeController{}
+	e := openTestEngine(t, c)
+	pointProbeAt(t, e, probe.URL)
+
+	first := addServer(t, e, "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#one")
+	second := addServer(t, e, "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:2?security=none#two")
+
+	if _, err := e.Handle("servers.select", `{"serverId":"auto"}`); err == nil {
+		t.Fatal("servers.select auto must be rejected (AUTO removed)")
+	}
+	if _, err := e.Handle("connection.connect", `{"serverId":"auto"}`); err == nil {
+		t.Fatal("connection.connect auto must be rejected (AUTO removed)")
+	}
+	if _, err := e.Handle("connection.connect", `{}`); err == nil {
+		t.Fatal("connect with no selection must fail, not pick a server")
+	}
+	if c.starts != 0 {
+		t.Fatalf("no core may start for rejected connects, got %d starts", c.starts)
+	}
+
+	if _, err := e.Handle("servers.select", `{"serverId":`+quote(second)+`}`); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := e.Handle("connection.connect", `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	_ = json.Unmarshal([]byte(raw), &st)
+	if st["server"] != second {
+		t.Fatalf("manual connect must stay on the chosen server %s, got %v", second, st["server"])
+	}
+	if c.starts != 1 {
+		t.Fatalf("want exactly one core start, got %d", c.starts)
+	}
+	if !strings.Contains(c.lastCfg, `"server_port": 2`) || strings.Contains(c.lastCfg, `"server_port": 1`) {
+		t.Fatalf("core config must contain only the chosen server (port 2):\n%s", c.lastCfg)
+	}
+	if strings.Contains(c.lastCfg, "urltest") || strings.Contains(c.lastCfg, "proxy-auto") {
+		t.Fatalf("core config must have no auto group:\n%s", c.lastCfg)
+	}
+	_ = first
+
+	if e.applyHealthFailures(1) || e.applyHealthFailures(2) {
+		t.Fatal("sub-threshold health failures must keep probing the same server")
+	}
+	if e.State() != "connected" {
+		t.Fatalf("transient health failures must not change state, got %q", e.State())
+	}
+	if !e.applyHealthFailures(3) {
+		t.Fatal("confirmed health failure must be terminal for the loop")
+	}
+	if e.State() != "error" {
+		t.Fatalf("confirmed dead path must report error, got %q", e.State())
+	}
+	if c.starts != 1 {
+		t.Fatalf("health failure must not start a core on another server, got %d starts", c.starts)
+	}
+	if e.activeID != "" {
+		t.Fatalf("terminal health failure must clear the active session, got active %q", e.activeID)
+	}
 }

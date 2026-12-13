@@ -233,10 +233,10 @@ func TestInvalidServerRejected(t *testing.T) {
 	}
 }
 
-// One unrenderable server (unsupported protocol, bad Reality/SS/VLESS
-// combo) must not kill the whole AUTO group; the group fails only
-// when nothing rendered.
-func TestGroupSkipsBadServers(t *testing.T) {
+// A manually chosen server that cannot render must fail loudly for
+// THAT server — never silently render a different one (the removed
+// AUTO group used to skip bad entries and pick among the rest).
+func TestSingleServerRejectsBadCombos(t *testing.T) {
 	good := mustParse(t, "vless://11111111-2222-4333-8444-555555555555@10.0.0.1:443?encryption=none#A")
 	good.ID = "good"
 	wg := &servers.Server{ID: "wg", Name: "w", Address: "h", Port: 51820, Protocol: servers.ProtocolWireGuard}
@@ -246,31 +246,13 @@ func TestGroupSkipsBadServers(t *testing.T) {
 	badSS := &servers.Server{ID: "ss", Name: "ss", Address: "h", Port: 8388, Protocol: servers.ProtocolShadowsocks, Method: "bogus-method", Password: "pw"}
 	badSS.Normalize()
 
-	raw, err := GenerateGroup([]*servers.Server{wg, good, realityNoKey, badSS}, "good", DefaultOptions())
-	if err != nil {
-		t.Fatalf("group with one good server must render: %v", err)
+	if raw, err := Generate(good, DefaultOptions()); err != nil || !strings.Contains(string(raw), `"tag": "proxy"`) {
+		t.Fatalf("good single server must render as the proxy outbound: %v\n%s", err, raw)
 	}
-	if !strings.Contains(string(raw), `"proxy-1"`) {
-		t.Fatalf("good server keeps positional tag proxy-1:\n%s", raw)
-	}
-	if strings.Contains(string(raw), `"proxy-0"`) || strings.Contains(string(raw), `"proxy-2"`) || strings.Contains(string(raw), `"proxy-3"`) {
-		t.Fatalf("skipped servers must not appear in group:\n%s", raw)
-	}
-	// Default pointing at a skipped server falls back to proxy-auto.
-	raw2, err := GenerateGroup([]*servers.Server{wg, good}, "wg", DefaultOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw2), `"default": "proxy-auto"`) {
-		t.Fatalf("skipped default must fall back to proxy-auto:\n%s", raw2)
-	}
-	// All-bad group fails, naming the first failure.
-	if _, err := GenerateGroup([]*servers.Server{wg, realityNoKey}, "", DefaultOptions()); err == nil {
-		t.Fatal("all-bad group must fail")
-	}
-	// Single-server paths still reject combos loudly.
-	if _, err := Generate(realityNoKey, DefaultOptions()); err == nil {
-		t.Fatal("reality without pbk must be rejected")
+	for name, bad := range map[string]*servers.Server{"wireguard": wg, "reality-no-key": realityNoKey, "bad-ss": badSS} {
+		if _, err := Generate(bad, DefaultOptions()); err == nil {
+			t.Errorf("%s: unrenderable chosen server must error, got a config", name)
+		}
 	}
 	badFlow := mustParse(t, "vless://11111111-2222-4333-8444-555555555555@10.0.0.4:443?encryption=none&flow=bogus-flow#F")
 	if _, err := Generate(badFlow, DefaultOptions()); err == nil {
@@ -286,21 +268,24 @@ func groupServers(t *testing.T) []*servers.Server {
 	}
 }
 
-func TestGroupURLTestSelector(t *testing.T) {
+// Regression: the rendered config contains exactly the chosen
+// server as a single "proxy" outbound — no urltest group, no
+// selector group, nothing for the core to re-pick on a timer.
+func TestGenerateSingleOutboundOnly(t *testing.T) {
 	list := groupServers(t)
-	list[0].ID, list[1].ID = "id-a", "id-b"
-	raw, err := GenerateGroup(list, "", DefaultOptions())
+	raw, err := Generate(list[1], DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, banned := range []string{`"type": "urltest"`, `"type": "selector"`, "proxy-auto", "10.0.0.1"} {
+		if strings.Contains(string(raw), banned) {
+			t.Fatalf("single-server config must not contain %q:\n%s", banned, raw)
+		}
+	}
 	var cfg struct {
 		Outbounds []struct {
-			Type      string   `json:"type"`
-			Tag       string   `json:"tag"`
-			Outbounds []string `json:"outbounds"`
-			Default   string   `json:"default"`
-			Tolerance int      `json:"tolerance"`
-			URL       string   `json:"url"`
+			Type string `json:"type"`
+			Tag  string `json:"tag"`
 		} `json:"outbounds"`
 		Route struct {
 			Final string `json:"final"`
@@ -309,65 +294,19 @@ func TestGroupURLTestSelector(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	byTag := map[string]int{}
-	for i, o := range cfg.Outbounds {
-		byTag[o.Tag] = i
-	}
-	ut, ok := byTag[ProxyAutoTag]
-	if !ok || cfg.Outbounds[ut].Type != "urltest" {
-		t.Fatalf("urltest group missing: %+v", cfg.Outbounds)
-	}
-	if len(cfg.Outbounds[ut].Outbounds) != 2 || cfg.Outbounds[ut].URL == "" {
-		t.Errorf("bad urltest: %+v", cfg.Outbounds[ut])
-	}
-	if cfg.Outbounds[ut].Tolerance != 50 {
-		t.Errorf("urltest tolerance should be 50ms, got %d", cfg.Outbounds[ut].Tolerance)
-	}
-	sel, ok := byTag[ProxyTag]
-	if !ok || cfg.Outbounds[sel].Type != "selector" {
-		t.Fatalf("selector missing")
-	}
-	got := cfg.Outbounds[sel].Outbounds
-	if len(got) != 3 || got[0] != ProxyAutoTag {
-		t.Errorf("selector must lead with urltest group: %v", got)
-	}
-	if cfg.Outbounds[sel].Default != ProxyAutoTag {
-		t.Errorf("AUTO default should be urltest, got %q", cfg.Outbounds[sel].Default)
+	if len(cfg.Outbounds) != 3 || cfg.Outbounds[0].Type != "trojan" || cfg.Outbounds[0].Tag != ProxyTag {
+		t.Fatalf("want [chosen proxy, direct, block], got %+v", cfg.Outbounds)
 	}
 	if cfg.Route.Final != ProxyTag {
-		t.Errorf("route final should be selector, got %q", cfg.Route.Final)
+		t.Errorf("route final should be the chosen proxy, got %q", cfg.Route.Final)
 	}
 }
 
-func TestGroupManualDefault(t *testing.T) {
-	list := groupServers(t)
-	list[0].ID, list[1].ID = "id-a", "id-b"
-	raw, err := GenerateGroup(list, "id-b", DefaultOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg struct {
-		Outbounds []struct {
-			Type    string `json:"type"`
-			Tag     string `json:"tag"`
-			Default string `json:"default"`
-		} `json:"outbounds"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	for _, o := range cfg.Outbounds {
-		if o.Type == "selector" && o.Default != "proxy-1" {
-			t.Errorf("manual default should be proxy-1, got %q", o.Default)
-		}
-	}
-}
-
-func TestGroupClashAPI(t *testing.T) {
+func TestSingleClashAPI(t *testing.T) {
 	opts := DefaultOptions()
 	opts.ClashPort = 16756
 	opts.ClashSecret = "s3cret"
-	raw, err := GenerateGroup(groupServers(t), "", opts)
+	raw, err := Generate(groupServers(t)[0], opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,12 +324,6 @@ func TestGroupClashAPI(t *testing.T) {
 	if cfg.Experimental.ClashAPI.Controller != "127.0.0.1:16756" ||
 		cfg.Experimental.ClashAPI.Secret != "s3cret" {
 		t.Errorf("bad clash api: %+v", cfg.Experimental)
-	}
-}
-
-func TestGroupEmpty(t *testing.T) {
-	if _, err := GenerateGroup(nil, "", DefaultOptions()); err == nil {
-		t.Errorf("expected error for empty group")
 	}
 }
 
@@ -858,16 +791,16 @@ func TestIranDirectDNS(t *testing.T) {
 	if !found {
 		t.Fatalf("dns rule geosite-ir -> iran-dns missing: %v", d.Rules)
 	}
-	// Group config: detours resolve to the selector tag (same
-	// "proxy" name), rule-sets present identically.
+	// Single-server config: detours resolve to the chosen proxy
+	// outbound (same "proxy" name), rule-sets present identically.
 	opts := DefaultOptions()
 	opts.Mode = ModeIranDirect
-	raw, err := GenerateGroup(groupServers(t), "", opts)
+	raw, err := Generate(groupServers(t)[0], opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"tag": "geosite-ir"`) || !strings.Contains(string(raw), `"detour": "proxy"`) {
-		t.Fatal("group iran config missing rule-set/proxy detour")
+		t.Fatal("single iran config missing rule-set/proxy detour")
 	}
 	// Explicit system DNS overrides the bundled iran profile.
 	d = gen("system")

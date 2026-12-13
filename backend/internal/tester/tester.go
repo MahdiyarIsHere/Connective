@@ -10,7 +10,8 @@
 //
 // Testing never blocks the caller: RunBulk fans out with bounded
 // concurrency, honors context cancellation, and reports per-server
-// results through a channel. Results feed the selector and persistence.
+// results through a channel. Results update per-server health/latency
+// for display and manual re-tests; they never drive server selection.
 package tester
 
 import (
@@ -29,8 +30,8 @@ import (
 // UDP-only protocols (WireGuard, Hysteria2, TUIC) have no TCP
 // handshake to time — dialing them always "failed" and marked
 // perfectly good servers unhealthy. Such results are INCONCLUSIVE:
-// Outcome leaves health/latency untouched (the core's urltest at
-// connect time is the real proof for these).
+// Outcome leaves health/latency untouched (a manual connect's
+// traffic verification is the real proof for these).
 var ErrUnsupportedProtocol = errors.New("tester: protocol not testable via TCP")
 
 // UDPOnlyProtocol reports whether s speaks a UDP-only protocol.

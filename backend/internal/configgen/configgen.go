@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"time"
 
 	"connective/backend/internal/rulesets"
 	"connective/backend/internal/servers"
@@ -48,10 +47,6 @@ type Options struct {
 	// The stats subsystem polls it for real traffic data.
 	ClashPort   int
 	ClashSecret string
-	// URLTestURL is the probe fetched by urltest groups.
-	URLTestURL string
-	// URLTestInterval is the urltest re-check cadence (0 = core default).
-	URLTestInterval time.Duration
 	// MTU for the TUN inbound (0 = 1500; see settings.DefaultMTU).
 	MTU int
 	// ExcludeAddrs are IPs kept out of the TUN (route_exclude_address).
@@ -134,99 +129,10 @@ func Generate(s *servers.Server, opts Options) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// Group selection tags. The selector named ProxyTag is the routing
-// target; ProxyAutoTag is the core-native urltest group (Hiddify/v2rayN
-// parity: auto-pick inside the core, manual override via selector).
-const (
-	ProxyTag     = "proxy"
-	ProxyAutoTag = "proxy-auto"
-)
-
-// GenerateGroup renders a multi-server config with core-native auto
-// selection: one outbound per server, a urltest group over all of them,
-// and a selector whose default is the urltest group (AUTO) unless
-// defaultTag names a specific server outbound (manual mode).
-func GenerateGroup(list []*servers.Server, defaultTag string, opts Options) ([]byte, error) {
-	if err := validateSplitMode(opts.SplitMode, len(cleanSplitApps(opts.SplitApps))); err != nil {
-		return nil, err
-	}
-	if err := validateDNSMode(opts.DNSMode); err != nil {
-		return nil, err
-	}
-	if len(list) == 0 {
-		return nil, fmt.Errorf("no servers for group config")
-	}
-	var outbounds []any
-	var tags []string
-	tagOf := map[string]string{}
-	// Skip servers this core build cannot render (unsupported
-	// protocol/transport, invalid Reality/SS/VLESS combo) instead of
-	// failing the whole AUTO group on the first bad record — one
-	// corrupt subscription entry must not brick every connect.
-	// Tags stay positional (proxy-<list index>) so daemon clash
-	// tag mapping by candidate index remains truthful; a skipped
-	// index is simply absent from urltest/selector. Fails only when
-	// NOTHING rendered.
-	var firstErr error
-	for i, s := range list {
-		tag := fmt.Sprintf("proxy-%d", i)
-		ob, err := outboundFor(s, tag)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("server %q: %w", s.DisplayName(), err)
-			}
-			continue
-		}
-		outbounds = append(outbounds, ob)
-		tags = append(tags, tag)
-		tagOf[s.ID] = tag
-	}
-	if len(tags) == 0 {
-		return nil, fmt.Errorf("no usable servers for group config: %w", firstErr)
-	}
-	urltest := map[string]any{
-		"type":                        "urltest",
-		"tag":                         ProxyAutoTag,
-		"outbounds":                   tags,
-		"url":                         firstNonEmpty(opts.URLTestURL, "https://www.gstatic.com/generate_204"),
-		"interrupt_exist_connections": false,
-		// Tolerance is a millisecond number (uint16): the challenger must
-		// beat the incumbent by this margin to take over — anti-flap.
-		// 50ms (sing-box's own default territory): 1000ms meant a
-		// challenger almost never won, so AUTO effectively never
-		// switched away from a degraded incumbent.
-		"tolerance": 50,
-	}
-	if opts.URLTestInterval > 0 {
-		urltest["interval"] = opts.URLTestInterval.String()
-	}
-	selectorList := append([]any{ProxyAutoTag}, toAny(tags)...)
-	selector := map[string]any{
-		"type":                        "selector",
-		"tag":                         ProxyTag,
-		"outbounds":                   selectorList,
-		"interrupt_exist_connections": false,
-	}
-	if tag, ok := tagOf[defaultTag]; ok {
-		selector["default"] = tag
-	} else {
-		selector["default"] = ProxyAutoTag
-	}
-	outbounds = append(outbounds, urltest, selector)
-	outbounds = append(outbounds, systemOutbounds()...)
-	cfg := baseConfig(opts)
-	cfg["outbounds"] = outbounds
-	cfg["route"] = routeConfig(opts.Mode, ProxyTag, opts.SplitMode, opts.SplitApps, opts.RuleSetDir, opts.DNSMode)
-	return json.MarshalIndent(cfg, "", "  ")
-}
-
-func toAny(in []string) []any {
-	out := make([]any, 0, len(in))
-	for _, s := range in {
-		out = append(out, s)
-	}
-	return out
-}
+// ProxyTag is the single outbound tag of the one manually chosen
+// server. There is deliberately no urltest/selector group: the core
+// renders exactly the server the user picked and never re-picks.
+const ProxyTag = "proxy"
 
 func systemOutbounds() []any {
 	// NOTE: the "dns" outbound type was removed in sing-box 1.13;

@@ -307,18 +307,21 @@ func TestGenerateAndroidIranDirect(t *testing.T) {
 	}
 }
 
-// Outbound reuse: all desktop-supported protocols must render on Android.
-func TestGenerateAndroidGroupOutbounds(t *testing.T) {
+// Outbound reuse + regression: Android renders exactly the chosen
+// server — no urltest/selector group for the core to switch between.
+func TestGenerateAndroidSingleOutboundOnly(t *testing.T) {
 	vless := testVLESSServer()
-	ss := &servers.Server{ID: "s2", Address: "198.51.100.9", Port: 8388, Protocol: servers.ProtocolShadowsocks, Method: "aes-256-gcm", Password: "secret"}
-	raw, err := GenerateAndroidGroup([]*servers.Server{vless, ss}, "", DefaultAndroidOptions())
+	raw, err := GenerateAndroid(vless, DefaultAndroidOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	dump := string(raw)
-	for _, want := range []string{`"type": "vless"`, `"type": "shadowsocks"`, `"type": "urltest"`, `"type": "selector"`} {
-		if !strings.Contains(dump, want) {
-			t.Fatalf("group config missing %s", want)
+	if !strings.Contains(dump, `"type": "vless"`) || !strings.Contains(dump, `"tag": "proxy"`) {
+		t.Fatalf("single android config must contain the chosen vless proxy:\n%s", dump)
+	}
+	for _, banned := range []string{`"type": "urltest"`, `"type": "selector"`, "proxy-auto"} {
+		if strings.Contains(dump, banned) {
+			t.Fatalf("single android config must not contain %q:\n%s", banned, dump)
 		}
 	}
 }

@@ -38,7 +38,7 @@ func testDaemon(t *testing.T) *Daemon {
 		dataDir:  t.TempDir(),
 		machine:  connection.NewMachine(),
 		settings: settings.Defaults(),
-		sel:      selection{Auto: true},
+		sel:      selection{},
 		auth:     &platform.SessionAuth{},
 		ipc:      ipc.NewServer(),
 	}

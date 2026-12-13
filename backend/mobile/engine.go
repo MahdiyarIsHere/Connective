@@ -3,9 +3,10 @@
 // Desktop runs connectived as a separate OS process (unix-socket IPC,
 // os/exec core supervision, privileged helper). None of that exists on
 // Android, so this package exposes the SAME business logic — server
-// models, subscriptions, selector, connection state machine,
+// models, subscriptions, connection state machine,
 // Android config generation, health logic, persistence, logging,
-// statistics — as an in-process library driven by the Kotlin
+// statistics — with manual server selection only (no AUTO mode) —
+// as an in-process library driven by the Kotlin
 // VpnService layer (gomobile/JNI) instead of a socket daemon.
 //
 // Deliberately NOT imported here (Android-incompatible by design):
@@ -49,7 +50,6 @@ import (
 	"connective/backend/internal/persistence"
 	"connective/backend/internal/platform"
 	"connective/backend/internal/rulesets"
-	"connective/backend/internal/selector"
 	"connective/backend/internal/servers"
 	"connective/backend/internal/settings"
 	"connective/backend/internal/subscriptions"
@@ -86,9 +86,9 @@ type StatsSnapshot struct {
 	DownTotal int64 `json:"downTotal"`
 }
 
-// selection persists AUTO vs manual choice (same shape as the daemon).
+// selection persists the user's single manual server choice (same
+// shape as the daemon). Legacy AUTO documents load as no selection.
 type selection struct {
-	Auto     bool   `json:"auto"`
 	ServerID string `json:"serverId,omitempty"`
 }
 
@@ -142,8 +142,6 @@ type Engine struct {
 	eventsMu sync.Mutex
 	events   []map[string]any
 
-	histories map[string][]int64
-
 	// Debug-prototype failure context (see failContext). Updated along
 	// the lifecycle so every failure line records where the session
 	// stood: TUN up? libbox alive? traffic ever verified?
@@ -183,7 +181,6 @@ func Open(dataDir string, controller Controller) (*Engine, error) {
 		machine:    connection.NewMachine(),
 		dataDir:    dir,
 		settings:   settings.Defaults(),
-		histories:  map[string][]int64{},
 	}
 	e.machine.Subscribe(func(ev connection.Event) {
 		// The state machine is the single source of truth; every edge
@@ -249,7 +246,12 @@ func (e *Engine) load() {
 			}
 		}
 	}
-	if e.sel.ServerID != "" {
+	// Legacy AUTO heal: {"auto":true} has no selection; a dangling or
+	// literal-"auto" id clears to "no selection" (connect then asks
+	// the user to pick a server). Never resurrect AUTO.
+	if e.sel.ServerID == "auto" {
+		e.sel = selection{}
+	} else if e.sel.ServerID != "" {
 		found := false
 		for _, s := range e.serverList {
 			if s.ID == e.sel.ServerID {
@@ -258,11 +260,8 @@ func (e *Engine) load() {
 			}
 		}
 		if !found {
-			e.sel = selection{Auto: true}
+			e.sel = selection{}
 		}
-	}
-	if e.sel.ServerID == "" {
-		e.sel.Auto = true
 	}
 }
 
@@ -431,16 +430,10 @@ func stringList(v any) []string {
 func (e *Engine) stateGet() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	auto := e.sel.Auto
-	selected := ""
-	if !auto {
-		selected = e.sel.ServerID
-	}
 	return mustJSON(map[string]any{
 		"state":          string(e.machine.State()),
 		"server":         e.machine.ServerID(),
-		"auto":           auto,
-		"selectedServer": selected,
+		"selectedServer": e.sel.ServerID,
 		"settings":       e.settings,
 	})
 }
@@ -462,35 +455,34 @@ func (e *Engine) serversSnapshotLocked() []servers.Server {
 	return out
 }
 
-// selectServer pins AUTO ("auto"/"") or one manual server.
+// selectServer pins the one manual server. "auto"/"" are rejected:
+// AUTO selection is removed, not hidden behind a flag.
 func (e *Engine) selectServer(id string) (string, error) {
+	if id == "" || id == "auto" {
+		return "", fmt.Errorf("mobile: AUTO selection removed: pick a specific server")
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if id == "" || id == "auto" {
-		e.sel = selection{Auto: true}
-	} else {
-		found := false
-		for _, s := range e.serverList {
-			if s.ID == id {
-				found = true
-				break
-			}
+	found := false
+	for _, s := range e.serverList {
+		if s.ID == id {
+			found = true
+			break
 		}
-		if !found {
-			return "", fmt.Errorf("mobile: server %q not found", id)
-		}
-		e.sel = selection{Auto: false, ServerID: id}
 	}
+	if !found {
+		return "", fmt.Errorf("mobile: server %q not found", id)
+	}
+	e.sel = selection{ServerID: id}
 	_ = e.store.Save(persistence.DocSelection, &e.sel)
 	e.emit("event.servers", e.serversSnapshotLocked())
-	return mustJSON(map[string]any{"auto": e.sel.Auto, "serverId": e.sel.ServerID}), nil
+	return mustJSON(map[string]any{"serverId": e.sel.ServerID}), nil
 }
 
 // Connect runs the full lifecycle on the shared state machine:
-// testing → selecting → connecting → starting-core →
-// initializing-tun → applying-routing → connected. Every edge is a
-// real step; failure at any point lands in error with the real reason.
-// serverID "" or "auto" means AUTO.
+// selecting -> connecting -> starting-core -> initializing-tun ->
+// applying-routing -> connected, for exactly the manually chosen
+// server. serverID "" means the stored selection; "auto" is rejected.
 func (e *Engine) Connect(serverID string) (string, error) {
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
@@ -502,102 +494,49 @@ func (e *Engine) Connect(serverID string) (string, error) {
 		return "", fmt.Errorf("mobile: busy: %s", e.machine.State())
 	}
 	e.log.Info("mobile: CONNECT requested serverId=%q state=%s", serverID, e.machine.State())
+	if serverID == "auto" {
+		return "", fmt.Errorf("mobile: AUTO selection removed: pick a specific server first")
+	}
 	e.mu.Lock()
-	if serverID == "" || serverID == "auto" {
-		e.sel = selection{Auto: true}
-	} else {
-		found := false
+	wanted := serverID
+	if wanted == "" {
+		wanted = e.sel.ServerID
+	}
+	var target *servers.Server
+	if wanted != "" && wanted != "auto" {
 		for _, s := range e.serverList {
-			if s.ID == serverID {
-				found = true
+			if s.ID == wanted {
+				target = s
 				break
 			}
 		}
-		if !found {
-			e.mu.Unlock()
-			return "", fmt.Errorf("mobile: server %q not found", serverID)
-		}
-		e.sel = selection{Auto: false, ServerID: serverID}
-		_ = e.store.Save(persistence.DocSelection, &e.sel)
 	}
 	e.mu.Unlock()
-
-	if serverID == "" || serverID == "auto" {
-		if err := e.machine.Transition(connection.StTesting, "auto connect"); err != nil {
-			e.settleErrorLocked(err.Error())
-			return "", err
-		}
-		testCtx, testCancel := context.WithTimeout(context.Background(), 60*time.Second)
-		err := e.runTestsLocked(testCtx, nil)
-		testCancel()
-		if err != nil {
-			e.log.Warn("mobile: bulk test: %v", err)
-		}
-		if err := e.machine.Transition(connection.StSelecting, "rank candidates"); err != nil {
-			e.settleErrorLocked(err.Error())
-			return "", err
-		}
-	} else {
-		// Manual connect still flows through selecting so the UI and
-		// event stream observe the same lifecycle as AUTO.
-		if err := e.machine.Transition(connection.StSelecting, "manual connect"); err != nil {
-			e.settleErrorLocked(err.Error())
-			return "", err
-		}
+	if wanted == "" || wanted == "auto" {
+		return "", fmt.Errorf("mobile: no server selected: pick a server first")
 	}
-
+	if target == nil {
+		return "", fmt.Errorf("mobile: server %q not found", wanted)
+	}
 	e.mu.Lock()
-	auto := e.sel.Auto
-	var candidates []*servers.Server
-	if auto {
-		for _, r := range selector.Rank(e.serverList, e.histories, e.activeID, selector.Defaults()) {
-			candidates = append(candidates, r.Server)
-		}
-	} else if t := e.resolveTargetLocked(); t != nil {
-		candidates = []*servers.Server{t}
-	}
+	e.sel = selection{ServerID: wanted}
+	_ = e.store.Save(persistence.DocSelection, &e.sel)
 	e.mu.Unlock()
-	if len(candidates) == 0 {
-		err := fmt.Errorf("mobile: no servers available")
-		_ = e.machine.Transition(connection.StError, "no servers available")
-		e.log.Error("mobile: CONNECT FAILED %s", e.failContext("select-target", err, false))
+	if err := e.machine.Transition(connection.StSelecting, "manual connect"); err != nil {
+		e.settleErrorLocked(err.Error())
 		return "", err
 	}
-	// AUTO tries more than the top-ranked server (desktop parity):
-	// attempt 0 lets the core-native urltest group pick (selector
-	// default proxy-auto), later attempts pin ranked candidates
-	// deterministically. Bounded to 3 attempts so a dead list fails
-	// in bounded time instead of trying every server.
-	attempts := candidates
-	if auto && len(attempts) > 3 {
-		attempts = attempts[:3]
+	if _, err := e.tryConnectCandidate(target); err != nil {
+		return "", err
 	}
-	for i, target := range attempts {
-		defID := ""
-		if !auto || i > 0 {
-			defID = target.ID
-		}
-		if _, err := e.tryConnectCandidate(target, defID); err != nil {
-			if !auto || i == len(attempts)-1 {
-				return "", err
-			}
-			e.log.Warn("mobile: AUTO attempt %d (%s) failed, trying next: %v", i, serverSummary(target), err)
-			if terr := e.machine.Transition(connection.StSelecting, "AUTO retry"); terr != nil {
-				return "", err
-			}
-			continue
-		}
-		return e.stateGet(), nil
-	}
-	return "", fmt.Errorf("mobile: no servers available")
+	return e.stateGet(), nil
 }
 
-// tryConnectCandidate runs one full connect attempt for target:
-// connecting → starting-core → initializing-tun → applying-routing →
-// connected, with defID pinning the AUTO group selector default
-// ("" = core-native urltest). On failure the machine is parked in
-// error (core cleaned up) so the AUTO loop can re-enter selecting.
-func (e *Engine) tryConnectCandidate(target *servers.Server, defID string) (string, error) {
+// tryConnectCandidate runs one full connect attempt for the manually
+// chosen target: connecting -> starting-core -> initializing-tun ->
+// applying-routing -> connected. On failure the machine is parked in
+// error with the core cleaned up; no other server is attempted.
+func (e *Engine) tryConnectCandidate(target *servers.Server) (string, error) {
 	e.log.Info("mobile: connect attempt target %s", serverSummary(target))
 	if err := e.machine.Transition(connection.StConnecting, target.DisplayName()); err != nil {
 		e.settleErrorLocked(err.Error())
@@ -606,7 +545,7 @@ func (e *Engine) tryConnectCandidate(target *servers.Server, defID string) (stri
 	e.machine.SetServer(target.ID)
 	e.activeID = target.ID
 
-	cfg, err := e.buildConfig(target, defID)
+	cfg, err := e.buildConfig(target)
 	if err != nil {
 		_ = e.machine.Transition(connection.StError, err.Error())
 		e.log.Error("mobile: CONNECT FAILED %s", e.failContext("configgen", err, false))
@@ -694,39 +633,34 @@ func (e *Engine) settleErrorLocked(reason string) {
 
 func busy(s connection.State) bool {
 	switch s {
-	case connection.StDisconnected, connection.StConnected, connection.StDegraded, connection.StError:
+	case connection.StDisconnected, connection.StConnected, connection.StError:
 		return false
 	default:
 		return true
 	}
 }
 
-// resolveTargetLocked picks the connect target: pinned manual server,
-// or the selector's best healthy server with hysteresis for the
-// incumbent.
+// resolveTargetLocked returns the pinned manual server, or nil when
+// none is selected (AUTO is removed: there is no best-server pick).
 func (e *Engine) resolveTargetLocked() *servers.Server {
-	if !e.sel.Auto {
-		for _, s := range e.serverList {
-			if s.ID == e.sel.ServerID {
-				return s
-			}
-		}
+	if e.sel.ServerID == "" || e.sel.ServerID == "auto" {
 		return nil
 	}
-	return selector.Select(e.serverList, e.histories, e.activeID, selector.Defaults())
+	for _, s := range e.serverList {
+		if s.ID == e.sel.ServerID {
+			return s
+		}
+	}
+	return nil
 }
 
-// buildConfig renders the sing-box JSON for the tunnel: group config
-// (core-native urltest+selector failover) in AUTO, single config for a
-// pinned manual server. defID pins the AUTO selector default to one
-// rendered server; "" leaves the default at proxy-auto (urltest), the
-// core-native AUTO pick. Server endpoints are excluded from VPN routes
-// so the core's own sockets cannot loop into the TUN.
-func (e *Engine) buildConfig(target *servers.Server, defID string) ([]byte, error) {
+// buildConfig renders the sing-box JSON for the one manually chosen
+// server: a single outbound, no urltest/selector group for the core
+// to re-pick behind our back. The server endpoint is excluded from
+// VPN routes so the core's own sockets cannot loop into the TUN.
+func (e *Engine) buildConfig(target *servers.Server) ([]byte, error) {
 	e.mu.Lock()
 	st := e.settings
-	auto := e.sel.Auto
-	list := append([]*servers.Server(nil), e.serverList...)
 	e.mu.Unlock()
 	mode := configgen.ModeGlobal
 	switch st.RoutingMode {
@@ -750,15 +684,10 @@ func (e *Engine) buildConfig(target *servers.Server, defID string) ([]byte, erro
 	// Server endpoints are excluded from VPN routes so the core's own
 	// sockets cannot loop into the TUN. Hostnames must be resolved to
 	// IP prefixes first: sing-box rejects bare hostnames in
-	// route_exclude_address at config decode.
-	resolveList := list
-	if !auto && target != nil {
-		// Manual connect renders only the target outbound; resolving
-		// every server's hostname here only burns the connect budget.
-		resolveList = []*servers.Server{target}
-	}
-	exclude, pins := excludeAddrsAndPins(resolveList, e.log)
-	// Pin pre-resolved server IPs into the outbounds: post-TUN DNS
+	// route_exclude_address at config decode. Manual connect renders
+	// only the target outbound, so only its endpoint is resolved.
+	exclude, pins := excludeAddrsAndPins([]*servers.Server{target}, e.log)
+	// Pin pre-resolved server IPs into the outbound: post-TUN DNS
 	// for the proxy hostname goes through platform local-dns on the
 	// underlying network, whose answers proved unreliable on-device
 	// (empty NOERROR -> every proxy dial stalls -> verify times out).
@@ -773,10 +702,6 @@ func (e *Engine) buildConfig(target *servers.Server, defID string) ([]byte, erro
 		}
 		pkgs = norm
 	}
-	urlTestInterval := ""
-	if st.URLTestIntervalMin > 0 {
-		urlTestInterval = fmt.Sprintf("%dm", st.URLTestIntervalMin)
-	}
 	// Fresh clash-API secret per generated config (desktop parity):
 	// the loopback controller must not be callable by any local app
 	// with no credential. Kotlin reads it back from activeConfig.
@@ -785,21 +710,16 @@ func (e *Engine) buildConfig(target *servers.Server, defID string) ([]byte, erro
 		return nil, serr
 	}
 	opts := configgen.AndroidOptions{
-		Mode:            mode,
-		LogLevel:        "info",
-		ClashPort:       st.ClashAPIPort,
-		ClashSecret:     clashSecret,
-		MTU:             st.MTU,
-		ExcludeAddrs:    exclude,
-		ServerPins:      pins,
-		DNSMode:         st.DNSMode,
-		RuleSetDir:      ruleSetDir,
-		URLTestURL:      st.ConnectionTestURL,
-		URLTestInterval: urlTestInterval,
-		Split:           configgen.AndroidSplit{Mode: splitModeOrOff(st.SplitMode), Packages: pkgs},
-	}
-	if auto {
-		return configgen.GenerateAndroidGroup(list, defID, opts)
+		Mode:         mode,
+		LogLevel:     "info",
+		ClashPort:    st.ClashAPIPort,
+		ClashSecret:  clashSecret,
+		MTU:          st.MTU,
+		ExcludeAddrs: exclude,
+		ServerPins:   pins,
+		DNSMode:      st.DNSMode,
+		RuleSetDir:   ruleSetDir,
+		Split:        configgen.AndroidSplit{Mode: splitModeOrOff(st.SplitMode), Packages: pkgs},
 	}
 	return configgen.GenerateAndroid(target, opts)
 }
@@ -971,7 +891,7 @@ func (e *Engine) Disconnect() (string, error) {
 		e.log.Debug("mobile: disconnect requested while already disconnected")
 		return e.stateGet(), nil
 	}
-	if busy(st) && st != connection.StError && st != connection.StDegraded && !e.machine.Connected() {
+	if busy(st) && st != connection.StError && !e.machine.Connected() {
 		return "", fmt.Errorf("mobile: busy: %s", st)
 	}
 	e.log.Info("mobile: DISCONNECT requested by user state=%s", st)
@@ -1079,14 +999,9 @@ func (e *Engine) recover(reason string) {
 			target = s
 		}
 	}
-	autoSel := e.sel.Auto
 	e.mu.Unlock()
 	if target != nil {
-		defID := ""
-		if !autoSel {
-			defID = target.ID
-		}
-		if rebuilt, berr := e.buildConfig(target, defID); berr == nil {
+		if rebuilt, berr := e.buildConfig(target); berr == nil {
 			cfg = string(rebuilt)
 		} else {
 			e.log.Warn("mobile: recover config rebuild failed (%v), reusing previous config", berr)
@@ -1172,24 +1087,10 @@ func (e *Engine) startHealth() {
 				if err := e.healthTick(); err != nil {
 					fail++
 					e.log.Warn("mobile: health tick failed (%d): %v", fail, err)
-					if fail == 1 {
-						_ = e.machine.Transition(connection.StDegraded, err.Error())
-					}
-					if fail >= 3 {
-						st := e.machine.State()
-						if st != connection.StConnected && st != connection.StDegraded {
-							// Someone else (recover, disconnect) owns
-							// the machine now; stand down.
-							return
-						}
-						_ = e.machine.Transition(connection.StReconnecting, "health failed")
-						e.failover()
+					if e.applyHealthFailures(fail) {
 						return
 					}
 				} else {
-					if fail > 0 && e.machine.State() == connection.StDegraded {
-						_ = e.machine.Transition(connection.StConnected, "health recovered")
-					}
 					fail = 0
 				}
 			}
@@ -1265,7 +1166,7 @@ func (e *Engine) applyStatsSample(snap StatsSnapshot) {
 }
 
 // rebaselineStats forgets the previous core's last totals after a
-// core restart (recover/failover): the new core's counters start at
+// core restart (recover): the new core's counters start at
 // zero, so deltas against the old baseline would go negative.
 func (e *Engine) rebaselineStats() {
 	e.statsMu.Lock()
@@ -1294,143 +1195,29 @@ func (e *Engine) verifyTrafficQuick() error {
 	return e.probeRound(8 * time.Second)
 }
 
-// markServerUnhealthy records a server as unhealthy (persisted +
-// broadcast) after a confirmed path failure, so selection never
-// picks it back until a fresh test proves otherwise.
-func (e *Engine) markServerUnhealthy(id string) {
-	if id == "" {
-		return
+// applyHealthFailures is the terminal health handler: below the
+// threshold it does nothing (return false, keep probing the same
+// server); at a confirmed failure it stops the core and parks the
+// machine in Error on the SAME server. It never switches servers and
+// never reconnects on its own. Returns true when the health loop
+// must exit (terminal handled, or another flow owns the machine).
+func (e *Engine) applyHealthFailures(fail int) bool {
+	if fail < 3 {
+		return false
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, s := range e.serverList {
-		if s.ID == id {
-			s.Health = servers.HealthUnhealthy
-			s.LastTest = time.Now()
-			e.saveServers()
-			e.emit("event.health", map[string]any{
-				"serverId": s.ID, "latencyMs": s.LatencyMs, "health": string(s.Health),
-			})
-			return
-		}
-	}
-}
-
-// failover re-ranks with hysteresis and reconnects to a better server
-// when one exists (ShouldSwitch margin); otherwise it retries the
-// incumbent once. All on the shared state machine. Caller must hold
-// connMu with the machine in reconnecting (health loop and recover
-// both funnel here exactly once — the second arrival finds a foreign
-// state and stands down).
-func (e *Engine) failover() {
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
-	if e.machine.State() != connection.StReconnecting {
-		return
+	if !e.machine.Connected() {
+		// Someone else (recover, disconnect) owns the machine now;
+		// stand down.
+		return true
 	}
-	// Rank on FRESH measurements, not stale persisted latencies
-	// (desktop parity): mark the incumbent — whose health probe just
-	// failed repeatedly — unhealthy, then retest the candidate set
-	// (bounded) before ranking. Without this, failover ping-ponged
-	// back to the server that just died on hour-old scores.
-	e.markServerUnhealthy(e.activeID)
-	testCtx, testCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	_ = e.runTestsLocked(testCtx, nil)
-	testCancel()
-	e.mu.Lock()
-	ranked := selector.Rank(e.serverList, e.histories, e.activeID, selector.Defaults())
-	e.mu.Unlock()
-	if len(ranked) == 0 {
-		_ = e.machine.Transition(connection.StError, "no servers for failover")
-		return
-	}
-	var cur float64
-	for _, r := range ranked {
-		if r.Server.ID == e.activeID {
-			cur = r.Score
-		}
-	}
-	best := ranked[0]
-	nextID := e.activeID
-	reason := "retry incumbent"
-	if best.Server.ID != e.activeID && selector.ShouldSwitch(cur, best.Score, selector.Defaults()) {
-		nextID = best.Server.ID
-		reason = "failover to " + best.Server.DisplayName()
-	}
-	e.log.Warn("mobile: FAILOVER decision cur=%s score=%.1f best=%s score=%.1f reason=%q",
-		e.activeID, cur, best.Server.ID, best.Score, reason)
-	if err := e.machine.Transition(connection.StConnecting, reason); err != nil {
-		e.settleErrorLocked(err.Error())
-		return
-	}
-	e.machine.SetServer(nextID)
-	e.activeID = nextID
-	var target *servers.Server
-	e.mu.Lock()
-	for _, s := range e.serverList {
-		if s.ID == nextID {
-			target = s
-		}
-	}
-	e.mu.Unlock()
-	if target == nil {
-		_ = e.machine.Transition(connection.StError, "failover target vanished")
-		e.log.Error("mobile: FAILOVER FAILED %s", e.failContext("failover-target", fmt.Errorf("target vanished"), false))
-		return
-	}
-	e.log.Info("mobile: failover target %s", serverSummary(target))
-	cfg, err := e.buildConfig(target, target.ID)
-	if err != nil {
-		_ = e.machine.Transition(connection.StError, err.Error())
-		e.log.Error("mobile: FAILOVER FAILED %s", e.failContext("failover-config", err, false))
-		return
-	}
-	_ = e.controller.StopCore()
-	e.libboxRunning = false
-	e.tunEstablished = false
-	t0 := time.Now()
-	if err := e.controller.StartCore(string(cfg)); err != nil {
-		e.cleanupCoreLocked()
-		e.activeCfg = ""
-		_ = e.machine.Transition(connection.StError, err.Error())
-		e.log.Error("mobile: FAILOVER FAILED %s", e.failContext("failover-restart", err, false))
-		return
-	}
-	e.libboxRunning = true
-	e.tunEstablished = true
-	e.rebaselineStats()
-	e.log.Info("mobile: failover core restarted in %dms", since(t0))
-	e.activeCfg = string(cfg)
-	if err := e.verifyTraffic(); err != nil {
-		e.cleanupCoreLocked()
-		e.activeCfg = ""
-		_ = e.machine.Transition(connection.StError, err.Error())
-		e.log.Error("mobile: FAILOVER FAILED %s", e.failContext("failover-verify", err, false))
-		return
-	}
-	e.verifySucceeded = true
-	// Walk the same lifecycle edges as Connect: connecting ->
-	// connected is illegal, and ignoring that error left the
-	// machine busy in connecting forever despite a verified core.
-	for _, step := range []struct {
-		st     connection.State
-		reason string
-	}{
-		{connection.StStartingCore, "failover restart"},
-		{connection.StInitializingTUN, "vpn interface established"},
-		{connection.StApplyingRouting, "verify traffic"},
-		{connection.StConnected, target.DisplayName()},
-	} {
-		if err := e.machine.Transition(step.st, step.reason); err != nil {
-			e.cleanupCoreLocked()
-			e.activeCfg = ""
-			e.settleErrorLocked(err.Error())
-			e.log.Error("mobile: FAILOVER FAILED %s", e.failContext("failover-transition", err, false))
-			return
-		}
-	}
-	e.log.Info("mobile: FAILOVER SUCCEEDED in %dms", since(t0))
-	e.startHealth()
+	e.log.Error("mobile: health confirmed dead on %s, moving to error on the same server; no failover, reconnect manually", e.activeID)
+	_ = e.machine.Transition(connection.StError, "health probe failed: connection dead")
+	e.cleanupCoreLocked()
+	e.activeID, e.activeCfg = "", ""
+	e.stopHealthLocked()
+	return true
 }
 
 // --- servers ---
@@ -1497,10 +1284,6 @@ func (e *Engine) runTestsLocked(ctx context.Context, ids []string) error {
 					break
 				}
 				tester.Outcome(s, r)
-				e.histories[s.ID] = append(e.histories[s.ID], s.LatencyMs)
-				if len(e.histories[s.ID]) > 10 {
-					e.histories[s.ID] = e.histories[s.ID][len(e.histories[s.ID])-10:]
-				}
 				if r.Err != nil {
 					fail++
 					e.log.Debug("mobile: test %s fail err=%v", serverSummary(s), r.Err)
@@ -1795,11 +1578,11 @@ func (e *Engine) findSubLocked(id string) *subscriptions.Subscription {
 	return nil
 }
 
-// repairSelectionLocked resets a dangling manual selection to AUTO
-// (e.mu held); persists when it changed the selection.
+// repairSelectionLocked clears a dangling manual selection (e.mu
+// held); persists when it changed the selection. AUTO is never
+// restored: a cleared selection simply means "pick a server".
 func (e *Engine) repairSelectionLocked() {
 	if e.sel.ServerID == "" {
-		e.sel.Auto = true
 		return
 	}
 	for _, s := range e.serverList {
@@ -1807,7 +1590,7 @@ func (e *Engine) repairSelectionLocked() {
 			return
 		}
 	}
-	e.sel = selection{Auto: true}
+	e.sel = selection{}
 	_ = e.store.Save(persistence.DocSelection, &e.sel)
 }
 
@@ -1832,8 +1615,6 @@ func (e *Engine) removeSub(id string) (string, error) {
 			for _, srv := range e.serverList {
 				if srv.SubscriptionID != id {
 					kept = append(kept, srv)
-				} else {
-					delete(e.histories, srv.ID)
 				}
 			}
 			e.serverList = kept

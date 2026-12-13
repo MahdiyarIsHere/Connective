@@ -46,29 +46,25 @@ func TestIllegalTransition(t *testing.T) {
 	}
 }
 
-func TestFailoverPath(t *testing.T) {
+// Regression: there is no degraded/switching-server state anymore. A
+// health failure must land on Error on the same server, never on a
+// state that keeps claiming "connected" while another server is hunted.
+func TestNoDegradedOrSwitchingServerStates(t *testing.T) {
 	m := NewMachine()
 	connectPath(t, m)
-	for _, step := range []State{StDegraded, StSwitchingServer, StConnecting} {
-		if err := m.Transition(step, "failover"); err != nil {
-			t.Fatalf("step %q: %v", step, err)
+	for _, bogus := range []State{"degraded", "switching-server"} {
+		if err := m.Transition(bogus, "probe failed"); err == nil {
+			t.Fatalf("transition to %q must be illegal", bogus)
+		}
+		if m.State() != StConnected {
+			t.Fatalf("illegal transition to %q must not move the machine, got %q", bogus, m.State())
 		}
 	}
-}
-
-func TestSwitchingToDegraded(t *testing.T) {
-	m := NewMachine()
-	connectPath(t, m)
-	if err := m.Transition(StDegraded, "probe"); err != nil {
-		t.Fatal(err)
+	if err := m.Transition(StError, "health probe failed"); err != nil {
+		t.Fatalf("connected->error (dead path, same server) must be legal: %v", err)
 	}
-	if err := m.Transition(StSwitchingServer, "switch"); err != nil {
-		t.Fatal(err)
-	}
-	// A failed post-switch verification must land back on degraded,
-	// never wedge the machine in switching-server.
-	if err := m.Transition(StDegraded, "new path bad"); err != nil {
-		t.Fatalf("switching->degraded: %v", err)
+	if m.Connected() {
+		t.Fatal("error state must not report Connected")
 	}
 }
 

@@ -55,19 +55,6 @@ func TestAuthEnforced(t *testing.T) {
 	}
 }
 
-func TestSwitchProxy(t *testing.T) {
-	var seen string
-	srv := fakeAPI(t, "", &seen)
-	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, http: &http.Client{Timeout: 5 * time.Second}}
-	if err := c.SwitchProxy(context.Background(), "proxy", "proxy-1"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(seen, "proxy-1") {
-		t.Fatalf("bad switch body: %q", seen)
-	}
-}
-
 func TestTrackerRates(t *testing.T) {
 	up, down := int64(0), int64(0)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

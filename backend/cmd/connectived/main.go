@@ -1,7 +1,8 @@
 // Command connectived is the Connective backend daemon: it owns the
 // connection state machine, subscriptions, servers, core supervision,
-// health monitoring, failover and the IPC endpoint the Flutter UI talks
-// to. The UI and daemon run unprivileged; TUN/firewall syscalls execute
+// health monitoring and the IPC endpoint the Flutter UI talks to.
+// There is no AUTO/best-server mode: the user picks a server and the
+// daemon connects to exactly that server, and stays there. The UI and daemon run unprivileged; TUN/firewall syscalls execute
 // in connective-helper, elevated via the session sudo password the UI
 // collects once per session (auth.* IPC methods; UAC per action on
 // Windows).
@@ -40,7 +41,6 @@ import (
 	"connective/backend/internal/platform"
 	"connective/backend/internal/routing"
 	"connective/backend/internal/rulesets"
-	"connective/backend/internal/selector"
 	"connective/backend/internal/servers"
 	"connective/backend/internal/settings"
 	"connective/backend/internal/stats"
@@ -50,9 +50,11 @@ import (
 	"connective/backend/internal/update"
 )
 
-// selection persists AUTO vs manual choice.
+// selection persists the user's single manual server choice. The old
+// AUTO selection is gone: a legacy document {"auto":true} loads as an
+// empty selection (connect then asks the user to pick a server), and
+// {"auto":false,"serverId":"x"} keeps working as choice "x".
 type selection struct {
-	Auto     bool   `json:"auto"`
 	ServerID string `json:"serverId,omitempty"`
 }
 
@@ -83,7 +85,7 @@ type Daemon struct {
 
 	connMu sync.Mutex
 	// Test-run generation: overlapping bulk tests (manual hTestServer
-	// goroutines racing quickTest in the connect path) used to apply
+	// goroutines racing a manual Ping-All run) used to apply
 	// results out of order — a slower stale run overwrote fresher
 	// Outcome/health. beginTestRun cancels + invalidates the old run.
 	testRunMu  sync.Mutex
@@ -126,12 +128,12 @@ type Daemon struct {
 	statsBaselinePending bool
 	connectAt            time.Time
 	failCount            int
-	flapCount            int
 	resolvHash           string
 	// lastRecovery gates network-change reconnects (cooldown).
 	lastRecovery time.Time
-	// lastTargets preserves group-config ordering so failover can map a
-	// server to its positional outbound tag (proxy-N).
+	// lastTargets holds the previous session's single target so a
+	// kill-switch re-apply across a same-server reconnect can allow
+	// the dying session's endpoint too.
 	lastTargets []*servers.Server
 
 	// auth is the session-scoped sudo password cache (Linux desktop).
@@ -187,7 +189,7 @@ func run() error {
 		dataDir:     dataDir,
 		machine:     connection.NewMachine(),
 		settings:    settings.Defaults(),
-		sel:         selection{Auto: true},
+		sel:         selection{},
 		auth:        &platform.SessionAuth{},
 		sysproxyMgr: sysproxy.NewManagerAt(filepath.Join(dataDir, "sysproxy-state.json")),
 	}
@@ -501,7 +503,13 @@ func (d *Daemon) loadState() {
 	if ok, err := d.store.Load(persistence.DocSelection, &sel); err == nil && ok {
 		d.sel = sel
 	}
-	d.settings.AutoMode = d.sel.Auto
+	// Legacy AUTO documents ({"auto":true}, no serverId) heal to "no
+	// selection": connecting then fails with a clear pick-a-server
+	// error instead of silently hunting for a "best" server. A
+	// persisted literal "auto" id is treated the same way.
+	if d.sel.ServerID == "auto" {
+		d.sel.ServerID = ""
+	}
 }
 
 func (d *Daemon) persistServers() {
@@ -596,11 +604,12 @@ func siblingBinary(exePath, name string) string {
 // --- connect / disconnect ---
 
 // errPathDown marks a core that started but whose outbound path does
-// not work. connectLocked uses it to fail over in AUTO; user connects
-// surface it as a normal error.
+// not work. bringUp surfaces it as a normal connect error for the
+// chosen server — the daemon never retries on a different server.
 var errPathDown = errors.New("outbound path is not working")
 
-// Connect establishes the connection for serverID ("" = AUTO).
+// Connect establishes the connection for serverID ("" = the stored
+// manual selection; "auto" is rejected — there is no AUTO mode).
 func (d *Daemon) Connect(serverID string) error {
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
@@ -629,36 +638,41 @@ func (d *Daemon) Connect(serverID string) error {
 	return err
 }
 
-// connectBudget bounds one whole connect attempt (all AUTO
-// candidates): previously each candidate could burn its own
+// connectBudget bounds one whole connect attempt: previously AUTO
+// candidates could each burn their own
 // startup/verify/helper timeouts with no overall bound and no way
 // for Disconnect to interrupt except waiting out connMu.
 const connectBudget = 3 * time.Minute
 
 func (d *Daemon) connectLocked(serverID, reason string) error {
+	// Resolve the one manual target BEFORE touching the state
+	// machine: an explicit id wins, "" means the stored selection,
+	// and the removed AUTO spellings are a loud request error, never
+	// a silent best-server hunt.
+	if serverID == "auto" {
+		return fmt.Errorf("AUTO selection removed: pick a specific server first")
+	}
 	d.mu.Lock()
 	st := d.settings
-	all := usableServers(d.serverList)
-	explicit := serverID != "" && serverID != "auto"
+	wanted := serverID
+	if wanted == "" {
+		wanted = d.sel.ServerID
+	}
 	var manual *servers.Server
-	if explicit {
+	if wanted != "" && wanted != "auto" {
 		for _, s := range d.serverList {
-			if s.ID == serverID {
+			if s.ID == wanted {
 				manual = s
 				break
 			}
 		}
 	}
 	d.mu.Unlock()
-
-	// Validate the explicit choice before touching the state machine: a
-	// bad ID is a request error, not a failed connection attempt.
-	if explicit && manual == nil {
-		return fmt.Errorf("server %q not found", serverID)
+	if wanted == "" || wanted == "auto" {
+		return fmt.Errorf("no server selected: pick a server first")
 	}
-	if len(all) == 0 {
-		_ = d.machine.Transition(connection.StError, "no servers available")
-		return fmt.Errorf("no servers available: add a subscription first")
+	if manual == nil {
+		return fmt.Errorf("server %q not found", wanted)
 	}
 	// Foreign-TUN advisory: another VPN/TUN interface must never abort a
 	// connect. Connective's TUN can coexist with it; warn and continue as
@@ -670,115 +684,38 @@ func (d *Daemon) connectLocked(serverID, reason string) error {
 	}
 	d.noteRecovery()
 	_ = d.machine.Transition(connection.StSelecting, reason)
+	_ = d.machine.Transition(connection.StConnecting, manual.DisplayName())
+	d.machine.SetServer(manual.ID)
 
-	d.quickTest(all)
-	d.mu.Lock()
-	all = usableServers(d.serverList)
-	d.mu.Unlock()
-
-	var targets []*servers.Server
-	if explicit {
-		// Manual selection honors the explicit choice even when the
-		// server is currently marked unhealthy: the user asked for
-		// THIS server (it may have recovered).
-		targets = []*servers.Server{manual}
-	} else {
-		targets = all
+	cfgBytes, clashSecret, err := d.renderConfig(manual)
+	if err != nil {
+		_ = d.machine.Transition(connection.StError, err.Error())
+		return err
+	}
+	cfgPath := filepath.Join(d.dataDir, "core.json")
+	if err := writeSecretFile(cfgPath, cfgBytes); err != nil {
+		_ = d.machine.Transition(connection.StError, err.Error())
+		return err
+	}
+	if h, err := dns.ResolverSnapshot(); err == nil {
+		d.resolvHash = h
 	}
 
-	// In AUTO, a candidate whose core starts but whose outbound path
-	// fails verification is not a connection: drop it and try the next
-	// one instead of reporting success on a dead server.
-	auto := !explicit
-	candidates := targets
 	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
 	d.setConnCancel(cancel)
 	defer func() {
 		d.setConnCancel(nil)
 		cancel()
 	}()
-	for {
-		hist := historiesOf(all)
-		pick := selector.Select(candidates, hist, d.machine.ServerID(), selector.Defaults())
-		if pick == nil {
-			_ = d.machine.Transition(connection.StError, "no usable server")
-			return fmt.Errorf("no usable server")
-		}
-		_ = d.machine.Transition(connection.StConnecting, pick.DisplayName())
-		d.machine.SetServer(pick.ID)
-
-		cfgBytes, clashSecret, err := d.renderConfig(candidates, pick.ID)
-		if err != nil {
-			_ = d.machine.Transition(connection.StError, err.Error())
-			return err
-		}
-		cfgPath := filepath.Join(d.dataDir, "core.json")
-		if err := writeSecretFile(cfgPath, cfgBytes); err != nil {
-			_ = d.machine.Transition(connection.StError, err.Error())
-			return err
-		}
-		if h, err := dns.ResolverSnapshot(); err == nil {
-			d.resolvHash = h
-		}
-
-		if err := d.bringUp(ctx, candidates, pick, cfgPath, clashSecret, st); err != nil {
-			if !auto || !errors.Is(err, errPathDown) {
-				return err
-			}
-			if ctx.Err() != nil {
-				return fmt.Errorf("connect cancelled or timed out: %w", ctx.Err())
-			}
-			d.log.Warn("AUTO server %s has no working path, trying the next one: %v",
-				pick.DisplayName(), err)
-			candidates = withoutServer(candidates, pick.ID)
-			if len(candidates) == 0 {
-				return fmt.Errorf("no working server: %w", err)
-			}
-			// bringUp stopped the failed core and parked the machine in
-			// error; re-enter selecting for the next candidate.
-			_ = d.machine.Transition(connection.StSelecting, "AUTO retry")
-			continue
-		}
-		d.startMonitors(st)
-		d.broadcastServers()
-		return nil
+	if err := d.bringUp(ctx, manual, cfgPath, clashSecret, st); err != nil {
+		return err
 	}
+	d.startMonitors(st)
+	d.broadcastServers()
+	return nil
 }
 
-func withoutServer(list []*servers.Server, id string) []*servers.Server {
-	out := make([]*servers.Server, 0, len(list))
-	for _, s := range list {
-		if s.ID != id {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func usableServers(list []*servers.Server) []*servers.Server {
-	var out []*servers.Server
-	for _, s := range list {
-		if s.Health != servers.HealthUnhealthy {
-			out = append(out, s)
-		}
-	}
-	if len(out) > 0 {
-		return out
-	}
-	return list
-}
-
-func historiesOf(list []*servers.Server) map[string][]int64 {
-	h := map[string][]int64{}
-	for _, s := range list {
-		if s.Tested() {
-			h[s.ID] = []int64{s.LatencyMs}
-		}
-	}
-	return h
-}
-
-func (d *Daemon) renderConfig(targets []*servers.Server, activeID string) ([]byte, string, error) {
+func (d *Daemon) renderConfig(target *servers.Server) ([]byte, string, error) {
 	d.mu.Lock()
 	st := d.settings
 	d.mu.Unlock()
@@ -812,36 +749,30 @@ func (d *Daemon) renderConfig(targets []*servers.Server, activeID string) ([]byt
 	if err != nil {
 		return nil, "", err
 	}
-	excludes := tunExcludes(targets)
+	excludes := tunExcludes([]*servers.Server{target})
 	// The core logs at warn: INFO emits a line per connection (router
 	// process lookups alone run ~28/s on a busy TUN), which evicted
 	// every real daemon entry from the bounded log ring within a
 	// minute and buried the Logs view. Errors and warnings still flow
 	// through logCoreLine at their own severity.
 	opts := configgen.Options{
-		LogLevel:        "warn",
-		MixedPort:       st.MixedPort,
-		AllowLan:        st.AllowLan,
-		TunEnabled:      st.TunEnabled,
-		Mode:            mode,
-		ClashPort:       st.ClashAPIPort,
-		ClashSecret:     secret,
-		URLTestURL:      "https://www.gstatic.com/generate_204",
-		URLTestInterval: time.Duration(st.URLTestIntervalMin) * time.Minute,
-		MTU:             st.MTU,
-		ExcludeAddrs:    excludes,
-		SplitMode:       st.SplitMode,
-		SplitApps:       st.SplitApps,
-		DNSMode:         st.DNSMode,
-		RuleSetDir:      ruleSetDir,
+		LogLevel:     "warn",
+		MixedPort:    st.MixedPort,
+		AllowLan:     st.AllowLan,
+		TunEnabled:   st.TunEnabled,
+		Mode:         mode,
+		ClashPort:    st.ClashAPIPort,
+		ClashSecret:  secret,
+		MTU:          st.MTU,
+		ExcludeAddrs: excludes,
+		SplitMode:    st.SplitMode,
+		SplitApps:    st.SplitApps,
+		DNSMode:      st.DNSMode,
+		RuleSetDir:   ruleSetDir,
 	}
-	d.mu.Lock()
-	d.mu.Unlock()
-	if len(targets) == 1 {
-		cfg, err := configgen.Generate(targets[0], opts)
-		return cfg, secret, err
-	}
-	cfg, err := configgen.GenerateGroup(targets, activeID, opts)
+	// Exactly one outbound: the manually chosen server. No urltest or
+	// selector group exists for the core to re-pick behind our back.
+	cfg, err := configgen.Generate(target, opts)
 	return cfg, secret, err
 }
 
@@ -1099,7 +1030,7 @@ func (d *Daemon) corePidFromPidfile() int {
 // an elevated (root-owned) core ignores daemon signals, so Stop can
 // only bound its wait and return. If the PID is still alive and beyond
 // our reach, the privileged helper ends it (cmdline-verified, never a
-// blind kill). Already gone = success. This keeps disconnect, failover
+// blind kill). Already gone = success. This keeps disconnect, reconnect
 // and reconnect from wedging on "Disconnecting..." forever.
 func (d *Daemon) ensureCoreGone(pid int) {
 	if pid <= 0 {
@@ -1133,7 +1064,7 @@ func (d *Daemon) ensureCoreGone(pid int) {
 // setConnCancel records (or clears, with nil) the in-flight connect's
 // cancel func so Disconnect can abort it instead of queueing behind
 // connMu for the whole bring-up (previously up to several minutes of
-// "disconnecting" with no effect while AUTO tried candidates).
+// "disconnecting" with no effect while connect was still running).
 func (d *Daemon) setConnCancel(cancel context.CancelFunc) {
 	d.connCancelMu.Lock()
 	d.connCancel = cancel
@@ -1420,7 +1351,7 @@ func (d *Daemon) cleanupApplied() error {
 // connection. Shared by initial connect and every reconnect so both
 // offer identical guarantees. The caller must hold connMu with the
 // machine in connecting state.
-func (d *Daemon) bringUp(ctx context.Context, targets []*servers.Server, pick *servers.Server, cfgPath, clashSecret string, st settings.Settings) error {
+func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, clashSecret string, st settings.Settings) error {
 	// Resolve kill-switch endpoint allows BEFORE the core/TUN starts:
 	// resolving after TUN-up sends the lookups through the very
 	// tunnel (and hijacked DNS) being built, where they can stall,
@@ -1432,7 +1363,7 @@ func (d *Daemon) bringUp(ctx context.Context, targets []*servers.Server, pick *s
 		// the old lockdown stays in force across the core restart,
 		// so allowances must cover endpoints the dying session was
 		// still using until the new apply lands.
-		ksAllows = d.resolveKillAllows(append(append([]*servers.Server{}, targets...), d.lastTargets...))
+		ksAllows = d.resolveKillAllows(append([]*servers.Server{pick}, d.lastTargets...))
 		// Apply BEFORE the core starts: between TUN-up and a
 		// post-start apply there was a fail-open window (traffic
 		// egressing direct with no tunnel and no lockdown), and on
@@ -1457,7 +1388,7 @@ func (d *Daemon) bringUp(ctx context.Context, targets []*servers.Server, pick *s
 	d.coreMgr = mgr
 	d.clash = stats.New(clashPort, clashSecret)
 	d.tracker = stats.NewTracker(d.clash)
-	d.lastTargets = targets
+	d.lastTargets = []*servers.Server{pick}
 	// fail tears down a half-brought-up session (core + applied
 	// state) and parks the machine in error: every phase below goes
 	// through it on failure/cancel so no path strands a live core,
@@ -1475,8 +1406,8 @@ func (d *Daemon) bringUp(ctx context.Context, targets []*servers.Server, pick *s
 	}
 
 	_ = d.machine.Transition(connection.StInitializingTUN, "")
-	// Every failure path below runs cleanupApplied: reconnect/failover
-	// callers just return the error, so leaving an applied kill switch
+	// Every failure path below runs cleanupApplied: reconnect callers
+	// just return the error, so leaving an applied kill switch
 	// or TUN marker behind (core stopped, no monitors) would strand
 	// the host with egress blocked and nothing left to clean it up.
 	if err := ctx.Err(); err != nil {
@@ -1548,7 +1479,6 @@ func (d *Daemon) bringUp(ctx context.Context, targets []*servers.Server, pick *s
 	}
 	d.connectAt = time.Now()
 	d.failCount = 0
-	d.flapCount = 0
 	// Session baseline = the new core's counters NOW, so displayed
 	// totals count only this session. The clash API can lag core
 	// start by a beat: retry briefly, and if it still fails mark the
@@ -1797,8 +1727,9 @@ func (d *Daemon) startMonitors(st settings.Settings) {
 }
 
 // stopMonitors signals the current generation to exit and reaps it in
-// the background. It never blocks: recovery paths (failover,
-// reconnect) run on the very goroutine a monitor tick arrived on.
+// the background. It never blocks: recovery paths (network-change
+// reconnect, health-watchdog teardown) run on the very goroutine a
+// monitor tick arrived on.
 func (d *Daemon) stopMonitors() {
 	d.monMu.Lock()
 	m := d.mons
@@ -1955,6 +1886,13 @@ func (d *Daemon) verifyTUNDataPlane(ctx context.Context) error {
 	return fmt.Errorf("%w: tun data plane: %v", errPathDown, last)
 }
 
+// checkHealth is a truthful watchdog, NOT a recovery trigger: it
+// probes the active path on the chosen server and, after two
+// consecutive failures (or a dead core), parks the machine in Error
+// on that same server with the core stopped. It never switches to
+// another server, never marks the chosen server "unhealthy" to steer
+// a later pick, and never reconnects on its own — the user reconnects
+// explicitly. A single transient failure only logs.
 func (d *Daemon) checkHealth(st settings.Settings) {
 	if !d.machine.Connected() {
 		return
@@ -1990,45 +1928,29 @@ func (d *Daemon) checkHealth(st settings.Settings) {
 	}
 	if healthy {
 		d.failCount = 0
-		d.flapCount = 0
-		if d.machine.State() == connection.StDegraded {
-			_ = d.machine.Transition(connection.StConnected, "recovered")
-		}
 		return
 	}
 	d.failCount++
 	d.log.Warn("unhealthy (%d/2)", d.failCount)
-	if d.machine.State() == connection.StConnected {
-		_ = d.machine.Transition(connection.StDegraded, "probe failed")
+	if d.failCount < 2 {
+		return
 	}
-	if d.failCount >= 2 {
-		// The current path is confirmed dead: record it so selection
-		// never picks it back until a fresh test proves otherwise.
-		// Without this, failover ping-pongs between stale "healthy"
-		// records.
-		d.markCurrentUnhealthy()
-		d.failover()
+	// Confirmed dead path. Take connMu so no connect/disconnect can
+	// race the teardown, re-check ownership, then stop being
+	// "connected" — on the same server the user picked.
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	if !d.machine.Connected() {
+		d.failCount = 0
+		return
 	}
-}
-
-// markCurrentUnhealthy records the active server as unhealthy in the
-// store (persisted + broadcast) after consecutive probe failures.
-func (d *Daemon) markCurrentUnhealthy() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	id := d.machine.ServerID()
-	for _, s := range d.serverList {
-		if s.ID == id {
-			s.Health = servers.HealthUnhealthy
-			s.LastTest = time.Now()
-			d.ipc.Broadcast(ipc.EventHealth, map[string]any{
-				"serverId": s.ID, "latencyMs": s.LatencyMs,
-				"health": string(s.Health),
-			})
-			break
-		}
-	}
-	d.persistServers()
+	d.log.Error("health: connection to %s is dead (core or path), moving to error on the same server; no server switch, reconnect manually", d.machine.ServerID())
+	d.stopMonitors()
+	d.stopCore()
+	_ = d.cleanupApplied()
+	_ = d.restoreSysProxy()
+	_ = d.machine.Transition(connection.StError, "health probe failed: connection dead")
+	d.failCount = 0
 }
 
 // recoveryUnderway reports whether a connect/reconnect flow already owns
@@ -2040,116 +1962,10 @@ func (d *Daemon) recoveryUnderway() bool {
 	case connection.StTesting, connection.StSelecting, connection.StConnecting,
 		connection.StStartingCore, connection.StInitializingTUN,
 		connection.StApplyingRouting, connection.StReconnecting,
-		connection.StSwitchingServer, connection.StDisconnecting:
+		connection.StDisconnecting:
 		return true
 	}
 	return false
-}
-
-// failover picks the best surviving server and switches to it.
-func (d *Daemon) failover() {
-	d.connMu.Lock()
-	defer d.connMu.Unlock()
-	if !d.machine.Connected() {
-		d.log.Info("failover: standing down, machine is %s", d.machine.State())
-		d.failCount = 0
-		return
-	}
-	d.noteRecovery()
-	d.mu.Lock()
-	all := usableServers(d.serverList)
-	d.mu.Unlock()
-	current := d.machine.ServerID()
-	var candidates []*servers.Server
-	for _, s := range all {
-		if s.ID != current {
-			candidates = append(candidates, s)
-		}
-	}
-	if len(candidates) == 0 {
-		if d.flapCount >= 2 {
-			d.log.Warn("failover: no alternative and current failing, holding")
-			d.failCount = 0
-			return
-		}
-		d.flapCount++
-		d.log.Error("failover: no alternative server, retrying current")
-		d.failCount = 0
-		_ = d.machine.Transition(connection.StReconnecting, "retry current")
-		d.reconnectLocked()
-		return
-	}
-	best := selector.Select(candidates, historiesOf(candidates), "", selector.Defaults())
-	if best == nil {
-		return
-	}
-	if d.flapCount >= 2 {
-		// Every alternative has failed too. Before holding, re-test:
-		// a dead server may have come back (or the outage was
-		// transient). If anything is alive, resume switching.
-		if d.reviveCheck() {
-			d.log.Info("failover: revival detected, resuming")
-			d.flapCount = 0
-		} else {
-			// Stop hopping, stay degraded and keep probing. Hopping
-			// between dead servers helps nobody.
-			d.log.Warn("failover: all alternatives failing, holding %s", d.machine.ServerID())
-			d.failCount = 0
-			return
-		}
-	}
-	d.flapCount++
-	d.log.Info("failover: %s -> %s", current, best.DisplayName())
-	_ = d.machine.Transition(connection.StSwitchingServer, best.DisplayName())
-	// Fast path: switch inside the running group config without restart.
-	switched := false
-	if d.clash != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := d.clash.SwitchProxy(ctx, configgen.ProxyTag, d.groupTagFor(best))
-		cancel()
-		if err == nil {
-			switched = true
-		} else {
-			d.log.Warn("in-place switch failed, restarting core: %v", err)
-		}
-	}
-	if !switched {
-		d.log.Info("failover: restarting core on %s", best.DisplayName())
-		d.stopMonitors()
-		d.stopCore()
-		d.machine.SetServer(best.ID)
-		serverID := best.ID
-		_ = d.machine.Transition(connection.StReconnecting, best.DisplayName())
-		if err := d.reconnectWith(serverID); err != nil {
-			d.log.Error("failover reconnect failed: %v", err)
-			return
-		}
-	} else {
-		d.log.Info("failover: switched in place to %s", best.DisplayName())
-		d.machine.SetServer(best.ID)
-		d.failCount = 0
-		// Never declare victory without proof: probe the new path
-		// now. Success → connected; failure → stay degraded so the
-		// next tick keeps recovering instead of lying to the UI.
-		vctx, vcancel := context.WithTimeout(context.Background(), 25*time.Second)
-		proxy, usable := d.probeVia(d.settingsSnapshot())
-		var verr error
-		if !usable {
-			verr = fmt.Errorf("no mixed inbound configured and TUN disabled — cannot prove a path")
-		} else {
-			verr = monitor.ProbeURLs(vctx, proxy, d.probeURLs(), 10*time.Second)
-		}
-		vcancel()
-		if verr == nil {
-			d.flapCount = 0
-			_ = d.machine.Transition(connection.StConnected, best.DisplayName())
-		} else {
-			d.log.Warn("failover: new path probe failed: %v", verr)
-			d.failCount = 1
-			_ = d.machine.Transition(connection.StDegraded, "new path bad")
-		}
-	}
-	d.broadcastServers()
 }
 
 // settingsSnapshot returns a copy of current settings.
@@ -2169,7 +1985,7 @@ func (d *Daemon) settingsSnapshot() settings.Settings {
 // probe target — no public fallbacks are contacted. Labs, integration
 // tests and offline/LAN setups use it to point verification at a local
 // endpoint (e.g. a TEST-NET alias or LAN host) without verifyOutbound
-// (or the health/failover probes sharing this list) leaking requests
+// (or the health probes sharing this list) leaking requests
 // to gstatic/cloudflare/example or passing on an external fallback
 // while the chosen local path is dead. Likewise, a configured
 // ConnectionTestURL that is itself local/non-routable is authoritative
@@ -2241,28 +2057,6 @@ func isLocalProbeURL(rawURL string) bool {
 	return false
 }
 
-// reviveCheck quickly re-tests all servers after repeated failover
-// failures. It returns true when at least one server answers, in which
-// case records are updated (revived servers un-marked) and failover may
-// resume. Bounded: single 3s-timeout round, never blocks the UI.
-func (d *Daemon) reviveCheck() bool {
-	d.mu.Lock()
-	list := append([]*servers.Server(nil), d.serverList...)
-	d.mu.Unlock()
-	if len(list) == 0 {
-		return false
-	}
-	d.quickTest(list)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, s := range d.serverList {
-		if s.Health == servers.HealthHealthy || s.Health == servers.HealthDegraded {
-			return true
-		}
-	}
-	return false
-}
-
 // beginTestRun starts a new test generation, cancelling and
 // invalidating any in-flight bulk run.
 func (d *Daemon) beginTestRun() (int, context.Context, context.CancelFunc) {
@@ -2281,43 +2075,6 @@ func (d *Daemon) testRunCurrent(gen int) bool {
 	d.testRunMu.Lock()
 	defer d.testRunMu.Unlock()
 	return gen == d.testGen
-}
-
-// quickTest runs one fast TCP round over candidates so reconnect and
-// failover decide on fresh data, not stale records.
-func (d *Daemon) quickTest(list []*servers.Server) {
-	if len(list) == 0 {
-		return
-	}
-	gen, ctx0, cancel0 := d.beginTestRun()
-	defer cancel0()
-	opts := tester.Options{Timeout: 3 * time.Second, Concurrency: 5, Retries: 0}
-	// Deadline honours the candidate count (the old fixed 15s silently
-	// truncated lists past ~25 servers) but stays connect-path
-	// bounded: quickTest runs synchronously inside connect.
-	budget := tester.BulkTimeout(len(list), opts)
-	if budget > 30*time.Second {
-		budget = 30 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx0, budget)
-	defer cancel()
-	for r := range tester.RunBulk(ctx, list, opts, tester.TCPTestFunc(opts)) {
-		if !d.testRunCurrent(gen) {
-			break
-		}
-		d.mu.Lock()
-		for _, s := range d.serverList {
-			if s.ID == r.ServerID {
-				tester.Outcome(s, r)
-				break
-			}
-		}
-		d.mu.Unlock()
-	}
-	d.mu.Lock()
-	d.persistServers()
-	d.mu.Unlock()
-	d.broadcastServers()
 }
 
 // tunExcludes resolves VPN server endpoints to CIDR prefixes for TUN
@@ -2357,18 +2114,6 @@ func tunExcludes(targets []*servers.Server) []string {
 	return out
 }
 
-// groupTagFor maps a server to its positional outbound tag (proxy-N) in
-// the last rendered group config. Falls back to the urltest group, which
-// re-picks the best member on its own.
-func (d *Daemon) groupTagFor(best *servers.Server) string {
-	for i, s := range d.lastTargets {
-		if s.ID == best.ID {
-			return fmt.Sprintf("proxy-%d", i)
-		}
-	}
-	return configgen.ProxyAutoTag
-}
-
 func (d *Daemon) reconnectLocked() {
 	id := d.machine.ServerID()
 	d.stopMonitors()
@@ -2376,25 +2121,44 @@ func (d *Daemon) reconnectLocked() {
 	_ = d.reconnectWith(id)
 }
 
+// reconnectWith restarts the core on the SAME server (network-change
+// recovery). It never re-picks: serverID (the active server) or, when
+// empty, the stored manual selection is the only possible target.
 func (d *Daemon) reconnectWith(serverID string) error {
+	d.mu.Lock()
+	wanted := serverID
+	if wanted == "" {
+		wanted = d.sel.ServerID
+	}
+	var target *servers.Server
+	if wanted != "" && wanted != "auto" {
+		for _, s := range d.serverList {
+			if s.ID == wanted {
+				target = s
+				break
+			}
+		}
+	}
+	tunApplied := d.appliedTun
+	d.mu.Unlock()
+	if target == nil {
+		_ = d.machine.Transition(connection.StError, "no server to reconnect to")
+		return fmt.Errorf("no server to reconnect to: pick a server first")
+	}
 	// Applied-state handling across reconnect:
 	//
 	//   - Kill switch wanted again: KEEP it in force (fail-closed)
-	//     through the quick test and core restart — tearing it down
-	//     first reopened egress with no tunnel for the whole gap.
-	//     Re-apply atomically with the union of old + candidate
-	//     endpoint allows before testing (helpers preserve the
-	//     pre-lockdown snapshot on re-apply, so a later OFF still
-	//     restores the ORIGINAL policy).
+	//     through the core restart — tearing it down first reopened
+	//     egress with no tunnel for the whole gap. Re-apply
+	//     atomically with the union of old + target endpoint allows
+	//     before restarting (helpers preserve the pre-lockdown
+	//     snapshot on re-apply, so a later OFF still restores the
+	//     ORIGINAL policy).
 	//   - Kill switch no longer wanted: full cleanupApplied (also
-	//     re-opens egress for the quick test below).
+	//     re-opens egress for the restart below).
 	//
 	// TUN cleanup runs either way (the device dies with the old
 	// core; a stale leftover must not survive into the new session).
-	d.mu.Lock()
-	all := usableServers(d.serverList)
-	tunApplied := d.appliedTun
-	d.mu.Unlock()
 	if d.settingsSnapshot().KillSwitch {
 		if tunApplied {
 			if err := d.runHelper("tun-cleanup", "--if", "connective0"); err == nil {
@@ -2403,7 +2167,7 @@ func (d *Daemon) reconnectWith(serverID string) error {
 				d.log.Error("reconnect TUN cleanup: %v", err)
 			}
 		}
-		union := append(append([]*servers.Server{}, all...), d.lastTargets...)
+		union := append([]*servers.Server{target}, d.lastTargets...)
 		if err := d.applyKillSwitch(d.resolveKillAllows(union)); err != nil {
 			d.log.Error("reconnect kill switch re-apply: %v", err)
 		} else {
@@ -2412,30 +2176,9 @@ func (d *Daemon) reconnectWith(serverID string) error {
 	} else {
 		_ = d.cleanupApplied()
 	}
-	// Re-enter the connect path below the connected-state guard.
-	// NOTE: the full candidate set is used (not just the previous
-	// server): reconnecting to a dead server in a loop helps nobody.
-	// serverID is a preference (selector default/incumbent), honored
-	// when it is alive.
-	d.quickTest(all)
-	incumbent := ""
-	if serverID != "" {
-		for _, s := range all {
-			if s.ID == serverID {
-				incumbent = serverID
-				break
-			}
-		}
-	}
-	targets := all
-	pick := selector.Select(targets, historiesOf(targets), incumbent, selector.Defaults())
-	if pick == nil {
-		_ = d.machine.Transition(connection.StError, "no usable server")
-		return fmt.Errorf("no usable server")
-	}
-	_ = d.machine.Transition(connection.StConnecting, pick.DisplayName())
-	d.machine.SetServer(pick.ID)
-	cfgBytes, clashSecret, err := d.renderConfig(targets, pick.ID)
+	_ = d.machine.Transition(connection.StConnecting, target.DisplayName())
+	d.machine.SetServer(target.ID)
+	cfgBytes, clashSecret, err := d.renderConfig(target)
 	if err != nil {
 		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
@@ -2451,12 +2194,10 @@ func (d *Daemon) reconnectWith(serverID string) error {
 		d.setConnCancel(nil)
 		cancel()
 	}()
-	if err := d.bringUp(ctx, targets, pick, cfgPath, clashSecret, d.settingsSnapshot()); err != nil {
+	if err := d.bringUp(ctx, target, cfgPath, clashSecret, d.settingsSnapshot()); err != nil {
 		return err
 	}
-	d.mu.Lock()
-	st := d.settings
-	d.mu.Unlock()
+	st := d.settingsSnapshot()
 	d.startMonitors(st)
 	return nil
 }
@@ -2509,7 +2250,7 @@ func (d *Daemon) onNetworkChange() {
 		defer d.connMu.Unlock()
 		// The probes above ran for up to ~55s outside connMu: the user
 		// may have explicitly disconnected meanwhile. Re-check under
-		// the lock (as failover does) — reconnectLocked would happily
+		// the lock — reconnectLocked would happily
 		// resurrect a tunnel the user just turned off.
 		if !d.machine.Connected() {
 			d.log.Info("network change: standing down after probes, machine is %s", d.machine.State())
@@ -2760,7 +2501,6 @@ func (d *Daemon) hGetState(p json.RawMessage) (any, error) {
 	return map[string]any{
 		"state":  string(d.machine.State()),
 		"server": d.machine.ServerID(),
-		"auto":   d.sel.Auto,
 		// Manual selection, distinct from the connected server above.
 		// Lets the Dashboard show "connected X" vs "selected Y".
 		// Additive: older UIs ignore it.
@@ -2969,24 +2709,24 @@ func (d *Daemon) hSelectServer(p json.RawMessage) (any, error) {
 	if err := json.Unmarshal(p, &req); err != nil {
 		return nil, fmt.Errorf("bad select request: %w", err)
 	}
-	d.mu.Lock()
+	// AUTO is removed, not hidden: ""/"auto" can never select a
+	// server or trigger best-server picking anywhere in the daemon.
 	if req.ServerID == "" || req.ServerID == "auto" {
-		d.sel = selection{Auto: true}
-	} else {
-		found := false
-		for _, s := range d.serverList {
-			if s.ID == req.ServerID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			d.mu.Unlock()
-			return nil, fmt.Errorf("server %q not found", req.ServerID)
-		}
-		d.sel = selection{Auto: false, ServerID: req.ServerID}
+		return nil, fmt.Errorf("AUTO selection removed: pick a specific server")
 	}
-	d.settings.AutoMode = d.sel.Auto
+	d.mu.Lock()
+	found := false
+	for _, s := range d.serverList {
+		if s.ID == req.ServerID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("server %q not found", req.ServerID)
+	}
+	d.sel = selection{ServerID: req.ServerID}
 	d.persistServers()
 	sel := d.sel
 	d.mu.Unlock()
@@ -3101,7 +2841,7 @@ func (d *Daemon) hRemoveServer(p json.RawMessage) (any, error) {
 			}
 			d.serverList = append(d.serverList[:i], d.serverList[i+1:]...)
 			if d.sel.ServerID == req.ID {
-				d.sel = selection{Auto: true}
+				d.sel = selection{}
 			}
 			d.persistServers()
 			d.mu.Unlock()
@@ -3356,8 +3096,7 @@ func (d *Daemon) hRemoveSubscription(p json.RawMessage) (any, error) {
 			}
 		}
 		if !kept {
-			d.sel = selection{Auto: true}
-			d.settings.AutoMode = true
+			d.sel = selection{}
 		}
 	}
 	d.persistServers()

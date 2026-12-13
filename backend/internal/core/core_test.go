@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -84,6 +85,54 @@ func TestStartStopSleep(t *testing.T) {
 	// No orphan: second stop is fine.
 	if err := m.Stop(); err != nil {
 		t.Fatalf("second stop: %v", err)
+	}
+}
+
+// Regression (6.0.6 fake-connected root cause): the connect context
+// is cancelled the moment a successful connect returns. The core
+// child must OUTLIVE that context — at 6.0.6 the child was bound to
+// it (exec.CommandContext(connectCtx)), so every successful connect
+// killed its own core, the UI said "connected" over a dead inbound,
+// and the health probe then failover-hopped every minute.
+func TestCoreOutlivesStartContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := New(helperConfig(t, "sleep", nil))
+	if err := m.StartContext(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	// This is the deferred cancel in connectLocked firing on return.
+	cancel()
+	time.Sleep(300 * time.Millisecond)
+	if !m.Running() {
+		t.Fatalf("core must still be running after the connect context is cancelled (status=%s)", m.GetStatus())
+	}
+	if m.Pid() <= 0 {
+		t.Fatalf("core pid must survive connect-context cancel, got %d", m.Pid())
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if m.Running() {
+		t.Fatal("core must report stopped only after Stop")
+	}
+}
+
+// Cancelling DURING the readiness wait still kills the half-started
+// child and surfaces the context error (the other half of the fix).
+func TestStartContextCancelDuringReadiness(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+	}()
+	cfg := helperConfig(t, "sleep", func(c *Config) { c.Ready = func() bool { return false } })
+	m := New(cfg)
+	err := m.StartContext(ctx)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("expected start-cancelled error, got %v", err)
+	}
+	if m.Running() || m.Pid() != 0 {
+		t.Fatalf("half-started core must be killed (running=%v pid=%d)", m.Running(), m.Pid())
 	}
 }
 

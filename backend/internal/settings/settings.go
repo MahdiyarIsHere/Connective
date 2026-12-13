@@ -13,7 +13,6 @@ import (
 // Settings is the full application configuration.
 type Settings struct {
 	AutoConnect bool   `json:"autoConnect"`
-	AutoMode    bool   `json:"autoMode"` // true = AUTO, false = manual server
 	RoutingMode string `json:"routingMode"`
 	DNSMode     string `json:"dnsMode"`
 	TunEnabled  bool   `json:"tunEnabled"`
@@ -33,13 +32,12 @@ type Settings struct {
 
 	// Phase 2: values adopted from reference verification
 	// (docs/PHASE2_VERIFICATION.md).
-	URLTestIntervalMin int    `json:"urlTestIntervalMin"` // periodic core url-test cadence; 0 disables
-	ConnectionTestURL  string `json:"connectionTestUrl"`  // health probe fetched through the proxy
-	ClashAPIPort       int    `json:"clashApiPort"`       // sing-box experimental clash-api controller
-	CorePath           string `json:"corePath"`           // sing-box binary; empty = PATH lookup
-	HelperPath         string `json:"helperPath"`         // connective-helper; empty = next to daemon
-	MTU                int    `json:"mtu"`
-	TestConcurrency    int    `json:"testConcurrency"`
+	ConnectionTestURL string `json:"connectionTestUrl"` // health probe fetched through the proxy
+	ClashAPIPort      int    `json:"clashApiPort"`      // sing-box experimental clash-api controller
+	CorePath          string `json:"corePath"`          // sing-box binary; empty = PATH lookup
+	HelperPath        string `json:"helperPath"`        // connective-helper; empty = next to daemon
+	MTU               int    `json:"mtu"`
+	TestConcurrency   int    `json:"testConcurrency"`
 	// HealthIntervalSec is the active-path probe cadence (default 30).
 	HealthIntervalSec int `json:"healthIntervalSec"`
 	// UpdateChannel selects the update stream (stable/beta/dev).
@@ -89,11 +87,11 @@ const (
 // the generated core config.
 const MaxSplitApps = 200
 
-// Defaults returns first-run settings: AUTO mode, global routing,
-// proxy-aware DNS, TUN on (Linux primary target).
+// Defaults returns first-run settings: manual server selection (the
+// user picks a server; there is no AUTO/best-server mode), global
+// routing, proxy-aware DNS, TUN on (Linux primary target).
 func Defaults() Settings {
 	return Settings{
-		AutoMode:      true,
 		RoutingMode:   "global",
 		DNSMode:       "proxy-aware",
 		TunEnabled:    true,
@@ -102,17 +100,16 @@ func Defaults() Settings {
 		UpdateOnStart: true,
 		Theme:         "dark",
 
-		URLTestIntervalMin: 10,
-		ConnectionTestURL:  "http://connectivitycheck.gstatic.com/generate_204",
-		ClashAPIPort:       16756,
-		MTU:                DefaultMTU,
-		TestConcurrency:    5,
-		HealthIntervalSec:  30,
-		UpdateChannel:      "stable",
-		UpdateAutoCheck:    true,
-		AutoSyncSubs:       true,
-		SplitMode:          SplitOff,
-		SplitApps:          []string{},
+		ConnectionTestURL: "http://connectivitycheck.gstatic.com/generate_204",
+		ClashAPIPort:      16756,
+		MTU:               DefaultMTU,
+		TestConcurrency:   5,
+		HealthIntervalSec: 30,
+		UpdateChannel:     "stable",
+		UpdateAutoCheck:   true,
+		AutoSyncSubs:      true,
+		SplitMode:         SplitOff,
+		SplitApps:         []string{},
 	}
 }
 
@@ -187,9 +184,6 @@ func (s *Settings) Validate() {
 	case "system", "custom", "proxy-aware":
 	default:
 		s.DNSMode = "proxy-aware"
-	}
-	if s.URLTestIntervalMin < 0 || s.URLTestIntervalMin > 24*60 {
-		s.URLTestIntervalMin = 10
 	}
 	if s.ConnectionTestURL == "" {
 		// Dual-stack 204 endpoint: reachable from IPv4-only and

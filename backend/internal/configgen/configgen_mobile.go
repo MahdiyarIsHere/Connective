@@ -60,11 +60,6 @@ type AndroidOptions struct {
 	// reachable while connected.
 	ClashPort   int
 	ClashSecret string
-	// URLTestURL is the probe fetched by urltest groups.
-	URLTestURL string
-	// URLTestInterval is the urltest re-check cadence ("10m", "" = core
-	// default).
-	URLTestInterval string
 	// MTU for the TUN inbound (0 = 1500; see settings.DefaultMTU).
 	MTU int
 	// ExcludeAddrs are IPs kept out of the VPN (route_exclude_address).
@@ -132,71 +127,6 @@ func GenerateAndroid(s *servers.Server, opts AndroidOptions) ([]byte, error) {
 	cfg := androidBase(opts)
 	cfg["outbounds"] = append([]any{outbound}, systemOutbounds()...)
 	cfg["route"] = androidRouteConfig(opts.Mode, "proxy", opts.RuleSetDir, opts.DNSMode)
-	return json.MarshalIndent(cfg, "", "  ")
-}
-
-// GenerateAndroidGroup renders a multi-server config with core-native
-// auto selection for the Android/libbox path.
-func GenerateAndroidGroup(list []*servers.Server, defaultID string, opts AndroidOptions) ([]byte, error) {
-	if err := validateAndroidSplit(opts); err != nil {
-		return nil, err
-	}
-	if len(list) == 0 {
-		return nil, fmt.Errorf("no servers for group config")
-	}
-	var outbounds []any
-	var tags []string
-	tagOf := map[string]string{}
-	// Same skip-bad-server policy as desktop GenerateGroup: one
-	// unrenderable record (unsupported protocol/combo) must not kill
-	// the whole AUTO group; fail only when nothing rendered. Tags
-	// stay positional by list index.
-	var firstErr error
-	for i, s := range list {
-		tag := fmt.Sprintf("proxy-%d", i)
-		ob, err := outboundFor(s, tag)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("server %q: %w", s.DisplayName(), err)
-			}
-			continue
-		}
-		applyServerPin(ob, opts, s)
-		outbounds = append(outbounds, ob)
-		tags = append(tags, tag)
-		tagOf[s.ID] = tag
-	}
-	if len(tags) == 0 {
-		return nil, fmt.Errorf("no usable servers for group config: %w", firstErr)
-	}
-	urltest := map[string]any{
-		"type":                        "urltest",
-		"tag":                         ProxyAutoTag,
-		"outbounds":                   tags,
-		"url":                         firstNonEmpty(opts.URLTestURL, "https://www.gstatic.com/generate_204"),
-		"interrupt_exist_connections": false,
-		"tolerance":                   50,
-	}
-	if opts.URLTestInterval != "" {
-		urltest["interval"] = opts.URLTestInterval
-	}
-	selectorList := append([]any{ProxyAutoTag}, toAny(tags)...)
-	selector := map[string]any{
-		"type":                        "selector",
-		"tag":                         ProxyTag,
-		"outbounds":                   selectorList,
-		"interrupt_exist_connections": false,
-	}
-	if tag, ok := tagOf[defaultID]; ok {
-		selector["default"] = tag
-	} else {
-		selector["default"] = ProxyAutoTag
-	}
-	outbounds = append(outbounds, urltest, selector)
-	outbounds = append(outbounds, systemOutbounds()...)
-	cfg := androidBase(opts)
-	cfg["outbounds"] = outbounds
-	cfg["route"] = androidRouteConfig(opts.Mode, ProxyTag, opts.RuleSetDir, opts.DNSMode)
 	return json.MarshalIndent(cfg, "", "  ")
 }
 

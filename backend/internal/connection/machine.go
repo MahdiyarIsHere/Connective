@@ -1,6 +1,7 @@
 // Package connection implements Connective's centralized connection
 // state machine. The UI must always reflect actual backend state, so every
-// lifecycle transition (connect, failover, network change, disconnect)
+// lifecycle transition (connect, network-change reconnect to the same
+// server, disconnect)
 // flows through this machine and emits events for the IPC layer.
 package connection
 
@@ -22,9 +23,7 @@ const (
 	StInitializingTUN State = "initializing-tun"
 	StApplyingRouting State = "applying-routing"
 	StConnected       State = "connected"
-	StDegraded        State = "degraded"
 	StReconnecting    State = "reconnecting"
-	StSwitchingServer State = "switching-server"
 	StDisconnecting   State = "disconnecting"
 	StError           State = "error"
 )
@@ -47,10 +46,8 @@ var allowed = map[State][]State{
 	StStartingCore:    {StInitializingTUN, StReconnecting, StDisconnecting, StError},
 	StInitializingTUN: {StApplyingRouting, StReconnecting, StDisconnecting, StError},
 	StApplyingRouting: {StConnected, StReconnecting, StDisconnecting, StError},
-	StConnected:       {StDegraded, StSwitchingServer, StReconnecting, StDisconnecting, StError},
-	StDegraded:        {StConnected, StSwitchingServer, StReconnecting, StDisconnecting, StError},
+	StConnected:       {StReconnecting, StDisconnecting, StError},
 	StReconnecting:    {StSelecting, StConnecting, StConnected, StDisconnecting, StError},
-	StSwitchingServer: {StConnecting, StConnected, StDegraded, StDisconnecting, StError},
 	StDisconnecting:   {StDisconnected, StError},
 	StError:           {StDisconnected, StTesting, StSelecting, StReconnecting, StDisconnecting},
 }
@@ -137,11 +134,15 @@ func (m *Machine) Reset(reason string) {
 	}
 }
 
-// Connected reports whether traffic is flowing (connected or degraded).
+// Connected reports whether traffic is flowing. There is deliberately
+// no "degraded" state: a session is either connected (core verified up
+// at connect time) or it is not. A failed health probe moves the
+// machine to StError on the SAME server — it never silently re-labels
+// the connection or hops to another server.
 func (m *Machine) Connected() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.state == StConnected || m.state == StDegraded
+	return m.state == StConnected
 }
 
 // History returns a copy of the transition log.
