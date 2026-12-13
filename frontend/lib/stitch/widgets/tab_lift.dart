@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOffstage;
 
 import '../theme.dart';
 
@@ -82,7 +83,7 @@ class _TabLiftState extends State<TabLift> with SingleTickerProviderStateMixin {
   Widget _page(int i) {
     final active = i == widget.index;
     final start = _starts[i];
-    return Offstage(
+    return _TabOffstage(
       key: ValueKey(i),
       offstage: start == null,
       child: TickerMode(
@@ -107,5 +108,33 @@ class _TabLiftState extends State<TabLift> with SingleTickerProviderStateMixin {
         ),
       ),
     );
+  }
+}
+
+// Regular Offstage propagates every intermediate sidebar width to every
+// visited tab. Keep hidden pages mounted at their last visible size. Their
+// layout still runs for content changes, and catches up before they paint.
+class _TabOffstage extends Offstage {
+  const _TabOffstage(
+      {required super.key, required super.offstage, super.child});
+
+  @override
+  RenderOffstage createRenderObject(BuildContext context) =>
+      _RenderTabOffstage(offstage: offstage);
+}
+
+class _RenderTabOffstage extends RenderOffstage {
+  _RenderTabOffstage({required super.offstage});
+
+  BoxConstraints? _visibleConstraints;
+
+  @override
+  void performLayout() {
+    if (offstage) {
+      child?.layout(_visibleConstraints ?? constraints);
+      return;
+    }
+    _visibleConstraints = constraints;
+    super.performLayout();
   }
 }

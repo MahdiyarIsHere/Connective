@@ -3,6 +3,39 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('hidden tabs skip sidebar widths and resume at the current width',
+      (tester) async {
+    final widths = <double>[];
+    final pages = [
+      LayoutBuilder(builder: (_, box) {
+        widths.add(box.maxWidth);
+        return const SizedBox.expand();
+      }),
+      const SizedBox.expand(),
+    ];
+    Future<void> show(int index, double width) => tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: SizedBox(
+                width: width,
+                child: TabLift(index: index, pages: pages),
+              ),
+            ),
+          ),
+        );
+    await show(0, 700);
+    await show(1, 700);
+    await tester.pump(const Duration(milliseconds: 400));
+    widths.clear();
+    await show(1, 650);
+    await show(1, 600);
+    expect(widths, isEmpty);
+    await show(0, 600);
+    expect(widths, [600]);
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
   testWidgets(
       'pages travel together, reverse in place and respect reduced motion',
       (tester) async {
