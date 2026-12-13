@@ -84,15 +84,12 @@ class _PressableState extends State<Pressable> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.enabled ? widget.onTap : null,
-        onTapDown: widget.enabled
-            ? (_) => setState(() => _pressed = true)
-            : null,
-        onTapUp: widget.enabled
-            ? (_) => setState(() => _pressed = false)
-            : null,
-        onTapCancel: widget.enabled
-            ? () => setState(() => _pressed = false)
-            : null,
+        onTapDown:
+            widget.enabled ? (_) => setState(() => _pressed = true) : null,
+        onTapUp:
+            widget.enabled ? (_) => setState(() => _pressed = false) : null,
+        onTapCancel:
+            widget.enabled ? () => setState(() => _pressed = false) : null,
         child: AnimatedScale(
           scale: _pressed && widget.enabled ? widget.scale : 1,
           duration: AppMotion.stateChange,
@@ -179,9 +176,7 @@ class ProtectedBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = connected
-        ? AppColors.tertiary
-        : AppColors.onSurfaceVariant;
+    final color = connected ? AppColors.tertiary : AppColors.onSurfaceVariant;
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.md,
@@ -504,8 +499,8 @@ class RadioRow extends StatelessWidget {
           color: hovered
               ? AppColors.surfaceContainer.withValues(alpha: 0.6)
               : selected
-              ? AppColors.primaryContainer.withValues(alpha: 0.1)
-              : Colors.transparent,
+                  ? AppColors.primaryContainer.withValues(alpha: 0.1)
+                  : Colors.transparent,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -844,44 +839,7 @@ class StitchScaffold extends StatelessWidget {
           // Edge-to-edge on modern Android: without SafeArea the
           // dashboard header row draws under the status bar/cutout
           // and its buttons lose taps to the system bar.
-          child: SafeArea(
-            child: Stack(
-            children: [
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: Alignment.topCenter,
-                      radius: 1.35,
-                      stops: const [0, 0.55],
-                      colors: [
-                        const Color(0xFF2563EB).withValues(alpha: topGlowAlpha),
-                        Colors.transparent,
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (bottomGlow)
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: Alignment.bottomCenter,
-                        radius: 1.35,
-                        stops: const [0, 0.6],
-                        colors: [
-                          const Color(0xFF34D399).withValues(alpha: 0.06),
-                          Colors.transparent,
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              child,
-            ],
-          ),
-          ),
+          child: SafeArea(child: child),
         ),
       ),
     );

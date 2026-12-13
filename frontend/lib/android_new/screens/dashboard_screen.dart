@@ -88,8 +88,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // --- live derivations (store is the truth; no local mirror state) ---
 
-  bool get _isConnected =>
-      ConnectionStates.isConnected(store.connectionState);
+  bool get _isConnected => ConnectionStates.isConnected(store.connectionState);
   bool get _toggling => ConnectionStates.isBusy(store.connectionState);
   VpnRobotVisualState get _robotState => _toggling
       ? VpnRobotVisualState.connecting
@@ -106,8 +105,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return null;
   }
 
-  static String _rowName(Server s) =>
-      core_widgets.ServerNameText.renderString(
+  static String _rowName(Server s) => core_widgets.ServerNameText.renderString(
         stripLeadingFlag(s.displayName)
             .replaceAll('⭐️', '⭐')
             .replaceAll('♾️', '♾'),
@@ -128,8 +126,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   static FlagKind _flagOf(Server? s) {
     if (s == null) return FlagKind.unknown;
-    final code =
-        countryCodeOf(country: s.country, displayName: s.displayName);
+    final code = countryCodeOf(country: s.country, displayName: s.displayName);
     return switch (code) {
       'nl' => FlagKind.nl,
       'tr' => FlagKind.tr,
@@ -158,7 +155,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   String get _down => _isConnected ? _rate(store.stats.downRate) : '0 B/s';
   String get _up => _isConnected ? _rate(store.stats.upRate) : '0 B/s';
-  String get _time => _isConnected ? _duration(store.stats.durationMs) : '0m 0s';
+  String get _time =>
+      _isConnected ? _duration(store.stats.durationMs) : '0m 0s';
 
   List<_Server> get _servers => [
         for (final srv in store.servers.where((x) => !x.isInfoEntry))
@@ -418,8 +416,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return null;
   }
 
-  static String _gb(int bytes) =>
-      '${(bytes / 1e9).toStringAsFixed(0)} GB';
+  static String _gb(int bytes) => '${(bytes / 1e9).toStringAsFixed(0)} GB';
 
   String _usageOf(Subscription sub) {
     final t = sub.traffic;
@@ -445,8 +442,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   bool _isActiveRow(_Server s) =>
-      s.id == store.activeServerId ||
-      (s.id == store.selectedServerId);
+      s.id == store.activeServerId || (s.id == store.selectedServerId);
 
   @override
   Widget build(BuildContext context) {
@@ -454,15 +450,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final hintText = store.connectionState == ConnectionStates.unknown
         ? l10n.statusLoading
         : _toggling
-        ? (_isConnected ? l10n.statusDisconnecting : l10n.statusConnecting)
-        : _isConnected
-        ? '${l10n.statusConnected} · tap dial to disconnect'
-        : '${l10n.statusDisconnected} · tap dial to connect';
+            ? (_isConnected ? l10n.statusDisconnecting : l10n.statusConnecting)
+            : _isConnected
+                ? '${l10n.statusConnected} · tap dial to disconnect'
+                : '${l10n.statusDisconnected} · tap dial to connect';
     final hintColor = _toggling
         ? (_isConnected ? AppColors.tertiary : AppColors.onSurfaceVariant)
         : _isConnected
-        ? AppColors.tertiary
-        : AppColors.onSurfaceVariant;
+            ? AppColors.tertiary
+            : AppColors.onSurfaceVariant;
 
     return StitchScaffold(
       topGlowAlpha: 0.12,
@@ -545,13 +541,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         border: Border.all(
                           color: AppColors.primary.withValues(alpha: 0.4),
                         ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0xFF000000),
-                            blurRadius: 12,
-                            offset: Offset(0, 4),
-                          ),
-                        ],
                       ),
                       child: Text(
                         _toast!,
@@ -641,9 +630,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   width: 8,
                   height: 8,
                   decoration: BoxDecoration(
-                    color: _isConnected
-                        ? AppColors.tertiary
-                        : AppColors.outline,
+                    color:
+                        _isConnected ? AppColors.tertiary : AppColors.outline,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -652,8 +640,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   store.connectionState == ConnectionStates.unknown
                       ? context.l10n.statusLoading
                       : _isConnected
-                      ? '${context.l10n.protectedBadge} · $_activeMs'
-                      : context.l10n.statusDisconnected,
+                          ? '${context.l10n.protectedBadge} · $_activeMs'
+                          : context.l10n.statusDisconnected,
                   style: AppText.monoSm(
                     _isConnected
                         ? AppColors.tertiary
@@ -802,13 +790,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       color: AppColors.surfaceContainer.withValues(alpha: 0.95),
       borderRadius: AppRadius.mdAll,
       border: Border.all(color: AppColors.onSurface.withValues(alpha: 0.15)),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0xFF000000),
-          blurRadius: 36,
-          offset: Offset(0, 18),
-        ),
-      ],
     );
   }
 
@@ -938,8 +919,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   button: true,
                   label: 'Install update ${rel.version}',
                   child: TextButton(
-                    onPressed:
-                        svc.downloading ? null : () => svc.install(),
+                    onPressed: svc.downloading ? null : () => svc.install(),
                     child: Text(svc.downloading ? 'Installing…' : 'Install'),
                   ),
                 ),
@@ -977,80 +957,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     width: 176,
                     height: 176,
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          AppColors.surfaceContainerHigh,
-                          AppColors.surfaceContainerLow,
-                          AppColors.surfaceDim,
-                        ],
-                      ),
+                      color: const Color(0xFF202F45),
                       shape: BoxShape.circle,
                       border: Border.all(
-                        // connected: border-tertiary/45 hover:border-tertiary/75
-                        // disconnected: border-error/45 hover:border-primary/70
-                        color: hovered
-                            ? (_isConnected
-                                  ? AppColors.tertiary.withValues(alpha: 0.75)
-                                  : AppColors.primary.withValues(alpha: 0.7))
-                            : (_isConnected
-                                  ? AppColors.tertiary.withValues(alpha: 0.45)
-                                  : AppColors.error.withValues(alpha: 0.45)),
-                      ),
-                      boxShadow: [
-                        const BoxShadow(
-                          color: Color(0xFF000000),
-                          blurRadius: 36,
-                          offset: Offset(0, 18),
-                        ),
-                        BoxShadow(
-                          color: _isConnected
-                              ? const Color(0xFF34D399).withValues(alpha: 0.18)
-                              : const Color(0xFFEF4444).withValues(alpha: 0.16),
-                          blurRadius: _isConnected ? 32 : 24,
-                        ),
-                      ],
+                          color: hovered || pressed
+                              ? AppColors.primary
+                              : AppColors.outlineVariant),
                     ),
-                    padding: const EdgeInsets.all(10),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        gradient: const RadialGradient(
-                          center: Alignment(0, -0.48),
-                          radius: 1.25,
-                          stops: [0, 0.7, 1],
-                          colors: [
-                            Color(0xFF22252D),
-                            Color(0xFF111318),
-                            Color(0xFF08090C),
-                          ],
-                        ),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: AppColors.onSurface.withValues(alpha: 0.1),
-                        ),
-                      ),
-                      clipBehavior: Clip.hardEdge,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: DialWellOverlay(
-                              glowColor: robotGlowColor(_robotState),
-                            ),
-                          ),
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: VpnRobot(
-                                state: _robotState,
-                                pointer: _pointer,
-                                onPress: _onRobotToggle,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    alignment: Alignment.center,
+                    child: VpnRobot(state: _robotState, pointer: _pointer),
                   ),
                 ],
               ),
@@ -1135,14 +1050,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         // border-t-on-surface/20 over the uniform /10 border (drawn as the
         // overlay line below; Flutter forbids non-uniform borders+radius).
         border: Border.all(color: AppColors.onSurface.withValues(alpha: 0.1)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0xFF000000),
-            blurRadius: 40,
-            offset: Offset(0, 18),
-            spreadRadius: -14,
-          ),
-        ],
       ),
       clipBehavior: Clip.hardEdge,
       child: Stack(
@@ -1202,7 +1109,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         ? 'A'
                                         : (selSub.name.trim().isEmpty
                                             ? '?'
-                                            : selSub.name.trim().characters.first),
+                                            : selSub.name
+                                                .trim()
+                                                .characters
+                                                .first),
                                     style: spaceGroteskLabelLg(
                                       AppColors.primary,
                                     ),
@@ -1251,12 +1161,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                             : 'Updated ${_relative(selSub.lastUpdate)}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style:
-                                            AppText.monoSm(
-                                              AppColors.onSurfaceVariant,
-                                            ).copyWith(
-                                              fontFeatures: AppText.tabularNums,
-                                            ),
+                                        style: AppText.monoSm(
+                                          AppColors.onSurfaceVariant,
+                                        ).copyWith(
+                                          fontFeatures: AppText.tabularNums,
+                                        ),
                                       ),
                                     ],
                                   ),
@@ -1308,7 +1217,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               meta: '${_servers.length} servers',
                               usage: '',
                               usageColor: AppColors.primary,
-                              onTap: () => _selectSubscription(null, 'All servers'),
+                              onTap: () =>
+                                  _selectSubscription(null, 'All servers'),
                             ),
                             for (final sub in store.subscriptions) ...[
                               const SizedBox(height: AppSpacing.xs),
@@ -1322,7 +1232,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 usageColor: sub.traffic.hasLimit
                                     ? AppColors.primary
                                     : AppColors.tertiary,
-                                onTap: () => _selectSubscription(sub.id, sub.name),
+                                onTap: () =>
+                                    _selectSubscription(sub.id, sub.name),
                               ),
                             ],
                             if (store.subscriptions.isEmpty)
@@ -1360,8 +1271,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 child: Align(
                                   alignment: Alignment.centerLeft,
                                   child: Container(
-                                    width:
-                                        constraints.maxWidth *
+                                    width: constraints.maxWidth *
                                         _usageFraction(selSub),
                                     decoration: const BoxDecoration(
                                       color: AppColors.primaryContainer,
@@ -1421,8 +1331,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             padding: const EdgeInsets.all(AppSpacing.md),
                             child: Text(
                               'No servers yet — add a subscription to get started',
-                              style: AppText.monoSm(
-                                  AppColors.onSurfaceVariant),
+                              style: AppText.monoSm(AppColors.onSurfaceVariant),
                             ),
                           ),
                         for (var i = 0; i < visible.length; i++) ...[
@@ -1474,8 +1383,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           color: selected
               ? AppColors.primaryContainer.withValues(alpha: 0.2)
               : hovered
-              ? AppColors.surfaceContainer
-              : Colors.transparent,
+                  ? AppColors.surfaceContainer
+                  : Colors.transparent,
           borderRadius: AppRadius.baseAll,
           border: Border.all(
             color: selected
@@ -1542,9 +1451,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _serverRow(_Server s, bool isActive) {
     final offline = s.status == _ServerStatus.offline;
-    final nameColor = offline
-        ? AppColors.onSurfaceVariant
-        : AppColors.onSurface;
+    final nameColor =
+        offline ? AppColors.onSurfaceVariant : AppColors.onSurface;
     const detailColor = AppColors.onSurfaceVariant;
     final content = Container(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -1555,9 +1463,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         border: Border(
           left: BorderSide(
             width: 2,
-            color: isActive && !offline
-                ? AppColors.primary
-                : Colors.transparent,
+            color:
+                isActive && !offline ? AppColors.primary : Colors.transparent,
           ),
         ),
       ),
@@ -1634,9 +1541,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 const SizedBox(width: AppSpacing.xs),
                 Icon(
-                  isActive
-                      ? Icons.check_circle_outlined
-                      : Icons.chevron_right,
+                  isActive ? Icons.check_circle_outlined : Icons.chevron_right,
                   size: 14,
                   color: isActive
                       ? AppColors.tertiary
@@ -1661,9 +1566,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       },
       child: (context, hovered, pressed) => AnimatedContainer(
         duration: AppMotion.stateChange,
-        color: hovered
-            ? AppColors.surfaceContainer.withValues(alpha: 0.6)
-            : null,
+        color:
+            hovered ? AppColors.surfaceContainer.withValues(alpha: 0.6) : null,
         child: content,
       ),
     );
@@ -1672,11 +1576,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
 /// `font-headline text-label-lg` for the subscription avatar.
 TextStyle spaceGroteskLabelLg(Color color) => GoogleFonts.spaceGrotesk(
-  fontSize: 14,
-  height: 20 / 14,
-  fontWeight: FontWeight.w500,
-  color: color,
-);
+      fontSize: 14,
+      height: 20 / 14,
+      fontWeight: FontWeight.w500,
+      color: color,
+    );
 
 /// `animate-pop-in`: popIn 160ms cubic-bezier(0.2,0,0,1),
 /// from opacity 0 / translateY(-6px) / scale(.96).
@@ -1866,13 +1770,6 @@ class _ImportDialog extends StatelessWidget {
         color: AppColors.surfaceContainerLow,
         borderRadius: AppRadius.lgAll,
         border: Border.all(color: AppColors.onSurface.withValues(alpha: 0.15)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0xFF000000),
-            blurRadius: 32,
-            offset: Offset(0, 16),
-          ),
-        ],
       ),
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
@@ -1977,7 +1874,6 @@ class _ImportDialog extends StatelessWidget {
     );
   }
 }
-
 
 /// Minimal QR scanner page for the Add popover (mobile_scanner):
 /// pops with the first decoded value, or null on close/camera error.

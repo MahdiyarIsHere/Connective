@@ -39,14 +39,14 @@ class _PickerApp {
   final bool selected;
 
   _PickerApp copyWith({bool? selected}) => _PickerApp(
-    name: name,
-    packageId: packageId,
-    icon: icon,
-    tileColor: tileColor,
-    tileAlpha: tileAlpha,
-    iconColor: iconColor,
-    selected: selected ?? this.selected,
-  );
+        name: name,
+        packageId: packageId,
+        icon: icon,
+        tileColor: tileColor,
+        tileAlpha: tileAlpha,
+        iconColor: iconColor,
+        selected: selected ?? this.selected,
+      );
 }
 
 /// Settings (stitch_project_interface_redesign(8)). Live-wired: every
@@ -126,8 +126,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         singbox = eng['singBox'].toString();
       }
       if (mounted) {
-        setState(() =>
-            _versionLine = 'v$v · libbox $libbox · singbox $singbox');
+        setState(
+            () => _versionLine = 'v$v · libbox $libbox · singbox $singbox');
       }
     } catch (_) {}
   }
@@ -163,8 +163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'Kill switch is on — it blocks split-tunneled apps. Turn off "Reconnect on drop" (kill switch) first.');
       return;
     }
-    if (value == 'only' &&
-        store.settings.routingMode == 'iran-direct') {
+    if (value == 'only' && store.settings.routingMode == 'iran-direct') {
       setState(() => _splitError =
           'Split "only" mode conflicts with Iran Direct — choose bypass/off or another routing mode.');
       return;
@@ -270,8 +269,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           store.setSplitAppSelected(app.packageId, sel);
           setState(() {
             _apps = _apps
-                .map((a) =>
-                    a.packageId == app.packageId ? a.copyWith(selected: sel) : a)
+                .map((a) => a.packageId == app.packageId
+                    ? a.copyWith(selected: sel)
+                    : a)
                 .toList();
           });
         },
@@ -319,22 +319,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 subtitle:
                                     'Almost everything goes through the proxy',
                                 selected: _routing == 'Global',
-                                onTap: () => store.updateSettings(
-                                    store.settings
-                                        .copyWith(routingMode: 'global')),
+                                onTap: () => store.updateSettings(store.settings
+                                    .copyWith(routingMode: 'global')),
                               ),
                               const CardDivider(),
                               RadioRow(
                                 title: 'Rules',
-                                subtitle: 'Bypass LAN/private, route the rest by rule',
+                                subtitle:
+                                    'Bypass LAN/private, route the rest by rule',
                                 selected: _routing == 'Rules',
-                                onTap: () => store.updateSettings(
-                                    store.settings.copyWith(routingMode: 'rules')),
+                                onTap: () => store.updateSettings(store.settings
+                                    .copyWith(routingMode: 'rules')),
                               ),
                               const CardDivider(),
                               RadioRow(
                                 title: 'Iran Direct',
-                                subtitle: 'Iranian sites direct (Shecan DNS), rest via VPN',
+                                subtitle:
+                                    'Iranian sites direct (Shecan DNS), rest via VPN',
                                 selected: _routing == 'Iran Direct',
                                 onTap: () {
                                   // Backend rejects kill-switch+Iran
@@ -353,10 +354,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   if (_splitError != null) {
                                     setState(() => _splitError = null);
                                   }
-                                  store.updateSettings(store.settings
-                                      .copyWith(
-                                          routingMode: 'iran-direct',
-                                          dnsMode: 'proxy-aware'));
+                                  store.updateSettings(store.settings.copyWith(
+                                      routingMode: 'iran-direct',
+                                      dnsMode: 'proxy-aware'));
                                 },
                               ),
                             ],
@@ -381,9 +381,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 subtitle:
                                     'Lookups go through the tunnel (anti-leak)',
                                 selected: _dns == 'Proxy-aware',
-                                onTap: () => store.updateSettings(
-                                    store.settings
-                                        .copyWith(dnsMode: 'proxy-aware')),
+                                onTap: () => store.updateSettings(store.settings
+                                    .copyWith(dnsMode: 'proxy-aware')),
                               ),
                               const CardDivider(),
                               RadioRow(
@@ -496,8 +495,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   const SizedBox(width: AppSpacing.md),
                                   StitchSwitch(
                                     value: store.notificationsEnabled,
-                                    onChanged: (v) =>
-                                        store.setNotifications(v),
+                                    onChanged: (v) => store.setNotifications(v),
                                     semanticLabel: 'Notifications',
                                   ),
                                 ],
@@ -524,40 +522,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ),
                                     const SizedBox(height: AppSpacing.sm),
                                     Pressable(
-                                      onTap: () => widget.bridge.openVpnSettings(),
+                                      onTap: () =>
+                                          widget.bridge.openVpnSettings(),
                                       scale: 0.98,
                                       child: (context, hovered, pressed) =>
                                           AnimatedContainer(
-                                            duration: AppMotion.stateChange,
-                                            curve: AppMotion.stateChangeCurve,
-                                            alignment: Alignment.center,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: AppSpacing.md,
-                                              vertical: AppSpacing.sm,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: AppColors
-                                                  .surfaceContainerHigh,
-                                              borderRadius: AppRadius.fullAll,
-                                              border: Border.all(
-                                                color: hovered
-                                                    ? AppColors.primary
-                                                          .withValues(
-                                                            alpha: 0.6,
-                                                          )
-                                                    : AppColors.onSurface
-                                                          .withValues(
-                                                            alpha: 0.15,
-                                                          ),
-                                              ),
-                                            ),
-                                            child: Text(
-                                              'Open Android VPN settings',
-                                              style: AppText.labelLg(
-                                                AppColors.onSurface,
-                                              ),
-                                            ),
+                                        duration: AppMotion.stateChange,
+                                        curve: AppMotion.stateChangeCurve,
+                                        alignment: Alignment.center,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: AppSpacing.md,
+                                          vertical: AppSpacing.sm,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.surfaceContainerHigh,
+                                          borderRadius: AppRadius.fullAll,
+                                          border: Border.all(
+                                            color: hovered
+                                                ? AppColors.primary.withValues(
+                                                    alpha: 0.6,
+                                                  )
+                                                : AppColors.onSurface
+                                                    .withValues(
+                                                    alpha: 0.15,
+                                                  ),
                                           ),
+                                        ),
+                                        child: Text(
+                                          'Open Android VPN settings',
+                                          style: AppText.labelLg(
+                                            AppColors.onSurface,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -589,14 +586,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               const CardDivider(),
                               RadioRow(
                                 title: 'Bypass VPN for these apps',
-                                subtitle: 'Listed apps connect directly, rest uses the VPN',
+                                subtitle:
+                                    'Listed apps connect directly, rest uses the VPN',
                                 selected: _splitMode == _SplitMode.bypass,
                                 onTap: () => _onSplitMode(_SplitMode.bypass),
                               ),
                               const CardDivider(),
                               RadioRow(
                                 title: 'Only these apps use VPN',
-                                subtitle: 'Listed apps use the VPN, rest connects directly',
+                                subtitle:
+                                    'Listed apps use the VPN, rest connects directly',
                                 selected: _splitMode == _SplitMode.only,
                                 onTap: () => _onSplitMode(_SplitMode.only),
                               ),
@@ -659,21 +658,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   onTap: _openAppPicker,
                                   child: (context, hovered, pressed) =>
                                       Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: AppSpacing.md,
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.primaryContainer,
-                                          borderRadius: AppRadius.fullAll,
-                                        ),
-                                        child: Text(
-                                          'Choose apps',
-                                          style: AppText.labelSm(
-                                            AppColors.onPrimaryContainer,
-                                          ),
-                                        ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.md,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primaryContainer,
+                                      borderRadius: AppRadius.fullAll,
+                                    ),
+                                    child: Text(
+                                      'Choose apps',
+                                      style: AppText.labelSm(
+                                        AppColors.onPrimaryContainer,
                                       ),
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
@@ -743,8 +742,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         });
                                       },
                                       onEditingComplete: () {
-                                        final n =
-                                            int.tryParse(_mtuController.text.trim());
+                                        final n = int.tryParse(
+                                            _mtuController.text.trim());
                                         if (n == null ||
                                             n < AppSettings.mtuMin ||
                                             n > AppSettings.mtuMax) {
@@ -757,8 +756,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       textAlign: TextAlign.right,
                                       style: AppText.monoMd(AppColors.onSurface)
                                           .copyWith(
-                                            fontFeatures: AppText.tabularNums,
-                                          ),
+                                        fontFeatures: AppText.tabularNums,
+                                      ),
                                       cursorColor: AppColors.primary,
                                       inputFormatters: [
                                         FilteringTextInputFormatter.digitsOnly,
@@ -769,9 +768,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         fillColor: AppColors.surfaceDim,
                                         contentPadding:
                                             const EdgeInsets.symmetric(
-                                              horizontal: AppSpacing.md,
-                                              vertical: 6,
-                                            ),
+                                          horizontal: AppSpacing.md,
+                                          vertical: 6,
+                                        ),
                                         border: OutlineInputBorder(
                                           borderRadius: AppRadius.smAll,
                                           borderSide: BorderSide(
@@ -935,97 +934,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(height: AppSpacing.sm),
                           Pressable(
                             scale: 0.99,
-                            onTap: () =>
-                                Navigator.of(context)
-                                    .pushNamed('/updates', arguments: true),
+                            onTap: () => Navigator.of(context)
+                                .pushNamed('/updates', arguments: true),
                             child: (context, hovered, pressed) =>
                                 AnimatedContainer(
-                                  duration: AppMotion.stateChange,
-                                  curve: AppMotion.stateChangeCurve,
-                                  padding: const EdgeInsets.all(AppSpacing.md),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.surfaceContainerLow
-                                        .withValues(alpha: 0.8),
-                                    borderRadius: AppRadius.mdAll,
-                                    border: Border.all(
-                                      color: hovered
-                                          ? AppColors.primary.withValues(
-                                              alpha: 0.5,
-                                            )
-                                          : AppColors.onSurface.withValues(
-                                              alpha: 0.1,
+                              duration: AppMotion.stateChange,
+                              curve: AppMotion.stateChangeCurve,
+                              padding: const EdgeInsets.all(AppSpacing.md),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceContainerLow
+                                    .withValues(alpha: 0.8),
+                                borderRadius: AppRadius.mdAll,
+                                border: Border.all(
+                                  color: hovered
+                                      ? AppColors.primary.withValues(
+                                          alpha: 0.5,
+                                        )
+                                      : AppColors.onSurface.withValues(
+                                          alpha: 0.1,
+                                        ),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 36,
+                                          height: 36,
+                                          decoration: BoxDecoration(
+                                            color: AppColors.primaryContainer
+                                                .withValues(alpha: 0.2),
+                                            borderRadius: AppRadius.mdAll,
+                                            border: Border.all(
+                                              color: AppColors.primary
+                                                  .withValues(alpha: 0.35),
                                             ),
+                                          ),
+                                          child: const Center(
+                                            child: Icon(
+                                              Icons.system_update,
+                                              size: 15,
+                                              color: AppColors.primary,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(
+                                          width: AppSpacing.md,
+                                        ),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Updates & Check for updates',
+                                                style: AppText.titleMd(
+                                                  AppColors.onSurface,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              Text(
+                                                'Connective Android · ${_updateStatusText()}',
+                                                style: AppText.monoSm(
+                                                  AppColors.onSurfaceVariant,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Row(
-                                          children: [
-                                            Container(
-                                              width: 36,
-                                              height: 36,
-                                              decoration: BoxDecoration(
-                                                color: AppColors
-                                                    .primaryContainer
-                                                    .withValues(alpha: 0.2),
-                                                borderRadius: AppRadius.mdAll,
-                                                border: Border.all(
-                                                  color: AppColors.primary
-                                                      .withValues(alpha: 0.35),
-                                                ),
-                                              ),
-                                              child: const Center(
-                                                child: Icon(
-                                                  Icons.system_update,
-                                                  size: 15,
-                                                  color: AppColors.primary,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(
-                                              width: AppSpacing.md,
-                                            ),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    'Updates & Check for updates',
-                                                    style: AppText.titleMd(
-                                                      AppColors.onSurface,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                  Text(
-                                                    'Connective Android · ${_updateStatusText()}',
-                                                    style: AppText.monoSm(
-                                                      AppColors.onSurfaceVariant,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: AppSpacing.md),
-                                      const Icon(
-                                        Icons.chevron_right,
-                                        size: 15,
-                                        color: AppColors.onSurfaceVariant,
-                                      ),
-                                    ],
+                                  const SizedBox(width: AppSpacing.md),
+                                  const Icon(
+                                    Icons.chevron_right,
+                                    size: 15,
+                                    color: AppColors.onSurfaceVariant,
                                   ),
-                                ),
+                                ],
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -1087,8 +1082,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             color: active
                 ? AppColors.primary.withValues(alpha: 0.4)
                 : hovered
-                ? AppColors.primary.withValues(alpha: 0.5)
-                : AppColors.onSurface.withValues(alpha: 0.1),
+                    ? AppColors.primary.withValues(alpha: 0.5)
+                    : AppColors.onSurface.withValues(alpha: 0.1),
           ),
         ),
         child: Text(
@@ -1128,8 +1123,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               active
                   ? AppColors.onPrimaryContainer
                   : hovered
-                  ? AppColors.onSurface
-                  : AppColors.onSurfaceVariant,
+                      ? AppColors.onSurface
+                      : AppColors.onSurfaceVariant,
             ),
           ),
         ),
@@ -1227,8 +1222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return 'Up to date';
   }
 
-  static String _clock(DateTime at) =>
-      '${at.hour.toString().padLeft(2, '0')}:'
+  static String _clock(DateTime at) => '${at.hour.toString().padLeft(2, '0')}:'
       '${at.minute.toString().padLeft(2, '0')}:'
       '${at.second.toString().padLeft(2, '0')}';
 
@@ -1375,13 +1369,6 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
         color: AppColors.surfaceContainerLow,
         borderRadius: AppRadius.lgAll,
         border: Border.all(color: AppColors.onSurface.withValues(alpha: 0.15)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0xFF000000),
-            blurRadius: 32,
-            offset: Offset(0, 16),
-          ),
-        ],
       ),
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
@@ -1439,8 +1426,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
                     cursorColor: AppColors.primary,
                     decoration: InputDecoration(
                       hintText: 'Add by package name (e.g. org.example.app)',
-                      hintStyle:
-                          AppText.bodySm(AppColors.onSurfaceVariant),
+                      hintStyle: AppText.bodySm(AppColors.onSurfaceVariant),
                       isDense: true,
                       filled: true,
                       fillColor: AppColors.surfaceDim,
@@ -1462,8 +1448,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: AppRadius.smAll,
-                        borderSide:
-                            const BorderSide(color: AppColors.primary),
+                        borderSide: const BorderSide(color: AppColors.primary),
                       ),
                     ),
                   ),
@@ -1479,7 +1464,8 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
                       return;
                     }
                     if (_localApps.any((a) => a.packageId == pkg)) {
-                      setState(() => _addError = '"$pkg" is already in the list.');
+                      setState(
+                          () => _addError = '"$pkg" is already in the list.');
                       return;
                     }
                     setState(() {
