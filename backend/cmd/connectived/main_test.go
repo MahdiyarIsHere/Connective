@@ -22,6 +22,7 @@ import (
 	"connective/backend/internal/platform"
 	"connective/backend/internal/servers"
 	"connective/backend/internal/settings"
+	"connective/backend/internal/stats"
 	"connective/backend/internal/subscriptions"
 )
 
@@ -812,5 +813,30 @@ func TestDisconnectIdempotentWhenDisconnected(t *testing.T) {
 	}
 	if got := d.machine.State(); got != connection.StDisconnected {
 		t.Fatalf("state after idempotent disconnect = %s, want disconnected", got)
+	}
+}
+
+// stats.get while connected but clash API refusing must return the
+// stable connected shape, not an IPC error into the UI.
+func TestGetStatsClashRefusedReturnsShape(t *testing.T) {
+	d := testDaemon(t)
+	for _, st := range []connection.State{
+		connection.StSelecting, connection.StConnecting,
+		connection.StStartingCore, connection.StInitializingTUN,
+		connection.StApplyingRouting, connection.StConnected,
+	} {
+		if err := d.machine.Transition(st, "t"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.tracker = stats.NewTracker(stats.New(1, ""))
+	d.connectAt = time.Now()
+	out, err := d.hGetStats(nil)
+	if err != nil {
+		t.Fatalf("stats.get error: %v", err)
+	}
+	m := out.(map[string]any)
+	if m["connected"] != true {
+		t.Fatalf("connected = %v, want true: %v", m["connected"], m)
 	}
 }

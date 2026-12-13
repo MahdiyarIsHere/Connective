@@ -3384,7 +3384,17 @@ func (d *Daemon) hGetStats(p json.RawMessage) (any, error) {
 	snap, err := d.tracker.Sample(ctx)
 	cancel()
 	if err != nil {
-		return nil, err
+		// Clash API can lag/refuse transiently right after connect;
+		// stats.get must keep its stable shape instead of throwing
+		// into the UI. Totals/baseline stay untouched for next sample.
+		return map[string]any{
+			"connected":  true,
+			"upRate":     int64(0),
+			"downRate":   int64(0),
+			"upTotal":    int64(0),
+			"downTotal":  int64(0),
+			"durationMs": time.Since(d.connectAt).Milliseconds(),
+		}, nil
 	}
 	upTotal, downTotal := d.sessionTotals(snap)
 	return map[string]any{
