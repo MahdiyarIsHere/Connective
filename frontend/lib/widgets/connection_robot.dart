@@ -12,7 +12,10 @@ class ConnectionRobot extends StatefulWidget {
       required this.pose,
       this.pointer,
       this.events,
+      this.hovered = false,
+      this.pressed = false,
       this.sweat = false});
+  final bool hovered, pressed;
   final RobotPose pose;
   final ValueListenable<Offset?>? pointer;
   final ValueListenable<String?>? events;
@@ -27,6 +30,9 @@ class ConnectionRobotState extends State<ConnectionRobot>
   late final Ticker _ticker = createTicker(_frame);
   Offset _look = Offset.zero;
   double _pulse = -1;
+  double _arrival = -1, _interest = 0, _pressure = 0;
+  double _lastMove = -10;
+  Offset? _previous;
   bool _still = false;
   void press() {
     if (!_still) _pulse = _clock.value;
@@ -37,15 +43,35 @@ class ConnectionRobotState extends State<ConnectionRobot>
   }
 
   void _frame(Duration elapsed) {
+    final time = elapsed.inMicroseconds / 1e6;
+    final dt = (time - _clock.value).clamp(0.0, .08);
+    // Approach each target independently so the eyes lead the body on a turn.
+    double follow(double speed) => 1 - math.exp(-dt * speed);
+    _interest += ((widget.hovered ? 1 : 0) - _interest) * follow(10);
+    _pressure += ((widget.pressed ? 1 : 0) - _pressure) * follow(26);
     final point = widget.pointer?.value;
-    final box = context.findRenderObject() as RenderBox?;
-    var target = Offset.zero;
+    if (point != _previous) {
+      _previous = point;
+      _lastMove = time;
+    }
+    final attentive =
+        point != null && (widget.hovered || time - _lastMove < 1.8);
+    final box = attentive ? context.findRenderObject() as RenderBox? : null;
+    // A glance to either side, with a long rest between glances.
+    final cycle = time % 13;
+    var target = Offset(
+        cycle > 5 && cycle < 5.85
+            ? .54
+            : cycle > 10 && cycle < 10.6
+                ? -.42
+                : 0,
+        0);
     if (point != null && box != null && box.hasSize) {
       final delta = box.globalToLocal(point) - box.size.center(Offset.zero);
-      target = delta / math.max(90, delta.distance);
+      target = delta / math.max(56, delta.distance);
     }
-    _look = Offset.lerp(_look, target, .14)!;
-    _clock.value = elapsed.inMicroseconds / 1e6;
+    _look = Offset.lerp(_look, target, follow(16))!;
+    _clock.value = time;
   }
 
   @override
@@ -62,6 +88,9 @@ class ConnectionRobotState extends State<ConnectionRobot>
       _ticker.stop();
       _look = Offset.zero;
       _pulse = -1;
+      _arrival = -1;
+      _interest = _pressure = 0;
+      _previous = null;
       _clock.value = 0;
     } else if (!_ticker.isActive) {
       _ticker.start();
@@ -75,7 +104,12 @@ class ConnectionRobotState extends State<ConnectionRobot>
       oldWidget.events?.removeListener(_event);
       widget.events?.addListener(_event);
     }
-    if (widget.pose != oldWidget.pose) press();
+    if (!_still && widget.pose != oldWidget.pose) {
+      _arrival = _clock.value;
+      press();
+    } else if (oldWidget.pressed && !widget.pressed) {
+      press();
+    }
   }
 
   @override
@@ -93,11 +127,16 @@ class ConnectionRobotState extends State<ConnectionRobot>
           builder: (context, time, _) => CustomPaint(
               size: const Size.square(148),
               painter: BlobPainter(
-                  widget.pose, time, _look, time - _pulse, widget.sweat))));
+                  widget.pose, time, _look, time - _pulse, widget.sweat,
+                  interest: _interest,
+                  pressure: _pressure,
+                  arrival: time - _arrival))));
 }
 
 class BlobPainter extends CustomPainter {
-  const BlobPainter(this.pose, this.time, this.look, this.elapsed, this.sweat);
+  const BlobPainter(this.pose, this.time, this.look, this.elapsed, this.sweat,
+      {this.interest = 0, this.pressure = 0, this.arrival = 1});
+  final double interest, pressure, arrival;
   final RobotPose pose;
   final double time, elapsed;
   final Offset look;
@@ -110,7 +149,15 @@ class BlobPainter extends CustomPainter {
       RobotPose.connected => const Color(0xff00b8a6),
     };
     final busy = pose == RobotPose.connecting;
-    final lift = math.sin(time * 2.2);
+    final online = pose == RobotPose.connected;
+    final lift = math.sin(time * (online ? 1.7 : 2.2));
+    // A short leap on success followed by a soft landing. No replay on rebuild.
+    final jump =
+        online && arrival < .42 ? math.sin(math.pi * arrival / .42) : 0.0;
+    final landing = online && arrival > .42 && arrival < .62
+        ? math.sin(math.pi * (arrival - .42) / .2)
+        : 0.0;
+    final search = busy ? math.sin(time * 5) : 0.0;
     final spring = elapsed >= 0 && elapsed < .5
         ? math.sin(elapsed * math.pi * 4) * math.exp(-elapsed * 5)
         : 0.0;
@@ -118,34 +165,63 @@ class BlobPainter extends CustomPainter {
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.scale(scale);
-    final squash = spring * .14 + lift * .023;
-    canvas.translate(0, lift * 2 - 2);
+    final squash =
+        spring * .13 + lift * .023 + pressure * .17 + landing * .1 - jump * .07;
+    canvas.translate(look.dx * 3 + search * 5,
+        lift * 2 - 2 + pressure * 8 - interest * 4 - jump * 12 + landing * 4);
     canvas.rotate((busy
-            ? math.sin(time * 5) * .32
+            ? search * .24
             : pose == RobotPose.connected
                 ? .19
                 : -.16) +
         look.dx * .1 +
+        interest * .11 +
+        jump * .14 +
         spring * .12);
     canvas.scale(1 + squash * .65, 1 - squash);
+    final sway = look.dx * 4 + search * 6 + spring * 7;
     final body = Path()
       ..moveTo(-5, -56)
-      ..cubicTo(41, -57, 58, -43, 59, -5)
+      ..cubicTo(41 + sway, -57, 58 + sway, -43, 59, -5)
       ..cubicTo(60, 38, 48, 56, 8, 57)
       ..cubicTo(-37, 58, -59, 47, -60, 8)
-      ..cubicTo(-61, -34, -49, -55, -5, -56)
+      ..cubicTo(-61 + sway, -34, -49 + sway, -55, -5, -56)
       ..close();
     canvas.drawPath(body, Paint()..color = color);
-    canvas.translate(look.dx * 10, look.dy * 8);
-    final open = ((time % 4.1 - 3.9).abs() * 10).clamp(0.0, 1.0);
+    canvas.translate(look.dx * 10 + search * 7, look.dy * 8 - jump * 4);
+    final cycle = time % 12;
+    final nearest = math.min((cycle - 3.8).abs(),
+        math.min((cycle - 8.6).abs(), (cycle - 8.88).abs()));
+    final open = (nearest * 11).clamp(0.0, 1.0) * (1 - pressure * .67);
     for (final side in [-1.0, 1.0]) {
-      final height = busy ? 30 + 10 * math.sin(time * 7 + side) : 9 + 31 * open;
-      canvas.drawRRect(
-          RRect.fromRectAndRadius(
-              Rect.fromCenter(
-                  center: Offset(side * 16, -1), width: 17, height: height),
-              const Radius.circular(9)),
-          Paint()..color = Colors.white);
+      final height = busy
+          ? 30 + 10 * math.sin(time * 7 + side)
+          : 8 + (32 + interest * 4) * open;
+      final x = side * 16;
+      // Compress the eye before bending it into a smile at the top of the hop.
+      final smile = ((jump - .25) / .75).clamp(0.0, 1.0);
+      final width = 17 - 7 * jump;
+      final eyeHeight = height * (1 - jump);
+      if (smile > 0) {
+        canvas.drawPath(
+            Path()
+              ..moveTo(x - 8 * smile, -1 + 3 * smile)
+              ..quadraticBezierTo(
+                  x, -1 - 19 * smile, x + 8 * smile, -1 + 3 * smile),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = width
+              ..strokeCap = StrokeCap.round
+              ..color = Colors.white);
+      }
+      if (smile < .5) {
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(
+                Rect.fromCenter(
+                    center: Offset(x, -1), width: width, height: eyeHeight),
+                const Radius.circular(9)),
+            Paint()..color = Colors.white);
+      }
     }
     if (sweat) {
       canvas.drawCircle(
@@ -160,5 +236,8 @@ class BlobPainter extends CustomPainter {
       time != old.time ||
       sweat != old.sweat ||
       look != old.look ||
+      interest != old.interest ||
+      pressure != old.pressure ||
+      arrival != old.arrival ||
       elapsed != old.elapsed;
 }
