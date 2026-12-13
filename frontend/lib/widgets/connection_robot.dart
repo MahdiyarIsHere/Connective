@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -57,7 +58,6 @@ class ConnectionRobotState extends State<ConnectionRobot>
     final attentive =
         point != null && (widget.hovered || time - _lastMove < 1.8);
     final box = attentive ? context.findRenderObject() as RenderBox? : null;
-    // A glance to either side, with a long rest between glances.
     final cycle = time % 13;
     var target = Offset(
         cycle > 5 && cycle < 5.85
@@ -141,6 +141,30 @@ class BlobPainter extends CustomPainter {
   final double time, elapsed;
   final Offset look;
   final bool sweat;
+
+  // One 4x coverage mask for every pose, size and instance. Filtering the
+  // same edge through subpixel transforms avoids re-tessellating a moving
+  // curve each frame. Transparent padding keeps the outline clear of clamps.
+  static final ui.Image _body = _makeBody();
+  static ui.Image _makeBody() {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..scale(4)
+      ..translate(64, 64);
+    final shape = Path()
+      ..moveTo(-5, -56)
+      ..cubicTo(41, -57, 58, -43, 59, -5)
+      ..cubicTo(60, 38, 48, 56, 8, 57)
+      ..cubicTo(-37, 58, -59, 47, -60, 8)
+      ..cubicTo(-61, -34, -49, -55, -5, -56)
+      ..close();
+    canvas.drawPath(shape, Paint()..color = Colors.white);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(512, 512);
+    picture.dispose();
+    return image;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final color = switch (pose) {
@@ -150,14 +174,14 @@ class BlobPainter extends CustomPainter {
     };
     final busy = pose == RobotPose.connecting;
     final online = pose == RobotPose.connected;
-    final lift = math.sin(time * (online ? 1.7 : 2.2));
     // A short leap on success followed by a soft landing. No replay on rebuild.
     final jump =
         online && arrival < .42 ? math.sin(math.pi * arrival / .42) : 0.0;
     final landing = online && arrival > .42 && arrival < .62
         ? math.sin(math.pi * (arrival - .42) / .2)
         : 0.0;
-    final search = busy ? math.sin(time * 5) : 0.0;
+    final lift = math.sin(time * (online ? 1.7 : 2.2));
+    final search = busy ? math.sin(time * 4) : 0.0;
     final spring = elapsed >= 0 && elapsed < .5
         ? math.sin(elapsed * math.pi * 4) * math.exp(-elapsed * 5)
         : 0.0;
@@ -165,29 +189,30 @@ class BlobPainter extends CustomPainter {
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.scale(scale);
-    final squash =
-        spring * .13 + lift * .023 + pressure * .17 + landing * .1 - jump * .07;
-    canvas.translate(look.dx * 3 + search * 5,
-        lift * 2 - 2 + pressure * 8 - interest * 4 - jump * 12 + landing * 4);
+    final squash = spring * .09 +
+        lift * .014 +
+        pressure * .13 +
+        landing * .09 -
+        jump * .06;
+    canvas.translate(look.dx * 2 + search * 4,
+        lift * 1.6 - 2 + pressure * 6 - interest * 3 - jump * 12 + landing * 4);
     canvas.rotate((busy
-            ? search * .24
-            : pose == RobotPose.connected
+            ? search * .17
+            : online
                 ? .19
                 : -.16) +
-        look.dx * .1 +
-        interest * .11 +
+        look.dx * .065 +
+        interest * .08 +
         jump * .14 +
-        spring * .12);
+        spring * .09);
     canvas.scale(1 + squash * .65, 1 - squash);
-    final sway = look.dx * 4 + search * 6 + spring * 7;
-    final body = Path()
-      ..moveTo(-5, -56)
-      ..cubicTo(41 + sway, -57, 58 + sway, -43, 59, -5)
-      ..cubicTo(60, 38, 48, 56, 8, 57)
-      ..cubicTo(-37, 58, -59, 47, -60, 8)
-      ..cubicTo(-61 + sway, -34, -49 + sway, -55, -5, -56)
-      ..close();
-    canvas.drawPath(body, Paint()..color = color);
+    canvas.drawImageRect(
+        _body,
+        const Rect.fromLTWH(0, 0, 512, 512),
+        const Rect.fromLTWH(-64, -64, 128, 128),
+        Paint()
+          ..filterQuality = FilterQuality.medium
+          ..colorFilter = ColorFilter.mode(color, BlendMode.srcIn));
     canvas.translate(look.dx * 10 + search * 7, look.dy * 8 - jump * 4);
     final cycle = time % 12;
     final nearest = math.min((cycle - 3.8).abs(),
@@ -195,7 +220,7 @@ class BlobPainter extends CustomPainter {
     final open = (nearest * 11).clamp(0.0, 1.0) * (1 - pressure * .67);
     for (final side in [-1.0, 1.0]) {
       final height = busy
-          ? 30 + 10 * math.sin(time * 7 + side)
+          ? 30 + 5 * math.sin(time * 4 + side)
           : 8 + (32 + interest * 4) * open;
       final x = side * 16;
       // Compress the eye before bending it into a smile at the top of the hop.

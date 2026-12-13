@@ -162,13 +162,13 @@ class ArtistPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final step = math.sin(time * 17);
+    final step = pass.finished ? 0.0 : math.sin(time * 12);
     final lift = math.sin(math.pi * pass.turn);
     final finished = pass.finished;
     final hop = finished
         ? math.sin(math.pi * ((pass.seconds - 15) / .5).clamp(0, 1)) * 12
         : 0.0;
-    final body = Offset(44, 54 - step.abs() * 2 - hop);
+    final body = Offset(44, 54 - hop);
     final ink = Paint()
       ..color = const Color(0xff162b48)
       ..strokeCap = StrokeCap.round;

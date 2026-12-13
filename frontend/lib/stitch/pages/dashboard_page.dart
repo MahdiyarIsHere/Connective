@@ -844,8 +844,9 @@ class _DashboardPageState extends State<DashboardPage> {
                                   widthFactor: .74,
                                   heightFactor: .74,
                                   alignment: const Alignment(0, -.58),
-                                  child: Opacity(
-                                      opacity: _dialHidden ? 0 : 1,
+                                  child: Visibility(
+                                      visible: !_dialHidden,
+                                      maintainState: true,
                                       child: ConnectionRobot(
                                           key: _robotKey,
                                           pose: pose,
