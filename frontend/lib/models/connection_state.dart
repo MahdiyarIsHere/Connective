@@ -13,9 +13,7 @@ class ConnectionStates {
   static const initializingTun = 'initializing-tun';
   static const applyingRouting = 'applying-routing';
   static const connected = 'connected';
-  static const degraded = 'degraded';
   static const reconnecting = 'reconnecting';
-  static const switchingServer = 'switching-server';
   static const disconnecting = 'disconnecting';
   static const error = 'error';
 
@@ -27,7 +25,6 @@ class ConnectionStates {
     initializingTun,
     applyingRouting,
     reconnecting,
-    switchingServer,
     disconnecting,
   };
 
@@ -41,7 +38,7 @@ class ConnectionStates {
       case testing:
         return 'Testing…';
       case selecting:
-        return 'Selecting server…';
+        return 'Preparing connection…';
       case connecting:
         return 'Connecting…';
       case startingCore:
@@ -52,12 +49,8 @@ class ConnectionStates {
         return 'Applying routing…';
       case connected:
         return 'Connected';
-      case degraded:
-        return 'Degraded';
       case reconnecting:
         return 'Reconnecting…';
-      case switchingServer:
-        return 'Switching server…';
       case disconnecting:
         return 'Disconnecting…';
       case error:
@@ -67,8 +60,10 @@ class ConnectionStates {
     }
   }
 
-  static bool isConnected(String s) =>
-      s == connected || s == degraded;
+  /// Only the backend's verified connected state counts. There is
+  /// no degraded/switching state: a dead path lands in error on the
+  /// same server instead of pretending to hunt for another one.
+  static bool isConnected(String s) => s == connected;
 
   static bool isBusy(String s) => _busy.contains(s);
 }

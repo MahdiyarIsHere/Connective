@@ -48,8 +48,7 @@ class _ServerRowState extends State<ServerRow> {
         final testing = store.testingServers.contains(server.id);
         final isActive = store.activeServerId == server.id &&
             ConnectionStates.isConnected(store.connectionState);
-        final isSelected =
-            !store.autoMode && store.selectedServerId == server.id;
+        final isSelected = store.selectedServerId == server.id;
 
         // Subscription quota/expiry entries look like servers in the
         // stored list but are not places: muted, non-selectable rows.
@@ -110,9 +109,7 @@ class _ServerRowState extends State<ServerRow> {
                           children: [
                             _SelectionRadio(
                               selected: isSelected,
-                              onTap: () => isSelected
-                                  ? store.selectServer('auto')
-                                  : store.selectServer(server.id),
+                              onTap: () => store.selectServer(server.id),
                             ),
                             const SizedBox(width: ConnectiveTheme.s8),
                             CountryFlag(

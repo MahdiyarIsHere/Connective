@@ -446,7 +446,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _isActiveRow(_Server s) =>
       s.id == store.activeServerId ||
-      (!store.autoMode && s.id == store.selectedServerId);
+      (s.id == store.selectedServerId);
 
   @override
   Widget build(BuildContext context) {
@@ -1397,58 +1397,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 () => _searchQuery = v.trim().toLowerCase(),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: AppSpacing.xs),
-                          Pressable(
-                            scale: 1,
-                            onTap: () {
-                              if (store.autoMode) {
-                                final t = store.activeServer ??
-                                    store.selectedServer ??
-                                    _headline;
-                                if (t != null) store.selectServer(t.id);
-                                _showToast('Auto-select OFF');
-                              } else {
-                                store.selectServer('auto');
-                                _showToast('Auto-select lowest latency ON');
-                              }
-                            },
-                            child: (context, hovered, pressed) =>
-                                AnimatedContainer(
-                                  duration: AppMotion.stateChange,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: AppSpacing.md,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: store.autoMode
-                                        ? AppColors.primaryContainer.withValues(
-                                            alpha: 0.25,
-                                          )
-                                        : AppColors.surfaceContainerHigh
-                                              .withValues(alpha: 0.8),
-                                    borderRadius: AppRadius.smAll,
-                                    border: Border.all(
-                                      color: store.autoMode
-                                          ? AppColors.primary.withValues(
-                                              alpha: 0.6,
-                                            )
-                                          : AppColors.onSurface.withValues(
-                                              alpha: 0.15,
-                                            ),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'AUTO',
-                                    style: AppText.monoSm(
-                                      store.autoMode || hovered
-                                          ? (store.autoMode
-                                                ? AppColors.primary
-                                                : AppColors.onSurface)
-                                          : AppColors.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
                           ),
                         ],
                       ),

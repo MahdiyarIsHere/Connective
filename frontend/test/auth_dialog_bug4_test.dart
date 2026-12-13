@@ -43,6 +43,7 @@ void main() {
     store = AppStore();
     client = _FakeClient();
     store.client = client;
+    store.selectedServerId = 's1';
   });
 
   tearDown(() {

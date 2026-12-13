@@ -126,9 +126,6 @@ class _DashboardPageState extends State<DashboardPage> {
   Timer? _trafficTimer;
   final math.Random _rng = math.Random();
 
-  // Manual/Auto mode
-  bool _manual = true;
-
   // Ping All micro-state
   String _pingLabel = 'Ping All';
   IconData _pingIcon = Icons.speed_outlined;
@@ -191,11 +188,6 @@ class _DashboardPageState extends State<DashboardPage> {
         _QuickNode(r.name, r.msText, r.flag,
             id: r.id, protocol: r.protocolLine),
     ];
-  }
-
-  bool get _manualNow {
-    final auto = s.liveAutoMode;
-    return auto == null ? _manual : !auto;
   }
 
   String get _downText => s.isLive ? s.statDownText : _statDown;
@@ -296,42 +288,10 @@ class _DashboardPageState extends State<DashboardPage> {
       return;
     }
     s.switchToNode(name, ms, flag);
-    if (_manual) {
-      // mode-helper updated by switchToNode when manual (JS lines 522-524)
-    }
     setState(() {});
   }
 
-  void _setManual(bool manual) {
-    if (s.liveAutoMode != null) {
-      setState(() => _manual = manual);
-      s.onAutoModeChanged?.call(!manual);
-      return;
-    }
-    setState(() => _manual = manual);
-    if (!manual) {
-      _switchToNode('Turkey-1', '23 ms', 'tr');
-      // helper set after switch (JS sets it explicitly for auto)
-      setState(() {});
-    }
-  }
-
   String get _modeHelperText {
-    if (!_manualNow) {
-      if (s.liveAutoMode != null) {
-        int? minMs;
-        for (final r in s.liveServers ?? const <StitchServerRow>[]) {
-          if (!r.offline && r.ms >= 0 && (minMs == null || r.ms < minMs)) {
-            minMs = r.ms;
-          }
-        }
-        final best = minMs == null ? '' : '$minMs ms';
-        return best.isEmpty
-            ? 'Auto — picks fastest healthy node'
-            : 'Auto — picks fastest healthy node ($best)';
-      }
-      return 'Auto — picks fastest healthy node (23 ms)';
-    }
     return 'Manual — ${s.activeNode} pinned';
   }
 
@@ -844,60 +804,9 @@ class _DashboardPageState extends State<DashboardPage> {
                     ],
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: C.surfaceDim.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(9999),
-                    border: Border.all(color: C.onSurfaceA(0.10)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _modeTab(Icons.touch_app_outlined, 'Manual', _manualNow,
-                          () => _setManual(true)),
-                      const SizedBox(width: 4),
-                      _modeTab(Icons.autorenew, 'Auto', !_manualNow,
-                          () => _setManual(false)),
-                    ],
-                  ),
-                ),
               ],
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _modeTab(
-      IconData icon, String label, bool selected, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: AnimatedContainer(
-          duration: C.stateChange,
-          curve: C.easeStateChange,
-          padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected ? C.primaryContainer : Colors.transparent,
-            borderRadius: BorderRadius.circular(9999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon,
-                  size: 15,
-                  color: selected ? C.onPrimaryContainer : C.onSurfaceVariant),
-              const SizedBox(width: C.xs),
-              Text(label,
-                  style: T.labelLg(
-                      color: selected
-                          ? C.onPrimaryContainer
-                          : C.onSurfaceVariant)),
-            ],
-          ),
         ),
       ),
     );

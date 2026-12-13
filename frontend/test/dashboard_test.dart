@@ -187,20 +187,14 @@ void main() {
       await settle(tester);
     }
     expect(store.selectedServerId, t2.id);
-    expect(store.autoMode, isFalse);
     // Manual mode helper + headline name the pinned server.
     expect(find.textContaining('Manual — T2 pinned'), findsWidgets);
     expect(find.textContaining('T2'), findsWidgets);
 
-    // Back to AUTO via the mode tab (top of the page).
-    await see(tester, find.text('Auto'));
-    await tester.tap(find.text('Auto'));
-    for (var i = 0; i < 12 && !store.autoMode; i++) {
-      await tester
-          .runAsync(() => Future.delayed(const Duration(milliseconds: 500)));
-      await settle(tester);
-    }
-    expect(store.autoMode, isTrue);
+    // There is no AUTO tab/mode anymore: the selection above stays
+    // pinned (no tap can switch selection back to automatic).
+    expect(find.text('Auto'), findsNothing);
+    expect(store.selectedServerId, t2.id);
     // The row tap started a real lab connect; let it settle (and tear
     // down) so no store retry timers leak past the test.
     const busy = {
@@ -211,7 +205,6 @@ void main() {
       'initializing-tun',
       'applying-routing',
       'reconnecting',
-      'switching-server',
       'disconnecting',
     };
     for (var i = 0; i < 24 && busy.contains(store.connectionState); i++) {
@@ -269,8 +262,7 @@ void main() {
     for (var i = 0; i < 30 && !connected; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(seconds: 1)));
       await settle(tester);
-      connected = store.connectionState == 'connected' ||
-          store.connectionState == 'degraded';
+      connected = store.connectionState == 'connected';
     }
     if (!connected) {
       // Carry the daemon's own reason in the failure (the reporter

@@ -254,12 +254,13 @@ void main() {
       await _settle(tester);
     }
 
-    // AUTO on, disconnected: status pill + headline + AUTO pill.
-    store.autoMode = true;
+    // Manual-only, disconnected: status pill + headline, and no
+    // AUTO pill exists to tap.
+    store.selectedServerId = 's1';
     store.connectionState = 'disconnected';
     await pumpDash();
     expect(find.text('Disconnected'), findsWidgets);
-    expect(find.text('AUTO'), findsOneWidget);
+    expect(find.text('AUTO'), findsNothing);
     expect(find.textContaining('Netherlands-2'), findsWidgets);
     expect(find.text('No server'), findsNothing);
 
@@ -285,7 +286,7 @@ void main() {
       (tester) async {
     final store = _seededStore();
     final fake = store.client as _FakeClient;
-    store.autoMode = true;
+    store.selectedServerId = 's1';
     store.connectionState = 'disconnected';
     await tester.pumpWidget(_pageWrap(
       DashboardScreen(store: store, bridge: _FakeBridge()),
@@ -316,7 +317,6 @@ void main() {
       (tester) async {
     final store = _seededStore();
     final svc = _FakeUpdateService(bridge: _FakeBridge());
-    store.autoMode = true;
     store.connectionState = 'disconnected';
     await tester.pumpWidget(_pageWrap(
       DashboardScreen(store: store, bridge: _FakeBridge(), updateService: svc),

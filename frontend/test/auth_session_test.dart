@@ -57,6 +57,9 @@ void main() {
     store = AppStore();
     client = _FakeClient();
     store.client = client;
+    // Manual-only: toggles below need a picked server to reach the
+    // (fake) backend at all.
+    store.selectedServerId = 's1';
   });
 
   tearDown(() => store.dispose());
@@ -125,7 +128,6 @@ void main() {
   test('failed select aborts connectToServer (no previous-server connect)',
       () async {
     client.selectError = Exception('server "new-id" not found');
-    store.autoMode = false;
     store.selectedServerId = 'prev-id';
     await store.connectToServer('new-id');
     expect(client.methods, isNot(contains('connection.connect')));

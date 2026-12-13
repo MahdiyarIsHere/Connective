@@ -54,7 +54,7 @@ void main() {
           if (failNext) return {'error': 'boom'};
           if (method == 'state.get') {
             return {
-              'payload': {'state': 'disconnected', 'auto': true}
+              'payload': {'state': 'disconnected', 'selectedServer': ''}
             };
           }
           return {'payload': null};
@@ -85,8 +85,7 @@ void main() {
     await bridge.dispose();
   });
 
-  test('backend errors surface as exceptions, never fake success',
-      () async {
+  test('backend errors surface as exceptions, never fake success', () async {
     final bridge = AndroidBridge();
     await bridge.connect('android');
     failNext = true;
@@ -99,12 +98,11 @@ void main() {
     expect(() => bridge.call('state.get'), throwsStateError);
   });
 
-  test('connection.connect checks consent first (already granted)',
-      () async {
+  test('connection.connect checks consent first (already granted)', () async {
     final bridge = AndroidBridge();
     await bridge.connect('android');
     calls.clear();
-    await bridge.call('connection.connect', {'serverId': 'auto'});
+    await bridge.call('connection.connect', {'serverId': 's1'});
     final methods = calls.map((c) => c.method).toList();
     expect(methods, contains('vpn.prepare'));
     expect(methods, contains('backend.call'));
@@ -117,7 +115,7 @@ void main() {
     final bridge = _ConsentBridge(true);
     await bridge.connect('android');
     calls.clear();
-    await bridge.call('connection.connect', {'serverId': 'auto'});
+    await bridge.call('connection.connect', {'serverId': 's1'});
     expect(bridge.consentRequested, isTrue);
     expect(calls.map((c) => c.method), contains('backend.call'));
     await bridge.dispose();
@@ -128,7 +126,7 @@ void main() {
     await bridge.connect('android');
     calls.clear();
     expect(
-      () => bridge.call('connection.connect', {'serverId': 'auto'}),
+      () => bridge.call('connection.connect', {'serverId': 's1'}),
       throwsException,
     );
     expect(calls.map((c) => c.method), isNot(contains('backend.call')));

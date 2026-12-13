@@ -172,7 +172,6 @@ class ConnectiveState extends ChangeNotifier {
   List<StitchSubInfo>? get liveSubscriptions => null;
   List<StitchLogRow>? get liveLogs => null;
   List<StitchAppRow>? get liveApps => null;
-  bool? get liveAutoMode => null;
   String? get liveRoutingMode => null;
   String? get liveDnsMode => null; // normalized: 'proxy' | 'system'
   String? get liveSplitMode => null;
@@ -231,7 +230,6 @@ class ConnectiveState extends ChangeNotifier {
   void Function(String subId)? onSubscriptionUpdate;
   void Function(String subId)? onSubscriptionTestAll;
   void Function(BuildContext context, String subId)? onSubscriptionDelete;
-  void Function(bool auto)? onAutoModeChanged;
   void Function(BuildContext context)? onAddSubscription;
   void Function(BuildContext context, Offset position)? onSubscriptionMenu;
   void Function(BuildContext context, Offset position, String serverId)?

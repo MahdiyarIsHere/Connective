@@ -116,6 +116,9 @@ void main() {
       // state to disconnected though the tunnel is up).
       connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
     ));
+    // Manual-only: pin a server before connecting (no AUTO target).
+    final first = store.servers.first;
+    expect(await store.selectServer(first.id), isTrue);
     await store.toggleConnection();
     // Poll instead of one fixed wait: core start + outbound
     // verification legitimately takes >5s on slow CI runners.
@@ -144,6 +147,8 @@ void main() {
           '${first.length > 350 ? first.substring(0, 350) : first}';
     }
     expect(store.connectionState, 'connected', reason: diag);
+    expect(store.activeServerId, first.id,
+        reason: 'manual connect must stay on the picked server');
     await store.refreshAll();
     // Real traffic through the live core is covered by stats ticks;
     // poll once for cumulative totals.

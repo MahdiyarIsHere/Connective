@@ -24,10 +24,16 @@ String friendlyError(Object e) {
   if (msg.contains('no servers available')) {
     return 'No servers yet. Add a subscription first.';
   }
+  if (msg.contains('no server selected') ||
+      msg.contains('AUTO selection removed')) {
+    return 'Select a server first — Connective connects only to the '
+        'server you pick.';
+  }
   if (msg.contains('could not connect to')) {
     final m = RegExp(r'could not connect to ([^:.]+)').firstMatch(msg);
     final who = m != null ? m.group(1) : 'server';
-    return 'Could not connect to $who. Connective will try another server.';
+    return 'Could not connect to $who. Check it is reachable, then '
+        'connect again.';
   }
   if (msg.contains('Another VPN/TUN interface is active')) {
     // Backend safe-failure is already user-facing; show it verbatim
@@ -159,9 +165,9 @@ class AppStore extends ChangeNotifier {
   /// Manual user selection (`state.get` → `selectedServer`,
   /// `servers.select` result). Distinct from [activeServerId] so the
   /// Dashboard can show "CONNECTED: X" vs "SELECTED: Y" side by side.
-  /// Empty while AUTO is active.
+  /// Empty means no server has been picked yet (there is no AUTO
+  /// mode to fall back to).
   String selectedServerId = '';
-  bool autoMode = true;
   String? lastError;
 
   /// Session elevation (Linux desktop): the daemon needs a sudo
@@ -459,20 +465,20 @@ class AppStore extends ChangeNotifier {
     return null;
   }
 
-  /// The manually selected server (null in AUTO mode or when the
-  /// selection no longer exists, e.g. after a subscription refresh).
+  /// The manually selected server (null when nothing is selected or
+  /// the selection no longer exists, e.g. after a subscription refresh).
   Server? get selectedServer {
-    if (autoMode || selectedServerId.isEmpty) return null;
+    if (selectedServerId.isEmpty) return null;
     for (final s in servers) {
       if (s.id == selectedServerId) return s;
     }
     return null;
   }
 
-  /// What a Connect press would use: AUTO, or the manual selection.
-  /// Falls back to the active server when the stored selection vanished.
+  /// What a Connect press would use: the manual selection, falling
+  /// back to the active (currently connected) server when the stored
+  /// selection vanished. Never an automatic best-server pick.
   Server? get connectTarget {
-    if (autoMode) return activeServer;
     return selectedServer ?? activeServer;
   }
 
@@ -618,9 +624,9 @@ class AppStore extends ChangeNotifier {
           connectionState = m['to'] as String? ?? connectionState;
           if (ConnectionStates.isConnected(connectionState)) {
             // Capture the settings this session was *built* with, only
-            // when entering a connected state: a health flap
-            // (degraded → connected) must not overwrite the snapshot
-            // with routing changes made while the tunnel was up.
+            // when entering a connected state: a same-session state
+            // refresh must not overwrite the snapshot with routing
+            // changes made while the tunnel was up.
             if (!ConnectionStates.isConnected(prev)) {
               _appliedRouting = settings;
             }
@@ -706,16 +712,8 @@ class AppStore extends ChangeNotifier {
     if (next == ConnectionStates.connected) {
       _notify('Connective: connected',
           name.isEmpty ? 'VPN is active.' : 'Connected via $name.');
-    } else if (next == ConnectionStates.degraded &&
-        prev == ConnectionStates.connected) {
-      _notify(
-          'Connective: connection degraded', 'Looking for a better server…');
-    } else if (next == ConnectionStates.switchingServer) {
-      _notify('Connective: switching server',
-          name.isEmpty ? 'Finding another server…' : 'Switching to $name…');
     } else if (next == ConnectionStates.error &&
-        (prev == ConnectionStates.connected ||
-            prev == ConnectionStates.degraded)) {
+        prev == ConnectionStates.connected) {
       _notify('Connective: disconnected unexpectedly',
           lastError ?? 'The connection dropped.');
     }
@@ -1001,15 +999,12 @@ class AppStore extends ChangeNotifier {
         } else if (!ConnectionStates.isBusy(connectionState)) {
           activeServerId = '';
         }
-        autoMode = state['auto'] as bool? ?? autoMode;
-        // Newer daemons report the manual selection separately from the
-        // connected server. Older daemons omit the key: keep the
-        // optimistic local selection instead of clobbering it.
+        // The daemon reports the manual selection separately from the
+        // connected server. A legacy literal 'auto' (or a vanished
+        // selection the daemon cleared) heals to "none selected".
         if (state.containsKey('selectedServer')) {
           selectedServerId = state['selectedServer'] as String? ?? '';
-          if (autoMode) selectedServerId = '';
-        } else if (autoMode) {
-          selectedServerId = '';
+          if (selectedServerId == 'auto') selectedServerId = '';
         }
         final ft = state['foreignTun'];
         if (ft is List) {
@@ -1169,10 +1164,13 @@ class AppStore extends ChangeNotifier {
     _connectCommand = true;
     try {
       await _guarded(() async {
-        // Manual mode connects to the user's selection — never
-        // silently back to AUTO. Falls back to the active server id
-        // when the stored selection vanished; empty means AUTO.
-        final target = autoMode ? 'auto' : selectedServerIdOrActive;
+        // Manual only: connect to the user's selection (or the
+        // active server if the selection vanished). With neither,
+        // fail with guidance instead of inventing an AUTO target.
+        final target = selectedServerIdOrActive;
+        if (target.isEmpty) {
+          throw Exception('no server selected: pick a server first');
+        }
         await client.call('connection.connect', {'serverId': target});
       });
     } finally {
@@ -1208,8 +1206,8 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Server id a manual Connect press would send ('' must not happen:
-  /// empty falls back to 'auto' semantics server-side).
+  /// Server id a manual Connect press would send ('' = nothing
+  /// picked yet; callers must surface that instead of connecting).
   String get selectedServerIdOrActive =>
       selectedServerId.isNotEmpty ? selectedServerId : activeServerId;
 
@@ -1248,7 +1246,10 @@ class AppStore extends ChangeNotifier {
       _connectCommand = true;
       try {
         await client.call('connection.disconnect');
-        final target = autoMode ? 'auto' : selectedServerIdOrActive;
+        final target = selectedServerIdOrActive;
+        if (target.isEmpty) {
+          throw Exception('no server selected: pick a server first');
+        }
         await client.call('connection.connect', {'serverId': target});
       } catch (e) {
         // Elevation failures must reach the password popup, not the
@@ -1276,28 +1277,25 @@ class AppStore extends ChangeNotifier {
   /// the old void/_guarded version swallowed select failures and
   /// connectToServer then connected the previously selected server.
   Future<bool> selectServer(String id) async {
+    // AUTO is removed: 'auto'/'' never select anything here.
+    if (id.isEmpty || id == 'auto') {
+      lastError = 'Select a specific server — there is no AUTO mode.';
+      notifyListeners();
+      return false;
+    }
     final err = await _guardedResult(() async {
-        final out = await client.call('servers.select', {'serverId': id});
-        // The daemon echoes {auto, serverId}; older daemons return the
-        // selection too (same shape since introduction), but stay
-        // optimistic if the payload is unexpected.
-        if (out is Map) {
-          final m = Map<String, dynamic>.from(out);
-          if (m['auto'] is bool) autoMode = m['auto'] as bool;
-          if (m['serverId'] is String) {
-            selectedServerId = m['serverId'] as String;
-          } else if (id == 'auto') {
-            selectedServerId = '';
-          } else {
-            selectedServerId = id;
-          }
-        } else {
-          autoMode = id == 'auto';
-          selectedServerId = autoMode ? '' : id;
-        }
-        if (autoMode) selectedServerId = '';
-        notifyListeners();
-      });
+      final out = await client.call('servers.select', {'serverId': id});
+      // The daemon echoes {serverId}; stay optimistic on unexpected
+      // payloads, but never resurrect an auto flag from old daemons.
+      if (out is Map) {
+        final m = Map<String, dynamic>.from(out);
+        final sid = m['serverId'];
+        selectedServerId = sid is String && sid != 'auto' ? sid : id;
+      } else {
+        selectedServerId = id;
+      }
+      notifyListeners();
+    });
     return err == null;
   }
 

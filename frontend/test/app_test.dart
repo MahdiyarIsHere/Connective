@@ -125,6 +125,13 @@ void main() {
     expect(store.settings.connectionTestUrl,
         'http://127.0.0.1:${lab.subPort}/sub');
 
+    // Manual-only: pin T1 first (there is no AUTO target anymore),
+    // then connect through the dial.
+    final t1 = store.servers.firstWhere((s) => s.name == 'T1');
+    await tester.runAsync(() => store.selectServer(t1.id));
+    await settle(tester);
+    expect(store.selectedServerId, t1.id);
+
     // Connect through the dial (top of page: scroll back first).
     await tester.drag(
         find.byKey(const Key('dash-scroll')), const Offset(0, 3000));
@@ -134,8 +141,7 @@ void main() {
     for (var i = 0; i < 25 && !connected; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));
       await settle(tester);
-      connected = store.connectionState == 'connected' ||
-          store.connectionState == 'degraded';
+      connected = store.connectionState == 'connected';
     }
     expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
 

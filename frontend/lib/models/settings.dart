@@ -12,7 +12,6 @@ class AppSettings {
   static const int mtuDefault = 1500;
 
   final bool autoConnect;
-  final bool autoMode;
   /// 'global' | 'rules' | 'iran-direct' (Iran split-tunnel preset,
   /// docs/IRAN_DIRECT.md).
   final String routingMode;
@@ -24,7 +23,6 @@ class AppSettings {
   final int testTimeoutMs;
   final bool updateOnStart;
   final String theme;
-  final int urlTestIntervalMin;
   final String connectionTestUrl;
   final int clashApiPort;
   final String corePath;
@@ -40,7 +38,6 @@ class AppSettings {
 
   const AppSettings({
     this.autoConnect = false,
-    this.autoMode = true,
     this.routingMode = 'global',
     this.dnsMode = 'proxy-aware',
     this.tunEnabled = true,
@@ -50,7 +47,6 @@ class AppSettings {
     this.testTimeoutMs = 5000,
     this.updateOnStart = true,
     this.theme = 'dark',
-    this.urlTestIntervalMin = 10,
     this.connectionTestUrl = 'http://connectivitycheck.gstatic.com/generate_204',
     this.clashApiPort = 16756,
     this.corePath = '',
@@ -67,7 +63,6 @@ class AppSettings {
 
   AppSettings copyWith({
     bool? autoConnect,
-    bool? autoMode,
     String? routingMode,
     String? dnsMode,
     bool? tunEnabled,
@@ -77,7 +72,6 @@ class AppSettings {
     int? testTimeoutMs,
     bool? updateOnStart,
     String? theme,
-    int? urlTestIntervalMin,
     String? connectionTestUrl,
     int? clashApiPort,
     String? corePath,
@@ -93,7 +87,6 @@ class AppSettings {
   }) =>
       AppSettings(
         autoConnect: autoConnect ?? this.autoConnect,
-        autoMode: autoMode ?? this.autoMode,
         routingMode: routingMode ?? this.routingMode,
         dnsMode: dnsMode ?? this.dnsMode,
         tunEnabled: tunEnabled ?? this.tunEnabled,
@@ -103,7 +96,6 @@ class AppSettings {
         testTimeoutMs: testTimeoutMs ?? this.testTimeoutMs,
         updateOnStart: updateOnStart ?? this.updateOnStart,
         theme: theme ?? this.theme,
-        urlTestIntervalMin: urlTestIntervalMin ?? this.urlTestIntervalMin,
         connectionTestUrl: connectionTestUrl ?? this.connectionTestUrl,
         clashApiPort: clashApiPort ?? this.clashApiPort,
         corePath: corePath ?? this.corePath,
@@ -120,7 +112,6 @@ class AppSettings {
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
         autoConnect: j['autoConnect'] as bool? ?? false,
-        autoMode: j['autoMode'] as bool? ?? true,
         routingMode: j['routingMode'] as String? ?? 'global',
         dnsMode: j['dnsMode'] as String? ?? 'proxy-aware',
         tunEnabled: j['tunEnabled'] as bool? ?? true,
@@ -130,8 +121,6 @@ class AppSettings {
         testTimeoutMs: (j['testTimeoutMs'] as num?)?.toInt() ?? 5000,
         updateOnStart: j['updateOnStart'] as bool? ?? true,
         theme: j['theme'] as String? ?? 'dark',
-        urlTestIntervalMin:
-            (j['urlTestIntervalMin'] as num?)?.toInt() ?? 10,
         connectionTestUrl: j['connectionTestUrl'] as String? ??
             'http://connectivitycheck.gstatic.com/generate_204',
         clashApiPort: (j['clashApiPort'] as num?)?.toInt() ?? 16756,
@@ -151,7 +140,6 @@ class AppSettings {
 
   Map<String, dynamic> toJson() => {
         'autoConnect': autoConnect,
-        'autoMode': autoMode,
         'routingMode': routingMode,
         'dnsMode': dnsMode,
         'tunEnabled': tunEnabled,
@@ -161,7 +149,6 @@ class AppSettings {
         'testTimeoutMs': testTimeoutMs,
         'updateOnStart': updateOnStart,
         'theme': theme,
-        'urlTestIntervalMin': urlTestIntervalMin,
         'connectionTestUrl': connectionTestUrl,
         'clashApiPort': clashApiPort,
         'corePath': corePath,

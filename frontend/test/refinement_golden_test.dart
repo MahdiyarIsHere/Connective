@@ -254,7 +254,7 @@ void main() {
     golden('dashboard connected $mode 1280x800', (tester) async {
       store.connectionState = 'connected';
       store.activeServerId = 's1';
-      store.autoMode = true;
+      store.selectedServerId = 's1';
       await pumpGolden(
           tester, 'dashboard-connected-$mode', DashboardPage(store: store),
           dark: dark, seedChartHistory: true);
@@ -262,7 +262,6 @@ void main() {
 
     golden('dashboard selected/offline/persian $mode 1280x800', (tester) async {
       store.connectionState = 'disconnected';
-      store.autoMode = false;
       store.selectedServerId = 's2';
       await pumpGolden(
         tester,
@@ -295,7 +294,6 @@ void main() {
 
   golden('dashboard servers dark at minimum width 1180', (tester) async {
     store.connectionState = 'disconnected';
-    store.autoMode = false;
     store.selectedServerId = 's2';
     await pumpGolden(
       tester,

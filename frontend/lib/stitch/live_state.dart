@@ -53,20 +53,6 @@ class StitchLiveState extends ConnectiveState {
       }
       if (sub != null) subscriptionMenu(ctx, store, sub, 'delete');
     };
-    onAutoModeChanged = (auto) {
-      if (auto) {
-        store.selectServer('auto');
-      } else {
-        // Manual tab while disconnected+auto: connectTarget is null
-        // (no active server), and the old null-check no-opped — the
-        // tab snapped straight back to Auto. Fall back to the
-        // headline/first usable server (selector parity) so picking
-        // Manual always pins something real.
-        final t = store.connectTarget ??
-            store.servers.where((s) => !s.isInfoEntry).firstOrNull;
-        if (t != null) store.selectServer(t.id);
-      }
-    };
     onAddSubscription = (ctx) => showSubscriptionDialog(ctx, store, null);
     onSubscriptionMenu = _subscriptionMenu;
     onServerMenu = _serverMenu;
@@ -351,9 +337,6 @@ class StitchLiveState extends ConnectiveState {
       ];
 
   // --- mode/settings getters ---
-
-  @override
-  bool? get liveAutoMode => store.autoMode;
 
   @override
   String? get liveRoutingMode => store.settings.routingMode;
