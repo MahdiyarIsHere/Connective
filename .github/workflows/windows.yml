@@ -382,8 +382,13 @@ jobs:
           Write-Host "uninstalled."
           if (Test-Path "$dir\versions") { Write-Host \"::error::smoke: "uninstall left the tree behind"\"; throw "uninstall left the tree behind" }
           if (Test-Path "$dir\updater") { Write-Host \"::error::smoke: "uninstall left {app}\updater behind"\"; throw "uninstall left {app}\updater behind" }
-          $runVal = reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v connective 2>$null
-          if ($LASTEXITCODE -eq 0) { Write-Host \"::error::smoke: "uninstall left HKCU Run\connective behind"\"; throw "uninstall left HKCU Run\connective behind" }
+          # Registry cmdlet, not `reg query`: reg exits 1 when the
+          # value is absent (the GOOD case here), and pwsh under
+          # ErrorActionPreference=Stop turns that native non-zero
+          # exit into a terminating error before $LASTEXITCODE can
+          # be checked - the smoke step died on success.
+          $runVal = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'connective' -ErrorAction SilentlyContinue
+          if ($null -ne $runVal) { Write-Host \"::error::smoke: "uninstall left HKCU Run\connective behind"\"; throw "uninstall left HKCU Run\connective behind" }
           if (Test-Path "$dir\current.txt") { Write-Host \"::error::smoke: "uninstall left current.txt behind"\"; throw "uninstall left current.txt behind" }
           if (-not (Test-Path (Join-Path $dataDir 'sentinel.txt'))) { Write-Host \"::error::smoke: 'uninstall removed user data (default must preserve)'\"; throw 'uninstall removed user data (default must preserve)' }
           Write-Host 'smoke ok: payload, daemon+socket, uninstall preserves user data.'
