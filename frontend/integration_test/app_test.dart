@@ -195,7 +195,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       if (store.servers.any((s) => s.latencyMs >= 0)) break;
     }
-    expect(store.servers.any((s) => s.latencyMs >= 0), isTrue);
+    expect(store.servers.any((s) => s.latencyMs >= 0), isTrue, reason: 'connect-diag latency ${store.servers.map((s) => s.latencyMs)}');
 
     // Connect through the REAL dashboard button.
     await tester.tap(find.text('Dashboard').first);
@@ -208,7 +208,7 @@ void main() {
       connected =
           find.text('Connected').evaluate().isNotEmpty;
     }
-    expect(connected, isTrue);
+    expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
     await settle(tester);
 
     // Real traffic + real stats through the live core.
@@ -248,7 +248,7 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       off = find.text('Connected').evaluate().isEmpty;
     }
-    expect(off, isTrue);
+    expect(off, isTrue, reason: 'connect-diag off state=${store.connectionState} err=${store.lastError}');
   }, timeout: const Timeout(Duration(minutes: 10)));
 }
 
