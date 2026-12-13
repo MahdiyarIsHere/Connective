@@ -6,10 +6,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n_ext.dart';
 import '../theme/app_tokens.dart';
 
-/// Shows [child] for this route exactly like the Stitch overlays:
-/// `fixed inset-0 bg-background/80 backdrop-blur-sm flex items-end
-/// justify-center p-gutter-md`, dialog `w-full max-w-md`, no entrance
-/// animation, and tapping the scrim does nothing (no handler in the HTML).
+/// Bottom-aligned dialog with a stationary, non-dismissible blurred scrim.
 Future<T?> showStitchBottomDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -19,7 +16,9 @@ Future<T?> showStitchBottomDialog<T>({
     barrierDismissible: false,
     barrierLabel: 'Dialog',
     barrierColor: AppColors.background.withValues(alpha: 0.8),
-    transitionDuration: Duration.zero,
+    transitionDuration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 240),
     pageBuilder: (dialogContext, animation, secondaryAnimation) {
       return Stack(
         children: [
@@ -31,13 +30,27 @@ Future<T?> showStitchBottomDialog<T>({
           ),
           Align(
             alignment: Alignment.bottomCenter,
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 448),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: Builder(builder: builder),
+            child: AnimatedBuilder(
+              animation: animation,
+              builder: (context, child) {
+                final t = MediaQuery.disableAnimationsOf(context)
+                    ? 1.0
+                    : Curves.easeOutCubic.transform(animation.value);
+                return Transform.translate(
+                    offset: Offset(0, 36 * (1 - t)),
+                    child: Transform.scale(
+                        alignment: Alignment.bottomCenter,
+                        scale: .97 + .03 * t,
+                        child: Opacity(opacity: t, child: child)));
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 448),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Builder(builder: builder),
+                  ),
                 ),
               ),
             ),
@@ -69,32 +82,69 @@ class Pressable extends StatefulWidget {
   State<Pressable> createState() => _PressableState();
 }
 
-class _PressableState extends State<Pressable> {
+class _PressableState extends State<Pressable>
+    with SingleTickerProviderStateMixin {
   bool _hovered = false;
   bool _pressed = false;
+  late final _depth = AnimationController(
+      value: 0,
+      lowerBound: -.12,
+      vsync: this,
+      duration: const Duration(milliseconds: 85));
+
+  void _press(bool down) {
+    if (_pressed == down) return;
+    setState(() => _pressed = down);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _depth.value = 0;
+      return;
+    }
+    if (down) {
+      _depth.forward();
+    } else {
+      _depth.animateBack(0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutBack);
+    }
+  }
+
+  @override
+  void dispose() {
+    _depth.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() {
-        _hovered = false;
-        _pressed = false;
-      }),
+      onExit: (_) {
+        setState(() => _hovered = false);
+        _press(false);
+      },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.enabled ? widget.onTap : null,
-        onTapDown:
-            widget.enabled ? (_) => setState(() => _pressed = true) : null,
-        onTapUp:
-            widget.enabled ? (_) => setState(() => _pressed = false) : null,
-        onTapCancel:
-            widget.enabled ? () => setState(() => _pressed = false) : null,
-        child: AnimatedScale(
-          scale: _pressed && widget.enabled ? widget.scale : 1,
-          duration: AppMotion.stateChange,
-          curve: AppMotion.stateChangeCurve,
-          child: widget.child(context, _hovered, _pressed),
+        onTapCancel: widget.enabled ? () => _press(false) : null,
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: widget.enabled ? (_) => _press(true) : null,
+          onPointerUp: (_) => _press(false),
+          onPointerCancel: (_) => _press(false),
+          child: AnimatedBuilder(
+            animation: _depth,
+            builder: (context, child) {
+              final depth =
+                  widget.enabled && !MediaQuery.disableAnimationsOf(context)
+                      ? _depth.value
+                      : 0.0;
+              return Transform.translate(
+                  offset: Offset(0, depth * 1.5),
+                  child: Transform.scale(
+                      scale: 1 + (widget.scale - 1) * depth, child: child));
+            },
+            child: widget.child(context, _hovered, widget.enabled && _pressed),
+          ),
         ),
       ),
     );
@@ -450,7 +500,9 @@ class _RadioDotState extends State<RadioDot>
                 animation: _controller,
                 builder: (context, child) {
                   return Transform.scale(
-                    scale: _popScale(_controller.value),
+                    scale: MediaQuery.disableAnimationsOf(context)
+                        ? 1
+                        : _popScale(_controller.value),
                     child: child,
                   );
                 },
@@ -549,10 +601,10 @@ class StitchSwitch extends StatelessWidget {
       toggled: value,
       label: semanticLabel,
       button: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+      child: Pressable(
+        scale: .95,
         onTap: () => onChanged(!value),
-        child: AnimatedContainer(
+        child: (context, hovered, pressed) => AnimatedContainer(
           duration: AppMotion.stateChange,
           curve: AppMotion.stateChangeCurve,
           width: 44,
@@ -566,8 +618,10 @@ class StitchSwitch extends StatelessWidget {
           child: Stack(
             children: [
               AnimatedPositioned(
-                duration: AppMotion.tabSlide,
-                curve: AppMotion.tabSlideCurve,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : AppMotion.tabSlide,
+                curve: Curves.easeOutBack,
                 left: value ? 24 : 4,
                 top: 4,
                 child: AnimatedContainer(
@@ -591,8 +645,7 @@ class StitchSwitch extends StatelessWidget {
   }
 }
 
-/// `animate-section-in`: fadeSlideUp 280ms cubic-bezier(0.2,0,0,1) both,
-/// with the per-section `animation-delay`. Disabled under reduced motion.
+/// Stagger the lift and settling of each section.
 class EntranceSection extends StatefulWidget {
   const EntranceSection({super.key, required this.delay, required this.child});
 
@@ -615,7 +668,18 @@ class _EntranceSectionState extends State<EntranceSection>
       vsync: this,
       duration: const Duration(milliseconds: 280),
     );
-    _timer = Timer(widget.delay, () {
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _timer?.cancel();
+      _controller.value = 1;
+      return;
+    }
+    if (_controller.isCompleted) return;
+    _timer ??= Timer(widget.delay, () {
       if (mounted) _controller.forward();
     });
   }
@@ -629,7 +693,6 @@ class _EntranceSectionState extends State<EntranceSection>
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.of(context).disableAnimations) return widget.child;
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, child) {
@@ -637,8 +700,12 @@ class _EntranceSectionState extends State<EntranceSection>
         return Opacity(
           opacity: t.clamp(0, 1),
           child: Transform.translate(
-            offset: Offset(0, 10 * (1 - t)),
-            child: child,
+            offset: Offset(0, 18 * (1 - t)),
+            child: Transform.scale(
+                scale: .975 +
+                    .025 * Curves.easeOutBack.transform(_controller.value),
+                alignment: Alignment.topCenter,
+                child: child),
           ),
         );
       },
@@ -675,7 +742,7 @@ class StitchSearchField extends StatelessWidget {
     return Stack(
       alignment: Alignment.centerLeft,
       children: [
-        Positioned(
+        const Positioned(
           left: 10,
           child: Icon(
             Icons.search,
@@ -839,9 +906,36 @@ class StitchScaffold extends StatelessWidget {
           // Edge-to-edge on modern Android: without SafeArea the
           // dashboard header row draws under the status bar/cutout
           // and its buttons lose taps to the system bar.
-          child: SafeArea(child: child),
+          child: SafeArea(child: _PageMotion(child: child)),
         ),
       ),
+    );
+  }
+}
+
+class _PageMotion extends StatelessWidget {
+  const _PageMotion({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context);
+    final incoming = route?.animation ?? kAlwaysCompleteAnimation;
+    final covering = route?.secondaryAnimation ?? kAlwaysDismissedAnimation;
+    final direction = Directionality.of(context) == TextDirection.ltr ? 1 : -1;
+    return AnimatedBuilder(
+      animation: Listenable.merge([incoming, covering]),
+      builder: (context, child) {
+        final reduced = MediaQuery.disableAnimationsOf(context);
+        final enter =
+            reduced ? 0.0 : 1 - Curves.easeOutCubic.transform(incoming.value);
+        final behind =
+            reduced ? 0.0 : Curves.easeInOut.transform(covering.value);
+        return Transform.translate(
+            offset: Offset((22 * enter - 12 * behind) * direction, 0),
+            child: Transform.scale(scale: 1 - .018 * behind, child: child));
+      },
+      child: child,
     );
   }
 }

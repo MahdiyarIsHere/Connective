@@ -1625,7 +1625,9 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
               TweenAnimationBuilder<double>(
                 key: ValueKey('check-${app.name}'),
                 tween: Tween(begin: 0, end: 1),
-                duration: const Duration(milliseconds: 200),
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 200),
                 builder: (context, t, child) {
                   final double scale;
                   if (!_poppedNames.contains(app.name)) {

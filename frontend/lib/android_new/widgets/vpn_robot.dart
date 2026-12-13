@@ -4,7 +4,14 @@ import '../../widgets/connection_robot.dart';
 typedef VpnRobotVisualState = RobotPose;
 
 class VpnRobot extends StatelessWidget {
-  const VpnRobot({super.key, required this.state, required this.pointer});
+  const VpnRobot(
+      {super.key,
+      required this.state,
+      required this.pointer,
+      this.hovered = false,
+      this.pressed = false});
+  final bool hovered;
+  final bool pressed;
   final VpnRobotVisualState state;
   final ValueNotifier<Offset?> pointer;
   @override
@@ -16,7 +23,11 @@ class VpnRobot extends StatelessWidget {
             widthFactor: .74,
             heightFactor: .74,
             alignment: const Alignment(0, -.58),
-            child: ConnectionRobot(pose: state, pointer: pointer)),
+            child: ConnectionRobot(
+                pose: state,
+                pointer: pointer,
+                hovered: hovered,
+                pressed: pressed)),
         Align(
             alignment: const Alignment(0, .67),
             child: FittedBox(

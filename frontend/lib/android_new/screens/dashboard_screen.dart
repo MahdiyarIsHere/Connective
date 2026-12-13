@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -469,6 +470,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             behavior: HitTestBehavior.translucent,
             onPointerDown: _onPointerDown,
             onPointerMove: (e) => _pointer.value = e.position,
+            onPointerUp: (e) {
+              if (e.kind != PointerDeviceKind.mouse) _pointer.value = null;
+            },
+            onPointerCancel: (_) => _pointer.value = null,
             child: MouseRegion(
               onHover: (e) => _pointer.value = e.position,
               onExit: (_) => _pointer.value = null,
@@ -866,7 +871,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Semantics(
             container: true,
             label: 'Subscriptions and servers',
-            child: _buildPanel(),
+            child: EntranceSection(
+                delay: const Duration(milliseconds: 60), child: _buildPanel()),
           ),
         ],
       ),
@@ -965,7 +971,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               : AppColors.outlineVariant),
                     ),
                     alignment: Alignment.center,
-                    child: VpnRobot(state: _robotState, pointer: _pointer),
+                    child: VpnRobot(
+                        state: _robotState,
+                        pointer: _pointer,
+                        hovered: hovered,
+                        pressed: pressed),
                   ),
                 ],
               ),
@@ -1081,7 +1091,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               children: [
                                 AnimatedRotation(
                                   turns: _subDrawerOpen ? 0.5 : 0,
-                                  duration: AppMotion.stateChange,
+                                  duration:
+                                      MediaQuery.disableAnimationsOf(context)
+                                          ? Duration.zero
+                                          : AppMotion.stateChange,
                                   child: Icon(
                                     Icons.expand_more,
                                     size: 15,
@@ -1592,7 +1605,9 @@ class _PopIn extends StatelessWidget {
   Widget build(BuildContext context) {
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 160),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 160),
       curve: AppMotion.stateChangeCurve,
       builder: (context, t, child) {
         return Opacity(
