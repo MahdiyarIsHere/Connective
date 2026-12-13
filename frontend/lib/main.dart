@@ -199,7 +199,7 @@ class ConnectiveApp extends StatefulWidget {
 
 class _ConnectiveAppState extends State<ConnectiveApp>
     with WindowListener, TrayListener {
-  int _index = 0;
+  final _index = ValueNotifier<int>(0);
   bool _authDialogOpen = false;
 
   /// One live adapter shared by all four Stitch pages (each page's own
@@ -285,6 +285,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
       unawaited(_destroyTray());
     }
     _stitchState.dispose();
+    _index.dispose();
     // NOTE: the store is injected (owned by main/test), never disposed here.
     super.dispose();
   }
@@ -662,12 +663,11 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     // No store-wide ListenableBuilder here: it rebuilt the ENTIRE app
     // tree (all mounted pages, visible or Offstage) on every store
     // notification — including the ~1/s stats ticks of a connected
-    // session. Pages subscribe to the store themselves; this shell
-    // rebuilds only for navigation, theme, and closing state (theme
-    // changes arrive via _onStoreChanged -> setState).
+    // session. Pages subscribe to the store themselves. Keep their widget
+    // instances stable during tab switches so only the frame moves.
     {
       void selectPage(int i) {
-        setState(() => _index = i);
+        _index.value = i;
         // Pages stay mounted once visited (scroll/focus survive), so
         // LogsPage.initState won't re-fire on revisit — pull fresh
         // logs on every entry.
@@ -709,11 +709,14 @@ class _ConnectiveAppState extends State<ConnectiveApp>
             child: Stack(
               children: [
                 Scaffold(
-                  body: DesktopFrame(
-                      currentIndex: _index,
-                      state: _stitchState,
-                      onNavigate: selectPage,
-                      child: TabLift(index: _index, pages: pages)),
+                  body: ValueListenableBuilder<int>(
+                    valueListenable: _index,
+                    builder: (context, index, child) => DesktopFrame(
+                        currentIndex: index,
+                        state: _stitchState,
+                        onNavigate: selectPage,
+                        child: TabLift(index: index, pages: pages)),
+                  ),
                 ),
                 if (_closing) const _ClosingOverlay(),
               ],

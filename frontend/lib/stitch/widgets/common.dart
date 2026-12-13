@@ -713,7 +713,8 @@ class _DesktopFrameState extends State<DesktopFrame>
       vsync: this,
       duration: C.tabSlide,
       value: widget.state.sidebarExpanded ? 1 : 0);
-  late final _curve = _ctrl.drive(CurveTween(curve: C.easeTabSlide));
+  // Symmetric easing keeps collapse responsive when playing in reverse.
+  late final _curve = _ctrl.drive(CurveTween(curve: Curves.easeInOutSine));
   bool _reduced = false;
 
   @override

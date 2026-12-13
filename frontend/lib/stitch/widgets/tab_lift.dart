@@ -94,7 +94,7 @@ class _TabLiftState extends State<TabLift> with SingleTickerProviderStateMixin {
             child: IgnorePointer(
               ignoring: !active,
               child: AnimatedBuilder(
-                animation: _travel,
+                animation: start == null ? kAlwaysDismissedAnimation : _travel,
                 child: RepaintBoundary(child: widget.pages[i]),
                 builder: (_, child) => FractionalTranslation(
                   translation: Offset(
