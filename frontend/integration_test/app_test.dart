@@ -306,6 +306,10 @@ void main() {
     await settle(tester);
 
     // Real traffic + real stats through the live core.
+    final ssRes = await tester.runAsync(() => Process.run(
+        'bash', ['-c', 'ss -tlnp 2>/dev/null | grep -E "11848|17796|18688" || true']));
+    // ignore: avoid_print
+    print('connect-diag ss ${ssRes?.stdout}');
     final code = await tester.runAsync(() => _curlProxyRetry(mixedPort)) ?? 0;
     await store.refreshLogs();
     final diagLines = [
