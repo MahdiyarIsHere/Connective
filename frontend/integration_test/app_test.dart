@@ -230,7 +230,7 @@ void main() {
     ];
     expect(code, 204,
         reason:
-            'connect-diag curl state=${store.connectionState} err=${store.lastError} ${diagLines.reversed.take(3).join(' | ')}');
+            'connect-diag curl state=${store.connectionState} err=${store.lastError} mixed=${store.settings.mixedPort} ${diagLines.reversed.take(3).join(' | ')}');
     await tester.pump(const Duration(seconds: 3));
     await settle(tester);
     expect(store.stats.downTotal, greaterThan(0));
