@@ -89,12 +89,12 @@ jobs:
       # for linux/amd64, duplicating ci.yml's `go vet ./...` and
       # never checking the android file selection (!windows files,
       # android-included tests) at all.
-      - name: vet android-touched packages (arm64+amd64)
+      # arm64 only: android/amd64 vet requires external (cgo)
+      # linking and fails with CGO_ENABLED=0 (no NDK on runner);
+      # amd64 compile is already covered by the build step above.
+      - name: vet android-touched packages (arm64)
         working-directory: backend
         run: |
-          for arch in arm64 amd64; do
-            echo "== android/$arch vet"
-            # shellcheck disable=SC2086 # intentional word-split
-            GOOS=android GOARCH="$arch" CGO_ENABLED=0 \
-              go vet $ANDROID_VET_PACKAGES
-          done
+          # shellcheck disable=SC2086 # intentional word-split
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
+            go vet $ANDROID_VET_PACKAGES
