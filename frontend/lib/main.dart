@@ -339,7 +339,6 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     }
     final ok = await showConnectiveDialog<bool>(
       context: navContext,
-      barrierDismissible: false,
       builder: (dialogContext) => _AuthDialog(store: store),
     );
     if (ok == true) {
@@ -795,7 +794,7 @@ class _AuthDialogState extends State<_AuthDialog> {
     });
     try {
       final ok = await widget.store.provideAuthPassword(password);
-      if (!mounted) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (ok) {
         _controller.clear();
         Navigator.of(context).pop(true);
@@ -841,14 +840,18 @@ class _AuthDialogState extends State<_AuthDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Administrator permission',
-                style: t.body.copyWith(
-                  fontSize: ConnectiveTheme.fs15,
-                  fontWeight: FontWeight.w600,
-                  color: t.textPrimary,
-                ),
-              ),
+              Row(children: [
+                Expanded(
+                    child: Text(
+                  'Administrator permission',
+                  style: t.body.copyWith(
+                    fontSize: ConnectiveTheme.fs15,
+                    fontWeight: FontWeight.w600,
+                    color: t.textPrimary,
+                  ),
+                )),
+                CloseButton(onPressed: () => Navigator.pop(context, false)),
+              ]),
               const SizedBox(height: ConnectiveTheme.s4),
               Text(
                 'A one-time unlock for this session',
@@ -892,8 +895,7 @@ class _AuthDialogState extends State<_AuthDialog> {
                   CButton(
                     label: 'Cancel',
                     variant: CButtonVariant.text,
-                    onPressed:
-                        _busy ? null : () => Navigator.of(context).pop(false),
+                    onPressed: () => Navigator.of(context).pop(false),
                   ),
                   const SizedBox(width: ConnectiveTheme.s8),
                   CButton(

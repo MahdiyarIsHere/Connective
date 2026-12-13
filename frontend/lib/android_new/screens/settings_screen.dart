@@ -604,9 +604,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         if (_splitError != null) ...[
                           const SizedBox(height: AppSpacing.sm),
-                          Text(
-                            _splitError!,
-                            style: AppText.bodySm(AppColors.error),
+                          ErrorBanner(
+                            message: _splitError!,
+                            onDismiss: () => setState(() => _splitError = null),
                           ),
                         ],
                         if (splitVisible) ...[
@@ -1048,7 +1048,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               top: 76,
               left: AppSpacing.lg,
               right: AppSpacing.lg,
-              child: ErrorBanner(message: store.lastError!),
+              child: ErrorBanner(
+                  message: store.lastError!, onDismiss: store.dismissError),
             ),
         ],
       ),
@@ -1495,9 +1496,9 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
             ),
             if (_addError != null) ...[
               const SizedBox(height: AppSpacing.xs),
-              Text(
-                _addError!,
-                style: AppText.bodySm(AppColors.error),
+              ErrorBanner(
+                message: _addError!,
+                onDismiss: () => setState(() => _addError = null),
               ),
             ],
           ],

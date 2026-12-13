@@ -590,7 +590,7 @@ Future<void> showSubscriptionDialog(
               ? await store.tryAddSubscription(newName, newUrl)
               : await store.tryEditSubscription(existing.id,
                   name: newName, url: newUrl, enabled: enabled);
-          if (!c.mounted) return;
+          if (!c.mounted || ModalRoute.of(c)?.isCurrent != true) return;
           if (failure == null) {
             Navigator.pop(c);
           } else {
@@ -727,11 +727,17 @@ Future<void> showSubscriptionDialog(
                           ConnectiveTheme.s20,
                           0,
                         ),
-                        child: Text(
-                          errorText!,
-                          key: const Key('subscription-dialog-error'),
-                          style: t.caption.copyWith(color: t.danger),
-                        ),
+                        child: Row(children: [
+                          Expanded(
+                              child: Text(
+                            errorText!,
+                            key: const Key('subscription-dialog-error'),
+                            style: t.caption.copyWith(color: t.danger),
+                          )),
+                          CloseButton(
+                              onPressed: () =>
+                                  setState(() => errorText = null)),
+                        ]),
                       ),
                     Container(
                       margin: const EdgeInsets.only(top: ConnectiveTheme.s16),

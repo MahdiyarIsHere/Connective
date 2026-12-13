@@ -77,6 +77,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _searchQuery = '';
 
   String? _toast;
+  String? _dismissedUpdate;
   Timer? _toastTimer;
   int _toastSeq = 0;
   String _versionLabel = 'v6.0.4';
@@ -84,10 +85,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final ValueNotifier<Offset?> _pointer = ValueNotifier<Offset?>(null);
   final ScrollController _serverScroll = ScrollController();
   final TextEditingController _importController = TextEditingController();
-  final GlobalKey _settingsBtnKey = GlobalKey();
-  final GlobalKey _settingsPopKey = GlobalKey();
-  final GlobalKey _addBtnKey = GlobalKey();
-  final GlobalKey _addPopKey = GlobalKey();
 
   // --- live derivations (store is the truth; no local mirror state) ---
 
@@ -259,29 +256,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     store.toggleConnection();
   }
 
-  bool _inside(GlobalKey key, Offset pos) {
-    final ctx = key.currentContext;
-    final box = ctx?.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return false;
-    final origin = box.localToGlobal(Offset.zero);
-    return pos.dx >= origin.dx &&
-        pos.dy >= origin.dy &&
-        pos.dx <= origin.dx + box.size.width &&
-        pos.dy <= origin.dy + box.size.height;
-  }
+  void _closeMenu() => setState(() {
+        _settingsOpen = false;
+        _addOpen = false;
+      });
 
-  void _onPointerDown(PointerDownEvent e) {
-    _pointer.value = e.position;
-    if (_settingsOpen &&
-        !_inside(_settingsPopKey, e.position) &&
-        !_inside(_settingsBtnKey, e.position)) {
-      setState(() => _settingsOpen = false);
-    }
-    if (_addOpen &&
-        !_inside(_addPopKey, e.position) &&
-        !_inside(_addBtnKey, e.position)) {
-      setState(() => _addOpen = false);
-    }
+  void _dismissToast() {
+    _toastTimer?.cancel();
+    if (_toast == store.lastError) store.dismissError();
+    setState(() => _toast = null);
   }
 
   /// Import pasted/scanned text: subscription URL -> add subscription,
@@ -470,7 +453,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         children: [
           Listener(
             behavior: HitTestBehavior.translucent,
-            onPointerDown: _onPointerDown,
+            onPointerDown: (e) => _pointer.value = e.position,
             onPointerMove: (e) => _pointer.value = e.position,
             onPointerUp: (e) {
               if (e.kind != PointerDeviceKind.mouse) _pointer.value = null;
@@ -498,6 +481,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             // Popovers overlay the dial (z-40 in the
                             // markup). Anchored under the header buttons:
                             // left/right gutter-lg, top = 16+40+8.
+                            if (_settingsOpen || _addOpen)
+                              Positioned.fill(
+                                child: PopScope(
+                                  canPop: false,
+                                  onPopInvokedWithResult: (popped, _) {
+                                    if (!popped) _closeMenu();
+                                  },
+                                  child: ModalBarrier(
+                                    onDismiss: _closeMenu,
+                                    semanticsLabel:
+                                        MaterialLocalizations.of(context)
+                                            .modalBarrierDismissLabel,
+                                  ),
+                                ),
+                              ),
                             if (_settingsOpen)
                               Positioned(
                                 left: AppSpacing.lg,
@@ -529,10 +527,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 // nothing but also couldn't be dismissed, and at 2s
                 // were gone before reading).
                 child: GestureDetector(
-                  onTap: () {
-                    _toastTimer?.cancel();
-                    if (mounted) setState(() => _toast = null);
-                  },
+                  onTap: _dismissToast,
                   child: _PopIn(
                     key: ValueKey(_toastSeq),
                     child: Container(
@@ -549,10 +544,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           color: AppColors.primary.withValues(alpha: 0.4),
                         ),
                       ),
-                      child: Text(
-                        _toast!,
-                        style: AppText.monoSm(AppColors.onSurface),
-                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Flexible(
+                            child: Text(_toast!,
+                                style: AppText.monoSm(AppColors.onSurface))),
+                        CloseButton(
+                            color: AppColors.onSurface,
+                            onPressed: _dismissToast),
+                      ]),
                     ),
                   ),
                 ),
@@ -574,38 +573,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Container(
-            key: _settingsBtnKey,
-            child: Semantics(
-              button: true,
-              label: 'Settings menu',
-              child: Pressable(
-                scale: 0.95,
-                onTap: () => setState(() {
-                  _addOpen = false;
-                  _settingsOpen = !_settingsOpen;
-                }),
-                child: (context, hovered, pressed) => AnimatedContainer(
-                  duration: AppMotion.stateChange,
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceContainerLow,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: hovered
-                          ? AppColors.primary.withValues(alpha: 0.6)
-                          : AppColors.onSurface.withValues(alpha: 0.1),
-                    ),
+          Semantics(
+            button: true,
+            label: 'Settings menu',
+            child: Pressable(
+              scale: 0.95,
+              onTap: () => setState(() {
+                _addOpen = false;
+                _settingsOpen = !_settingsOpen;
+              }),
+              child: (context, hovered, pressed) => AnimatedContainer(
+                duration: AppMotion.stateChange,
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceContainerLow,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: hovered
+                        ? AppColors.primary.withValues(alpha: 0.6)
+                        : AppColors.onSurface.withValues(alpha: 0.1),
                   ),
-                  child: Center(
-                    child: Transform.rotate(
-                      angle: _settingsOpen ? math.pi / 4 : 0,
-                      child: const Icon(
-                        Icons.settings,
-                        size: 18,
-                        color: AppColors.onSurface,
-                      ),
+                ),
+                child: Center(
+                  child: Transform.rotate(
+                    angle: _settingsOpen ? math.pi / 4 : 0,
+                    child: const Icon(
+                      Icons.settings,
+                      size: 18,
+                      color: AppColors.onSurface,
                     ),
                   ),
                 ),
@@ -658,38 +654,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             ),
           ),
-          Container(
-            key: _addBtnKey,
-            child: Semantics(
-              button: true,
-              label: 'Add subscription or import',
-              child: Pressable(
-                scale: 0.95,
-                onTap: () => setState(() {
-                  _settingsOpen = false;
-                  _addOpen = !_addOpen;
-                }),
-                child: (context, hovered, pressed) => AnimatedContainer(
-                  duration: AppMotion.stateChange,
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceContainerLow,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: hovered
-                          ? AppColors.primary.withValues(alpha: 0.6)
-                          : AppColors.onSurface.withValues(alpha: 0.1),
-                    ),
+          Semantics(
+            button: true,
+            label: 'Add subscription or import',
+            child: Pressable(
+              scale: 0.95,
+              onTap: () => setState(() {
+                _settingsOpen = false;
+                _addOpen = !_addOpen;
+              }),
+              child: (context, hovered, pressed) => AnimatedContainer(
+                duration: AppMotion.stateChange,
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceContainerLow,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: hovered
+                        ? AppColors.primary.withValues(alpha: 0.6)
+                        : AppColors.onSurface.withValues(alpha: 0.1),
                   ),
-                  child: Center(
-                    child: Transform.rotate(
-                      angle: _addOpen ? math.pi / 4 : 0,
-                      child: const Icon(
-                        Icons.add,
-                        size: 18,
-                        color: AppColors.onSurface,
-                      ),
+                ),
+                child: Center(
+                  child: Transform.rotate(
+                    angle: _addOpen ? math.pi / 4 : 0,
+                    child: const Icon(
+                      Icons.add,
+                      size: 18,
+                      color: AppColors.onSurface,
                     ),
                   ),
                 ),
@@ -707,7 +700,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _settingsPopover() {
     return _PopIn(
       child: Container(
-        key: _settingsPopKey,
         width: 224,
         decoration: _popoverDecoration(),
         clipBehavior: Clip.hardEdge,
@@ -746,7 +738,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _addPopover() {
     return _PopIn(
       child: Container(
-        key: _addPopKey,
         width: 224,
         decoration: _popoverDecoration(),
         clipBehavior: Clip.hardEdge,
@@ -891,7 +882,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       listenable: svc,
       builder: (context, _) {
         final rel = svc.available;
-        if (rel == null) return const SizedBox.shrink();
+        if (rel == null || rel.version == _dismissedUpdate) {
+          return const SizedBox.shrink();
+        }
         return Padding(
           padding: const EdgeInsets.only(
             left: AppSpacing.lg,
@@ -930,6 +923,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     onPressed: svc.downloading ? null : () => svc.install(),
                     child: Text(svc.downloading ? 'Installing…' : 'Install'),
                   ),
+                ),
+                CloseButton(
+                  key: const Key('dismiss-android-update'),
+                  color: AppColors.onSurfaceVariant,
+                  onPressed: () =>
+                      setState(() => _dismissedUpdate = rel.version),
                 ),
               ],
             ),

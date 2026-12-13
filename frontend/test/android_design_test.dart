@@ -308,6 +308,11 @@ void main() {
     store.applyEvent({'type': 'event.servers', 'payload': const []});
     await tester.pump();
     expect(find.text('boom-toast-visible'), findsOneWidget);
+    await _settle(tester);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pump();
+    expect(find.text('boom-toast-visible'), findsNothing);
+    expect(store.lastError, isNull);
 
     await _stopTimers(tester);
     store.dispose();
@@ -334,10 +339,48 @@ void main() {
     await tester.tap(find.text('Install'));
     await _settle(tester);
     expect(svc.installCalls, 1);
+    await tester.tap(find.byKey(const Key('dismiss-android-update')));
+    await tester.pump();
+    svc.offer('6.1.0');
+    await tester.pump();
+    expect(find.textContaining('Update available'), findsNothing);
+    svc.offer('6.1.1');
+    await tester.pump();
+    expect(find.textContaining('6.1.1'), findsOneWidget);
+    expect(svc.installCalls, 1);
 
     await _stopTimers(tester);
     svc.dispose();
     store.dispose();
+  });
+
+  testWidgets('menu and import sheet dismiss without activating the dial',
+      (tester) async {
+    final store = _seededStore();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+        _pageWrap(DashboardScreen(store: store, bridge: _FakeBridge())));
+    await _settle(tester);
+    final fake = store.client as _FakeClient;
+    fake.methods.clear();
+    await tester.tap(find.byIcon(Icons.settings));
+    await _settle(tester);
+    expect(find.text('Routing & Settings'), findsOneWidget);
+    await tester
+        .tapAt(tester.getCenter(find.byType(VpnRobot)) + const Offset(60, 0));
+    await _settle(tester);
+    expect(find.text('Routing & Settings'), findsNothing);
+    expect(fake.methods, isEmpty);
+    await tester.tap(find.byIcon(Icons.add).first);
+    await _settle(tester);
+    await tester.tap(find.text('Subscription URL'));
+    await _settle(tester);
+    expect(find.byIcon(Icons.close), findsWidgets);
+    await tester.tapAt(const Offset(8, 8));
+    await _settle(tester);
+    expect(find.byIcon(Icons.close), findsNothing);
+    expect(fake.methods, isEmpty);
+    await _stopTimers(tester);
   });
 
   testWidgets('Dashboard rows use the subscription remark', (tester) async {

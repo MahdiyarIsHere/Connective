@@ -1035,6 +1035,8 @@ class ConnectiveTheme extends ThemeExtension<ConnectiveTheme> {
         thickness: WidgetStateProperty.all(6),
       ),
       snackBarTheme: SnackBarThemeData(
+        showCloseIcon: true,
+        closeIconColor: t.textSecondary,
         backgroundColor: t.surface,
         contentTextStyle: TextStyle(
           color: t.textPrimary,

@@ -12,6 +12,7 @@ import '../widgets/flags.dart';
 import '../widgets/roaming_robot.dart';
 import '../../widgets/connection_robot.dart';
 import '../../widgets/dial_feedback.dart';
+import '../../widgets/dismissible_notice.dart';
 import '../../widgets/flip_stat.dart';
 import '../widgets/traffic_chart.dart';
 
@@ -488,15 +489,11 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget _notices() {
     if (!s.isLive) return const SizedBox.shrink();
     final out = <Widget>[];
-    void add(Widget w) {
-      if (out.isNotEmpty) out.add(const SizedBox(height: C.md));
-      out.add(w);
-    }
 
     // lastError itself is rendered by the shared shell banner
     // (bug47) on every tab — not duplicated here.
     if (!s.backendAlive) {
-      add(_notice(
+      out.add(_notice(
         icon: Icons.cloud_off_outlined,
         color: context.palette.accent,
         message: 'Backend unavailable — showing last known state.',
@@ -505,7 +502,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ));
     }
     if (s.foreignTunText.isNotEmpty) {
-      add(_notice(
+      out.add(_notice(
         icon: Icons.warning_amber,
         color: context.palette.accent,
         message:
@@ -513,7 +510,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ));
     }
     if (s.routingPendingReconnect) {
-      add(_notice(
+      out.add(_notice(
         icon: Icons.settings_backup_restore,
         color: context.palette.accent,
         message:
@@ -524,13 +521,8 @@ class _DashboardPageState extends State<DashboardPage> {
       ));
     }
     if (out.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: C.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: out,
-      ),
-    );
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch, children: out);
   }
 
   Widget _notice({
@@ -541,35 +533,40 @@ class _DashboardPageState extends State<DashboardPage> {
     Key? actionKey,
     VoidCallback? onAction,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceHover.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(C.rDefault),
-        border: Border.all(color: color.withValues(alpha: 0.40)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: C.sm),
-          Expanded(
-              child: Text(message,
-                  style: T.bodySm(color: context.palette.textPrimary))),
-          if (actionLabel != null) ...[
-            const SizedBox(width: C.sm),
-            GestureDetector(
-              key: actionKey,
-              onTap: onAction,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Text(actionLabel,
-                    style: T.labelLg(color: context.palette.accent)),
+    return DismissibleNotice(
+        key: ValueKey(message),
+        builder: (close) => Container(
+              margin: const EdgeInsets.only(bottom: C.md),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: C.md, vertical: C.sm),
+              decoration: BoxDecoration(
+                color: context.palette.surfaceHover.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(C.rDefault),
+                border: Border.all(color: color.withValues(alpha: 0.40)),
               ),
-            ),
-          ],
-        ],
-      ),
-    );
+              child: Row(
+                children: [
+                  Icon(icon, size: 16, color: color),
+                  const SizedBox(width: C.sm),
+                  Expanded(
+                      child: Text(message,
+                          style: T.bodySm(color: context.palette.textPrimary))),
+                  if (actionLabel != null) ...[
+                    const SizedBox(width: C.sm),
+                    GestureDetector(
+                      key: actionKey,
+                      onTap: onAction,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: Text(actionLabel,
+                            style: T.labelLg(color: context.palette.accent)),
+                      ),
+                    ),
+                  ],
+                  close,
+                ],
+              ),
+            ));
   }
 
   List<Widget> _headerActions() {

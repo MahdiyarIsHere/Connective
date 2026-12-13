@@ -6,15 +6,15 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n_ext.dart';
 import '../theme/app_tokens.dart';
 
-/// Bottom-aligned dialog with a stationary, non-dismissible blurred scrim.
+/// Keep the stationary blur transparent to taps on the modal barrier.
 Future<T?> showStitchBottomDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
 }) {
   return showGeneralDialog<T>(
     context: context,
-    barrierDismissible: false,
-    barrierLabel: 'Dialog',
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: AppColors.background.withValues(alpha: 0.8),
     transitionDuration: MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
@@ -23,10 +23,11 @@ Future<T?> showStitchBottomDialog<T>({
       return Stack(
         children: [
           Positioned.fill(
-            child: BackdropFilter(
+            child: IgnorePointer(
+                child: BackdropFilter(
               filter: ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4),
               child: const SizedBox.expand(),
-            ),
+            )),
           ),
           Align(
             alignment: Alignment.bottomCenter,
@@ -267,9 +268,11 @@ class ProtectedBadge extends StatelessWidget {
 /// only rendered on the dashboard, so failures on Settings/Updates
 /// were invisible where they happened.
 class ErrorBanner extends StatelessWidget {
-  const ErrorBanner({super.key, required this.message});
+  const ErrorBanner(
+      {super.key, required this.message, required this.onDismiss});
 
   final String message;
+  final VoidCallback onDismiss;
 
   @override
   Widget build(BuildContext context) {
@@ -284,7 +287,10 @@ class ErrorBanner extends StatelessWidget {
         borderRadius: AppRadius.mdAll,
         border: Border.all(color: AppColors.error.withValues(alpha: 0.45)),
       ),
-      child: Text(message, style: AppText.bodySm(AppColors.error)),
+      child: Row(children: [
+        Expanded(child: Text(message, style: AppText.bodySm(AppColors.error))),
+        CloseButton(color: AppColors.error, onPressed: onDismiss),
+      ]),
     );
   }
 }

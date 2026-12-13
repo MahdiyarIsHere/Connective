@@ -390,7 +390,9 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
               top: 76,
               left: AppSpacing.lg,
               right: AppSpacing.lg,
-              child: ErrorBanner(message: widget.store.lastError!),
+              child: ErrorBanner(
+                  message: widget.store.lastError!,
+                  onDismiss: widget.store.dismissError),
             ),
         ],
       ),

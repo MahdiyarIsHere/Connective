@@ -94,6 +94,24 @@ void main() {
     expect(store.lastError, contains('Administrator permission'));
   });
 
+  testWidgets(
+      'outside tap dismisses permission without retrying the connection',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 1024));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ConnectiveApp(store: store));
+    await pumpFrames(tester);
+    client.errorFor = Exception('elevation password required');
+    unawaited(store.toggleConnection());
+    await pumpFrames(tester);
+    expect(find.text('Administrator permission'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await pumpFrames(tester);
+    expect(store.authRequired, isFalse);
+    expect(store.consumeAuthRetry(), isNull);
+    expect(find.text('Administrator permission'), findsNothing);
+  });
+
   test('tray menu always offers Show app / Connect|Disconnect / Exit', () {
     var shown = 0, toggled = 0, exited = 0;
     final items = buildTrayMenuItems(

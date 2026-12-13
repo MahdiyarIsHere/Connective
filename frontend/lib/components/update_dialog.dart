@@ -4,6 +4,7 @@ import '../models/update.dart';
 import '../state/app_store.dart';
 import '../theme/connective_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/dismissible_notice.dart';
 import '../widgets/honey.dart';
 import 'update_progress.dart';
 
@@ -13,7 +14,6 @@ import 'update_progress.dart';
 Future<void> showUpdateDialog(BuildContext context, AppStore store) {
   return showConnectiveDialog<void>(
     context: context,
-    barrierDismissible: false,
     builder: (c) => ListenableBuilder(
       listenable: store,
       builder: (context, _) => HoneyDialog(
@@ -194,26 +194,30 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = ConnectiveTheme.of(context);
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(ConnectiveTheme.s12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(ConnectiveTheme.rSm),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color, size: 17),
-          const SizedBox(width: ConnectiveTheme.s9),
-          Expanded(
-            child: Text(text,
-                style: t.body.copyWith(fontSize: ConnectiveTheme.fs12, height: 1.45)),
-          ),
-        ],
-      ),
-    );
+    return DismissibleNotice(
+        key: ValueKey(text),
+        builder: (close) => Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(ConnectiveTheme.s12),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(ConnectiveTheme.rSm),
+                border: Border.all(color: color.withValues(alpha: 0.22)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(icon, color: color, size: 17),
+                  const SizedBox(width: ConnectiveTheme.s9),
+                  Expanded(
+                    child: Text(text,
+                        style: t.body.copyWith(
+                            fontSize: ConnectiveTheme.fs12, height: 1.45)),
+                  ),
+                  close,
+                ],
+              ),
+            ));
   }
 }
 
