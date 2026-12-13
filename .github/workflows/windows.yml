@@ -470,7 +470,7 @@ jobs:
               if ([string]::IsNullOrEmpty($env:STABLE_VER)) { throw 'delta exists but STABLE_VER unknown' }
               $arts += "delta:${delta}:$env:STABLE_VER"
             }
-            # Release notes from docs/RELEASE_NOTES_v<VER>.md "What's new"
+            # Release notes from docs/RELEASE_NOTES_v<VER>.md "What's (new|fixed)"
             # bullets (parity with the Linux job) — blank update dialogs
             # are a release defect.
             $notesArgs = @()
@@ -478,7 +478,7 @@ jobs:
             if (Test-Path $nf) {
               $inNew = $false; $notes = @()
               foreach ($line in Get-Content $nf) {
-                if ($line -match '^## ') { $inNew = ($line -match "What's new") }
+                if ($line -match '^## ') { $inNew = ($line -match "What's (new|fixed)") }
                 elseif ($inNew -and $line.StartsWith('- ')) { $notes += $line.Substring(2).Trim() }
               }
               if ($notes.Count -gt 0) { $notesArgs = @('--notes', ($notes -join ';')) }

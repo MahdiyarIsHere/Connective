@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: load pinned versions
-        run: grep -v ^# .github/versions.env >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z0-9_]+=' .github/versions.env >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -206,7 +206,7 @@ jobs:
           NOTES=()
           NF="docs/RELEASE_NOTES_v$VER.md"
           if [ -f "$NF" ]; then
-            N="$(awk '/^## /{insec = ($0 ~ /^## What.s new/)}
+            N="$(awk '/^## /{insec = ($0 ~ /^## What.s (new|fixed)/)}
                       insec && /^- /{sub(/^- /,""); printf "%s;", $0}' "$NF")"
             N="${N%;}"
             [ -n "$N" ] && NOTES=(--notes "$N")

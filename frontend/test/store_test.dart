@@ -111,6 +111,10 @@ void main() {
       clashApiPort: lab.clashPort,
       corePath: lab.singBox,
       healthIntervalSec: 30,
+      // Hermetic probe: verify against the lab endpoint, not
+      // external generate_204 (unreachable externals reset the
+      // state to disconnected though the tunnel is up).
+      connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
     ));
     await store.toggleConnection();
     // Poll instead of one fixed wait: core start + outbound
