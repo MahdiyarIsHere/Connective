@@ -134,8 +134,10 @@ void main() {
               e.message.contains('no working path'))
             e.message,
       ];
+      final first = lines.isEmpty ? '' : lines.first;
       diag = 'connect-diag state=${store.connectionState} '
-          'err=${store.lastError} ${lines.join(' | ')}';
+          'err=${store.lastError} '
+          '${first.length > 350 ? first.substring(0, 350) : first}';
     }
     expect(store.connectionState, 'connected', reason: diag);
     await store.refreshAll();

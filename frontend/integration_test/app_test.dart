@@ -178,7 +178,7 @@ void main() {
     await settle(tester);
 
     // Update now through the REAL update button.
-    await tester.tap(find.byIcon(Icons.refresh).first);
+    await tester.tap(find.byIcon(Icons.sync).first);
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(seconds: 1));
       if (store.servers.length == 2) break;
@@ -199,7 +199,7 @@ void main() {
     expect(find.text('Address'), findsWidgets);
 
     // Test a server through the REAL test button.
-    await tester.tap(find.text('Test').first);
+    await tester.tap(find.text('Ping All').first);
     for (var i = 0; i < 30; i++) {
       await tester.pump(const Duration(seconds: 1));
       if (store.servers.any((s) => s.latencyMs >= 0)) break;
