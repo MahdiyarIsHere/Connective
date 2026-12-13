@@ -124,7 +124,7 @@ void main() {
       connected = store.connectionState == 'connected' ||
           store.connectionState == 'degraded';
     }
-    expect(connected, isTrue);
+    expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
 
     // Disconnect again.
     await tester.tap(find.byKey(const Key('connect-button')));

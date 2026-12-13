@@ -246,7 +246,7 @@ void main() {
       connected = store.connectionState == 'connected' ||
           store.connectionState == 'degraded';
     }
-    expect(connected, isTrue);
+    expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
     // The real backend connected to the SELECTED server, not AUTO.
     expect(store.activeServerId, t2.id);
     expect(find.textContaining('Connected'), findsWidgets);

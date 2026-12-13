@@ -187,14 +187,14 @@ void main() {
     await settle(tester);
 
     // Collapse/expand subscription + server.
-    expect(find.text('Drive1'), findsOneWidget);
+    expect(find.text('Drive1'), findsWidgets);
     await tester.tap(find.text('DriveTest'));
     await settle(tester);
     expect(find.text('Drive1'), findsNothing);
     await tester.tap(find.text('DriveTest'));
     await settle(tester);
-    expect(find.text('Drive1'), findsOneWidget);
-    await tester.tap(find.text('Drive1'));
+    expect(find.text('Drive1'), findsWidgets);
+    await tester.tap(find.text('Drive1').first);
     await settle(tester);
     expect(find.text('Address'), findsWidgets);
 

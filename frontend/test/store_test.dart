@@ -145,7 +145,7 @@ void main() {
     // poll once for cumulative totals.
     final stats =
         await store.client.call('stats.get') as Map<String, dynamic>;
-    expect(stats['connected'], isTrue);
+    expect(stats['connected'], isTrue, reason: 'connect-diag stats state=${store.connectionState} err=${store.lastError}');
     await store.toggleConnection();
     var off = false;
     for (var i = 0; i < 10 && !off; i++) {
@@ -153,7 +153,7 @@ void main() {
       await store.refreshAll();
       off = store.connectionState == 'disconnected';
     }
-    expect(store.connectionState, 'disconnected');
+    expect(store.connectionState, 'disconnected', reason: 'connect-diag off state=${store.connectionState} err=${store.lastError}');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('logs flow and clear', () async {
