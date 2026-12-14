@@ -600,7 +600,7 @@ jobs:
           # previous try/catch loop broke on iteration 1 regardless.
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           $expected = @("full-$ver.zip", 'update-manifest.json', 'update-manifest.json.sig')
-          if ($ver -eq '6.1.2') {
+          if ($ver -eq '6.1.3') {
             foreach ($abi in 'arm64-v8a', 'x86_64', 'universal') {
               $expected += "Connective-$ver-android-$abi.apk"
             }
@@ -643,7 +643,7 @@ jobs:
             "update-manifest-windows.json",
             "update-manifest-windows.json.sig"
           )
-          if ($ver -eq '6.1.2') {
+          if ($ver -eq '6.1.3') {
             foreach ($abi in 'arm64-v8a', 'x86_64', 'universal') {
               $required += "Connective-$ver-android-$abi.apk"
             }

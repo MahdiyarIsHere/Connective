@@ -244,15 +244,15 @@ jobs:
           # Key shredding happens in the EXIT trap above (all paths).
 
       - name: fetch signed Android packages
-        if: github.ref_name == 'v6.1.2'
+        if: github.ref_name == 'v6.1.3'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: 09a1622ec6600195aa48532ab00855640952ec3f
+          ref: 4bd35d3bdb839c0c3e44bf8aa8e7ed81e63fed3b
           path: android-release
           persist-credentials: false
 
       - name: verify Android packages against tagged checksums
-        if: github.ref_name == 'v6.1.2'
+        if: github.ref_name == 'v6.1.3'
         working-directory: android-release
         run: sha256sum --strict --check "../packaging/android/$GITHUB_REF_NAME.sha256"
 
@@ -268,7 +268,7 @@ jobs:
           lines = ['Connective %s (%s channel)' % (man['version'], man['channel']), '']
           lines += ['- ' + n for n in man.get('release_notes', [])] or ['- Maintenance release.']
           lines += ['', '## Installation', '', '- Windows x64 — run the setup EXE.', '- Linux x86_64 — install the RPM.', '- Existing desktop installations can update in Settings → Updates. The full ZIPs contain the complete desktop update packages.']
-          if man['version'] == '6.1.2':
+          if man['version'] == '6.1.3':
               lines += ['- Android 8.0+ — choose arm64-v8a for most phones or x86_64 for Intel and AMD devices. The universal APK includes both 64-bit architectures. For upgrades, use the same variant you installed previously.']
           print('\n'.join(lines))")"
           # Idempotent: re-runs upload over the existing release instead
@@ -284,7 +284,7 @@ jobs:
           FILES=( ~/rpmbuild/RPMS/x86_64/*.rpm
             /tmp/upd/update-manifest.json /tmp/upd/update-manifest.json.sig
             /tmp/upd/full-*.zip )
-          if [ "$GITHUB_REF_NAME" = v6.1.2 ]; then
+          if [ "$GITHUB_REF_NAME" = v6.1.3 ]; then
             FILES+=( android-release/Connective-"${GITHUB_REF_NAME#v}"-android-{arm64-v8a,x86_64,universal}.apk )
           fi
           for d in /tmp/upd/delta-*.zip; do
