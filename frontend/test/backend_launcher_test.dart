@@ -2,6 +2,18 @@ import 'package:connective/services/backend_launcher.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('daemon socket limit counts UTF-8 bytes including profile names', () {
+    expect(BackendLauncher.socketPathTooLong('é' * 50), isFalse);
+    expect(BackendLauncher.socketPathTooLong('${'é' * 50}x'), isTrue);
+  });
+
+  test('quit prevents a pending launcher retry from restarting the daemon',
+      () async {
+    final launcher = BackendLauncher()..beginShutdown();
+    expect(await launcher.ensure(null), isFalse);
+    await launcher.stopOwned();
+  });
+
   group('tasklistNamesConnectived', () {
     test('matches connectived.exe CSV row', () {
       const out = '"connectived.exe","1234","Console","1","8,000 K"\r\n';
@@ -43,8 +55,8 @@ void main() {
       expect(BackendLauncher.daemonNameMatches('/usr/bin/vim'), isFalse);
       // Exact basename only: log files and lookalike names that
       // merely CONTAIN "connectived" must not qualify for SIGKILL.
-      expect(BackendLauncher.daemonNameMatches('/tmp/connectived.log'),
-          isFalse);
+      expect(
+          BackendLauncher.daemonNameMatches('/tmp/connectived.log'), isFalse);
       expect(BackendLauncher.daemonNameMatches('/tmp/malware-connectived'),
           isFalse);
       expect(BackendLauncher.daemonNameMatches('connectived-evil'), isFalse);

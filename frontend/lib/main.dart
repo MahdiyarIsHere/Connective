@@ -150,10 +150,9 @@ Future<void> _initDesktop(AppStore store) async {
           ? '"${Platform.resolvedExecutable}"'
           : Platform.resolvedExecutable,
     );
-    // Re-point an existing registration at THIS version's exe on
-    // every launch: the versioned layout (versions\<ver>\...) makes
-    // last update's Run entry stale otherwise.
-    if (await launchAtStartup.isEnabled()) {
+    // The Windows runner migrates versioned paths before Dart starts,
+    // preserving the user's StartupApproved setting.
+    if (!Platform.isWindows && await launchAtStartup.isEnabled()) {
       await launchAtStartup.enable();
     }
   } catch (e) {
@@ -349,6 +348,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     // Closing our own socket looks exactly like a daemon drop: tell the
     // store so its auto-reconnect doesn't fight the quit.
     widget.store.quitInProgress = true;
+    widget.launcher?.beginShutdown();
     if (mounted) setState(() {});
     // Let the closing frame paint before any teardown work.
     await Future<void>.delayed(const Duration(milliseconds: 80));

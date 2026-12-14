@@ -539,6 +539,7 @@ class AppStore extends ChangeNotifier {
   bool get backendAlive => _backendAlive;
   bool _backendAlive = false;
   String? _socketPath;
+  bool _desktopSnapshotPending = false;
 
   /// Set by the app shell when an intentional quit begins: suppresses
   /// auto-reconnect (a closing client looks exactly like a dropped one).
@@ -672,6 +673,7 @@ class AppStore extends ChangeNotifier {
   void backendStartupFailed(String address, String message,
       {bool retry = false}) {
     _socketPath = address;
+    _desktopSnapshotPending = true;
     lastError = message;
     _backendAlive = false;
     if (retry) _scheduleAutoReconnect();
@@ -681,10 +683,21 @@ class AppStore extends ChangeNotifier {
   /// Connect the socket, attach events, load everything.
   Future<void> boot(String socketPath) async {
     _socketPath = socketPath;
+    _desktopSnapshotPending = true;
     await _ensureConnected(socketPath);
     _backendAlive = true;
     attachEvents();
     await refreshAll();
+    await _loadDesktopSnapshot();
+  }
+
+  Future<void> _loadDesktopSnapshot() async {
+    if (!_desktopSnapshotPending ||
+        !_backendAlive ||
+        _disposed ||
+        quitInProgress) {
+      return;
+    }
     await loadUiState();
     // Desktop only (Android boot never calls boot()): initialize the
     // autostart toggle from the OS registration instead of always
@@ -694,6 +707,7 @@ class AppStore extends ChangeNotifier {
     if (!Platform.isAndroid) await refreshLoginState();
     await refreshLogs();
     await refreshUpdateStatus();
+    if (_backendAlive) _desktopSnapshotPending = false;
   }
 
   /// Single-flight connect: one IPC connection at a time, never parallel.
@@ -901,6 +915,7 @@ class AppStore extends ChangeNotifier {
       {bool clearError = true}) async {
     try {
       await fn();
+      if (_disposed || quitInProgress) return;
       // Success clears stale errors (bug47): previously lastError
       // survived until the next connected transition, so the NEXT
       // operation's success path toasted the PREVIOUS failure.
@@ -915,6 +930,7 @@ class AppStore extends ChangeNotifier {
         notifyListeners();
       }
     } catch (e) {
+      if (_disposed || quitInProgress) return;
       // Only transport failures mean the backend is gone. Application
       // errors (bad link, no servers, sing-box missing, guards) prove
       // the backend answered — it must NOT flip the "Backend
@@ -1019,6 +1035,7 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> _reconnectInnerImpl() => _guarded(() async {
+        if (_disposed || quitInProgress) return;
         final sock = _socketPath;
         if (sock == null) {
           throw StateError('no backend address known');
@@ -1031,10 +1048,9 @@ class AppStore extends ChangeNotifier {
           } catch (_) {
             await client.close();
           }
+          if (_disposed || quitInProgress) return;
           if (pingOk) {
-            await refreshAll();
-            _stayDeadIfRefreshFailed();
-            return;
+            return _refreshAfterReconnect();
           }
         }
         // The daemon itself may be gone (crash/kill): re-dialing the
@@ -1044,18 +1060,25 @@ class AppStore extends ChangeNotifier {
         final ensure = ensureBackend;
         if (ensure != null) {
           final ok = await ensure();
+          if (_disposed || quitInProgress) return;
           if (!ok) throw StateError('backend unavailable');
         }
         await _ensureConnected(sock);
+        if (_disposed || quitInProgress) {
+          await client.close();
+          return;
+        }
         attachEvents();
-        await refreshAll();
-        _stayDeadIfRefreshFailed();
+        await _refreshAfterReconnect();
       });
 
   /// refreshAll swallows its own failures (it is guarded too): when it
   /// hit a transport error the backend must stay marked dead instead
   /// of the outer guard flipping it back alive on apparent success.
-  void _stayDeadIfRefreshFailed() {
+  Future<void> _refreshAfterReconnect() async {
+    await refreshAll();
+    // A failed initial launch never got to load preferences, logs or updates.
+    await _loadDesktopSnapshot();
     if (!_backendAlive) {
       throw TimeoutException('ipc reconnect timed out');
     }

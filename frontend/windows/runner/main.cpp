@@ -2,8 +2,57 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <filesystem>
+#include <fstream>
+
 #include "flutter_window.h"
 #include "utils.h"
+
+namespace {
+// launch_at_startup checks the exact Run command. After an update the old
+// version no longer matches, even if the user still has login enabled.
+// Only migrate our quoted executable within the same versions directory.
+// Leave Explorer's StartupApproved setting (including disabled) intact.
+void RefreshLoginPath() {
+  constexpr wchar_t run[] =
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+  wchar_t command[MAX_PATH + 3] = {};
+  DWORD bytes = sizeof(command);
+  if (::RegGetValueW(HKEY_CURRENT_USER, run, L"connective", RRF_RT_REG_SZ,
+                     nullptr, command, &bytes) != ERROR_SUCCESS) {
+    return;
+  }
+  const std::wstring previous(command);
+  if (previous.size() < 3 || previous.front() != L'"' ||
+      previous.find(L'"', 1) != previous.size() - 1) {
+    return;
+  }
+  wchar_t exe[MAX_PATH];
+  const DWORD length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) return;
+  const std::wstring next = L"\"" + std::wstring(exe) + L"\"";
+  if (previous == next) return;
+
+  const std::filesystem::path current(exe);
+  const std::filesystem::path old(previous.substr(1, previous.size() - 2));
+  const auto versions = current.parent_path().parent_path();
+  if (versions.filename() != L"versions" ||
+      current.filename() != L"connective.exe" ||
+      old.filename() != current.filename() ||
+      old.parent_path().parent_path() != versions) {
+    return;
+  }
+  // A manually launched old version must never undo the update.
+  std::ifstream pointer(versions.parent_path() / L"current.txt");
+  std::string active;
+  if (!(pointer >> active) ||
+      current.parent_path().filename() != std::wstring(active.begin(), active.end())) {
+    return;
+  }
+  ::RegSetKeyValueW(HKEY_CURRENT_USER, run, L"connective", REG_SZ, next.c_str(),
+                    static_cast<DWORD>((next.size() + 1) * sizeof(wchar_t)));
+}
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -45,6 +94,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  RefreshLoginPath();
   flutter::DartProject project(L"data");
 
   std::vector<std::string> command_line_arguments =

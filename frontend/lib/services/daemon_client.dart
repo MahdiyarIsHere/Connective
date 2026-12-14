@@ -32,6 +32,7 @@ class DaemonClient extends BackendClient {
   static const _defaultTimeout = Duration(seconds: 10);
 
   Socket? _socket;
+  int _generation = 0;
   StreamSubscription<String>? _sub;
   final _pending = <String, Completer<Map<String, dynamic>?>>{};
   final _events = StreamController<Map<String, dynamic>>.broadcast();
@@ -52,20 +53,24 @@ class DaemonClient extends BackendClient {
 
   @override
   Future<void> connect(String socketPath) async {
-    // Retire any previous socket first: overwriting _socket without
-    // destroying the old one interleaved two streams into one buffer.
-    _sub?.cancel();
-    _socket?.destroy();
-    _socket = null;
-    _buffer = '';
+    if (_events.isClosed) throw StateError('daemon client disposed');
+    // Retire pending requests with their socket. A close or another dial
+    // during Socket.connect must also invalidate the outstanding attempt.
+    _drop(reportLoss: false);
+    final generation = _generation;
     final address = InternetAddress(socketPath, type: InternetAddressType.unix);
-    _socket =
-        await Socket.connect(address, 0).timeout(const Duration(seconds: 10));
+    final socket =
+        await Socket.connect(address, 0, timeout: const Duration(seconds: 10));
+    if (generation != _generation) {
+      socket.destroy();
+      throw StateError('daemon gone');
+    }
+    _socket = socket;
     // utf8.decoder is incremental: a multi-byte sequence split across
     // TCP chunks is held until complete. Decoding each chunk on its
     // own (allowMalformed) permanently mojibaked split characters —
     // Persian/emoji server names and log lines are first-class here.
-    _sub = _socket!
+    _sub = socket
         .cast<List<int>>()
         .transform(utf8.decoder)
         .listen(_onText, onError: (_) => _drop(), onDone: () => _drop());
@@ -112,9 +117,9 @@ class DaemonClient extends BackendClient {
       'type': method,
       if (payload != null) 'payload': payload,
     };
+    socket.write('${json.encode(frame)}\n');
     final done = Completer<Map<String, dynamic>?>();
     _pending[id] = done;
-    socket.write('${json.encode(frame)}\n');
     final timeout = _timeouts[method] ?? _defaultTimeout;
     return done.future.timeout(timeout, onTimeout: () {
       _pending.remove(id);
@@ -129,7 +134,9 @@ class DaemonClient extends BackendClient {
     });
   }
 
-  void _drop() {
+  void _drop({bool reportLoss = true}) {
+    _generation++;
+    final connected = _socket != null;
     _sub?.cancel();
     _sub = null;
     _socket?.destroy();
@@ -144,7 +151,9 @@ class DaemonClient extends BackendClient {
     // over a corpse. Broadcast errors are dropped when nobody listens,
     // and the subscription survives (cancelOnError stays false), so a
     // later reconnect on this same client resumes event delivery.
-    if (!_events.isClosed) _events.addError(StateError('daemon gone'));
+    if (reportLoss && connected && !_events.isClosed) {
+      _events.addError(StateError('daemon gone'));
+    }
   }
 
   /// Drop the socket but keep the client reusable (see reconnect).

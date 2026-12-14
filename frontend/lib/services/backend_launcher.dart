@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 /// Launches and supervises the Go backend (connectived) for the desktop
@@ -9,6 +10,11 @@ import 'dart:io';
 class BackendLauncher {
   String? startupError;
   Process? _child;
+  bool _stopping = false;
+
+  /// Stop retries before the UI sends daemon.shutdown. An ensure already
+  /// awaiting a probe or stale endpoint cleanup must not spawn on quit.
+  void beginShutdown() => _stopping = true;
 
   /// Socket path the UI will use. Must mirror the daemon's
   /// `platform.SocketPath()` exactly, or the UI can never find its
@@ -221,7 +227,8 @@ class BackendLauncher {
   static Future<bool> socketAlive(String path) async {
     try {
       final s = await Socket.connect(
-          InternetAddress(path, type: InternetAddressType.unix), 0);
+          InternetAddress(path, type: InternetAddressType.unix), 0,
+          timeout: const Duration(seconds: 1));
       s.destroy();
       return true;
     } catch (_) {
@@ -293,7 +300,7 @@ class BackendLauncher {
     }
     // Owned child fallback (pid file missing or unreadable).
     final c = _child;
-    if (c != null) {
+    if (c != null && (Platform.isWindows || pidIsConnectived(c.pid))) {
       try {
         c.kill(ProcessSignal.sigkill);
       } catch (_) {
@@ -323,6 +330,7 @@ class BackendLauncher {
   /// other's fresh daemon had just bound. All concurrent callers
   /// now share one attempt.
   Future<bool> ensure(String? explicitPath) {
+    if (_stopping) return Future.value(false);
     if (Platform.isAndroid) return Future.value(true);
     final inFlight = _ensureInFlight;
     if (inFlight != null) return inFlight;
@@ -335,9 +343,17 @@ class BackendLauncher {
 
   bool starting = false;
 
+  // connectived rejects paths over 100 UTF-8 bytes before binding AF_UNIX.
+  static bool socketPathTooLong(String path) => utf8.encode(path).length > 100;
+
   Future<bool> _ensureInner(String? explicitPath) async {
     final sock = socketPath();
     startupError = null;
+    if (socketPathTooLong(sock)) {
+      startupError = 'Backend socket path is too long. Set CONNECTIVE_DATA_DIR '
+          'or CONNECTIVE_SOCK to a shorter path.';
+      return false;
+    }
     if (await socketAlive(sock)) {
       starting = false;
       return true;
@@ -345,7 +361,10 @@ class BackendLauncher {
     // Reconciliation runs before IPC binds and may require several system
     // prompts. Let the UI retry without launching a competing daemon or
     // removing the pidfile that holds its instance lock.
-    if (starting && _child != null && pidIsConnectived(_child!.pid)) {
+    if (_stopping) return false;
+    if (starting &&
+        _child != null &&
+        (Platform.isWindows || pidIsConnectived(_child!.pid))) {
       startupError = 'Waiting for system authorization and VPN cleanup…';
       return false;
     }
@@ -353,6 +372,7 @@ class BackendLauncher {
     // Stale endpoint from a crashed daemon: remove it so the fresh spawn
     // can bind, and never spawn a second daemon while one is alive.
     final safeToSpawn = await _cleanupStaleEndpoint(sock);
+    if (_stopping) return false;
     if (!safeToSpawn) {
       // A live/replacement daemon owns the endpoint now (or the
       // old one refused to die): never spawn a competitor.
@@ -360,27 +380,47 @@ class BackendLauncher {
     }
     final bin = resolveBackend(explicitPath);
     if (bin == null) return false;
+    final Process child;
+    int? exitCode;
     try {
-      _child = await Process.start(bin, [],
-          mode: ProcessStartMode.detachedWithStdio);
-    } catch (_) {
+      // A normal Windows child exposes exitCode and retires its process
+      // handle on exit. A detached Process.kill would target a recycled PID.
+      child = await Process.start(bin, [],
+          mode: Platform.isWindows
+              ? ProcessStartMode.normal
+              : ProcessStartMode.detached);
+      _child = child;
+      if (Platform.isWindows) {
+        unawaited(child.stdout.drain<void>().catchError((_) {}));
+        unawaited(child.stderr.drain<void>().catchError((_) {}));
+        unawaited(child.exitCode.then((code) {
+          exitCode = code;
+          if (identical(_child, child)) _child = null;
+        }));
+      }
+    } on ProcessException catch (e) {
+      startupError = 'Could not start connectived: ${e.message}';
       return false;
     }
     // Secret Service may prompt for up to 45 seconds before IPC binds.
     final protected = Platform.isLinux &&
         await File(_join(File(sock).parent.path, 'keyring.id')).exists();
-    final child = _child!;
     for (var i = 0; i < (protected ? 255 : 50); i++) {
+      if (_stopping) return false;
       await Future.delayed(const Duration(milliseconds: 200));
       if (await socketAlive(sock)) return true;
-      if (!Platform.isWindows && !pidAlive(child.pid)) break;
+      if (Platform.isWindows ? exitCode != null : !pidAlive(child.pid)) break;
     }
-    starting = pidIsConnectived(child.pid);
+    starting =
+        Platform.isWindows ? exitCode == null : pidIsConnectived(child.pid);
     if (starting) {
       startupError = 'Waiting for system authorization and VPN cleanup…';
     } else if (protected) {
       startupError =
           'Could not open protected records. Unlock your desktop keyring, check secret-tool and retry.';
+    } else {
+      startupError = 'connectived exited before opening its socket'
+          '${exitCode == null ? '' : ' (exit code $exitCode)'}. Check the backend logs.';
     }
     return await socketAlive(sock);
   }
@@ -452,32 +492,28 @@ class BackendLauncher {
 
   /// Stop a daemon WE started (never touch foreign ones).
   Future<void> stopOwned() async {
+    beginShutdown();
+    // Process.start may still be returning its child when Quit is pressed.
+    await _ensureInFlight;
     final c = _child;
     _child = null;
     if (c == null) return;
     if (Platform.isWindows) {
-      // killPid/kill on Windows is TerminateProcess (the signal
-      // argument is ignored by Dart) and exitCode throws StateError
-      // for detachedWithStdio children — so terminate and poll the
-      // socket instead of awaiting exitCode. Graceful shutdown is
-      // the IPC daemon.shutdown path in main's _quit, which runs
-      // before this fallback.
+      // The listener closes just before graceful exit. Allow the daemon
+      // to finish removing its endpoint before resorting to TerminateProcess.
       try {
-        c.kill();
+        await c.exitCode.timeout(const Duration(milliseconds: 500));
+      } on TimeoutException {
+        if (c.kill()) {
+          await c.exitCode
+              .timeout(const Duration(seconds: 2), onTimeout: () => -1);
+        }
       } catch (_) {}
-      final sock = socketPath();
-      for (var i = 0; i < 20; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-        if (!await socketAlive(sock)) return;
-      }
       return;
     }
-    // NOTE: awaiting exitCode here threw StateError immediately for
-    // detachedWithStdio children (the very reason the Windows branch
-    // avoids it), so the SIGKILL escalation below was dead code and a
-    // SIGTERM-ignoring owned daemon survived every quit. Poll the PID
-    // instead, re-verifying identity before SIGKILL.
+    // POSIX children are detached. Recheck identity before each signal.
     final pid = c.pid;
+    if (!pidIsConnectived(pid)) return;
     try {
       c.kill(); // SIGTERM on POSIX
     } catch (_) {}

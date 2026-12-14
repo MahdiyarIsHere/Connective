@@ -35,6 +35,13 @@ class _FakeClient implements BackendClient {
   @override
   Future<dynamic> call(String method, [Map<String, dynamic>? payload]) async {
     if (!_connected) throw StateError('not connected to daemon');
+    if (method == 'ui.get') return {'notifications': false};
+    if (method == 'logs.get') {
+      return [
+        {'message': 'ready'}
+      ];
+    }
+    if (method == 'update.status') return {'currentVersion': '6.1.2'};
     return null;
   }
 
@@ -92,6 +99,33 @@ void main() {
     expect(store.backendAlive, isTrue,
         reason: 'backend must self-heal without Restart-the-app');
     expect(fake.isConnected, isTrue);
+  });
+
+  test('first successful retry loads the desktop startup snapshot', () async {
+    final store = AppStore()..client = _FakeClient();
+    addTearDown(store.dispose);
+    store.backendStartupFailed('fake.sock', 'Still starting');
+    await store.reconnect();
+    expect(store.backendAlive, isTrue);
+    expect(store.notificationsEnabled, isFalse);
+    expect(store.logs.single.message, 'ready');
+    expect(store.updateCurrent, '6.1.2');
+  });
+
+  test('quit during launcher startup prevents a late reconnect', () async {
+    final fake = _FakeClient();
+    final launching = Completer<bool>();
+    final store = AppStore()
+      ..client = fake
+      ..ensureBackend = () => launching.future;
+    addTearDown(store.dispose);
+    store.backendStartupFailed('fake.sock', 'Still starting');
+    final retry = store.reconnect();
+    store.quitInProgress = true;
+    launching.complete(true);
+    await retry;
+    expect(fake.isConnected, isFalse);
+    expect(store.backendAlive, isFalse);
   });
 
   testWidgets('no auto-reconnect while quitting', (tester) async {
