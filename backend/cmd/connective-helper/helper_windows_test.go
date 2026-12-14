@@ -14,11 +14,7 @@ import (
 	"connective/backend/internal/platform"
 )
 
-// withFakeRunner swaps BOTH tool runners for deterministic fixtures:
-// winRunner (helper-local calls) and platform.DefaultRunner (gone()
-// probes via platform.ProcessGone). Swapping only the first made
-// stop-core tests silently run the REAL tasklist — passing by
-// accident of the test machine instead of by fixture.
+// Stub external tools including the fallback for inaccessible processes.
 func withFakeRunner(t *testing.T) *platform.FakeRunner {
 	t.Helper()
 	oldWin, oldDef := winRunner, platform.DefaultRunner
@@ -38,29 +34,28 @@ func TestStopCoreGonePidSucceedsWindows(t *testing.T) {
 	}
 }
 
-func TestStopCoreRefusesParentProcess(t *testing.T) {
+func TestStopCoreHeadlessWindows(t *testing.T) {
 	fake := withFakeRunner(t)
-	// A real live non-core process as the must-refuse target. (The
-	// test's parent PID is 0 under Wine/Flatpak and varies under CI
-	// runners, so spawn our own: ping is present on Windows and Wine.)
+	// A disposable child exercises real Windows handle operations. Only
+	// the command line reported by the process inspector is simulated.
 	child := exec.Command("ping", "-n", "30", "127.0.0.1")
+	platform.ApplyHideWindow(child)
 	if err := child.Start(); err != nil {
 		t.Fatalf("spawn ping: %v", err)
 	}
-	defer child.Process.Kill()
-	pid := child.Process.Pid
-	// Target is alive (tasklist row) and is not sing-box (CIM
-	// unmatched in the fake → wmic fixture says go.exe).
-	fake.On("tasklist /FI PID eq "+strconv.Itoa(pid)+" /FO CSV /NH",
-		`"ping.exe","`+strconv.Itoa(pid)+`","Console","1","10,000 K"`+"\n", nil)
-	fake.On("wmic process where ProcessId="+strconv.Itoa(pid)+" get ExecutablePath,CommandLine /format:csv",
-		"Node,CommandLine,ExecutablePath\nX,\"C:\\Windows\\System32\\PING.EXE -n 30 127.0.0.1\",C:\\Windows\\System32\\PING.EXE\n", nil)
-	err := stopCore([]string{"--pid", strconv.Itoa(pid)})
-	if err == nil {
-		t.Fatal("stop-core must refuse a live non-core pid")
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	pid := strconv.Itoa(child.Process.Pid)
+	if platform.ProcessStartTime(child.Process.Pid) == 0 {
+		t.Fatal("missing process identity")
 	}
-	if !strings.Contains(err.Error(), "does not look like") {
-		t.Fatalf("refusal must name the guard, got %q", err)
+	query := "wmic process where ProcessId=" + pid + " get CommandLine /value"
+	fake.On(query, `CommandLine=C:\Windows\notepad.exe C:\Connective\core.json`, nil)
+	if err := stopCore([]string{"--pid", pid}); err == nil || !strings.Contains(err.Error(), "does not look like") || gone(child.Process.Pid) {
+		t.Fatalf("must refuse unrelated target: %v", err)
+	}
+	fake.On(query, `CommandLine="C:\Program Files\Connective\sing-box.exe" run -c "C:\Users\Test User\Connective\core.json"`, nil)
+	if err := stopCore([]string{"--pid", pid}); err != nil || !gone(child.Process.Pid) {
+		t.Fatalf("stop must confirm exit while the parent still holds a handle: %v", err)
 	}
 }
 

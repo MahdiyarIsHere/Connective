@@ -6,8 +6,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
-	"time"
+	"syscall"
 
 	"connective/backend/internal/firewall"
 	"connective/backend/internal/platform"
@@ -312,7 +313,7 @@ func tunCleanup(args []string) error {
 // stopCore terminates an elevated core the unprivileged daemon cannot
 // touch. Already-gone PID = success. SAFETY mirrors Linux: only a
 // process whose image/cmdline still looks like our sing-box core may
-// be killed (tasklist + wmic/CIM verification before taskkill), PID
+// be killed (CIM/wmic verification before termination), PID
 // reuse must never hit an innocent process, and the helper itself is
 // never a target.
 func stopCore(args []string) error {
@@ -327,66 +328,71 @@ func stopCore(args []string) error {
 		return fmt.Errorf("stop-core: --pid is required")
 	}
 	var pid int
-	if _, err := fmt.Sscanf(pidStr, "%d", &pid); err != nil || pid <= 4 || fmt.Sprint(pid) != pidStr {
+	if _, err := fmt.Sscanf(pidStr, "%d", &pid); err != nil || pid <= 4 || int(uint32(pid)) != pid || fmt.Sprint(pid) != pidStr {
 		return fmt.Errorf("stop-core: bad --pid %q", pidStr)
 	}
 	if pid == os.Getpid() {
 		return fmt.Errorf("stop-core: refusing to kill the helper itself")
 	}
-	if gone(pid) {
+	// Hold the same process handle across verification, termination and
+	// waiting. A headless core has no window to receive taskkill's WM_CLOSE.
+	h, err := syscall.OpenProcess(syscall.PROCESS_TERMINATE|syscall.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		if gone(pid) {
+			return nil
+		}
+		return fmt.Errorf("stop-core: open pid %d: %w", pid, err)
+	}
+	defer syscall.CloseHandle(h)
+	if state, err := syscall.WaitForSingleObject(h, 0); err == nil && state == syscall.WAIT_OBJECT_0 {
 		return nil
 	}
 	ok, err := looksLikeCore(pid)
 	if err != nil {
+		if gone(pid) {
+			return nil
+		}
 		return fmt.Errorf("stop-core: verify pid %d: %w", pid, err)
 	}
 	if !ok {
+		if gone(pid) {
+			return nil
+		}
 		return fmt.Errorf("stop-core: pid %d does not look like a connective core, refusing", pid)
 	}
-	ctx := context.Background()
-	if out, err := winRunner.Run(ctx, "taskkill", "/PID", pidStr); err != nil {
-		if gone(pid) {
-			return nil
-		}
-		return fmt.Errorf("stop-core: taskkill: %s: %w", oneLine(out), err)
+	killErr := syscall.TerminateProcess(h, 1)
+	state, err := syscall.WaitForSingleObject(h, 3000)
+	if err != nil {
+		return fmt.Errorf("stop-core: wait for pid %d: %w", pid, err)
 	}
-	if waitGone(pid, 5*time.Second) {
+	if state == syscall.WAIT_OBJECT_0 {
 		return nil
 	}
-	if out, err := winRunner.Run(ctx, "taskkill", "/F", "/PID", pidStr); err != nil {
-		if gone(pid) {
-			return nil
-		}
-		return fmt.Errorf("stop-core: taskkill /F: %s: %w", oneLine(out), err)
-	}
-	if waitGone(pid, 3*time.Second) {
-		return nil
+	if killErr != nil {
+		return fmt.Errorf("stop-core: terminate pid %d: %w", pid, killErr)
 	}
 	return fmt.Errorf("stop-core: pid %d would not die", pid)
 }
 
-// looksLikeCore verifies the PID's image/cmdline still references our
-// core before signaling. CIM first (wmic is deprecated and removed by
-// default in Windows 11 24H2+); wmic only as fallback when CIM errors.
-// A negative answer requires the tool to have run — never inferred
-// from the other tool failing.
+// Match the exact argv shape produced by elevatedCoreCommand, including
+// custom core paths. Merely mentioning Connective or core.json also
+// matches editors and the PowerShell wrapper.
+var coreCommand = regexp.MustCompile(`(?i)^(?:"[^"\r\n]+\.exe"|[^\s"]+\.exe) run -c (?:"[^"\r\n]+[\\/]core\.json"|[^\s"]+[\\/]core\.json)$`)
+
+// CIM first, since wmic is optional on Windows 11.
 func looksLikeCore(pid int) (bool, error) {
 	ctx := context.Background()
 	id := fmt.Sprint(pid)
-	looks := func(s string) bool {
-		lower := strings.ToLower(s)
-		return strings.Contains(lower, "sing-box") || strings.Contains(lower, "core.json") || strings.Contains(lower, "connective")
-	}
 	out, err := winRunner.Run(ctx, "powershell", "-NoProfile", "-Command",
-		"(Get-CimInstance Win32_Process -Filter 'ProcessId="+id+"').CommandLine + ' ' + (Get-CimInstance Win32_Process -Filter 'ProcessId="+id+"').ExecutablePath")
+		"(Get-CimInstance Win32_Process -Filter 'ProcessId="+id+"' -ErrorAction Stop).CommandLine")
 	if err == nil {
-		return looks(out), nil
+		return coreCommand.MatchString(strings.TrimSpace(out)), nil
 	}
-	out, err = winRunner.Run(ctx, "wmic", "process", "where", "ProcessId="+id, "get", "ExecutablePath,CommandLine", "/format:csv")
+	out, err = winRunner.Run(ctx, "wmic", "process", "where", "ProcessId="+id, "get", "CommandLine", "/value")
 	if err != nil {
 		return false, fmt.Errorf("identify pid %d: %w", pid, err)
 	}
-	return looks(out), nil
+	return coreCommand.MatchString(strings.TrimPrefix(strings.TrimSpace(out), "CommandLine=")), nil
 }
 
 func oneLine(s string) string {

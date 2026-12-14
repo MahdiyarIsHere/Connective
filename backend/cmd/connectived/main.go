@@ -623,6 +623,11 @@ func (d *Daemon) Connect(serverID string) error {
 	if st != connection.StDisconnected && st != connection.StError {
 		return fmt.Errorf("busy: %s", st)
 	}
+	if st == connection.StError && d.coreStillAlive() {
+		if err := d.disconnect("retry pending disconnect"); err != nil {
+			return err
+		}
+	}
 	err := d.connectLocked(serverID, "user")
 	if err != nil {
 		// Persist the reason: the IPC error reaches the UI
@@ -635,8 +640,11 @@ func (d *Daemon) Connect(serverID string) error {
 		// The error is returned to the caller; the machine must not be
 		// left wedged in "error" after a failed user connect.
 		d.stopCore()
-		_ = d.cleanupApplied()
+		cleanupErr := d.cleanupApplied()
 		d.removeCoreConfig()
+		if incomplete := d.disconnectIncompleteErr(cleanupErr); incomplete != nil {
+			return errors.Join(err, incomplete)
+		}
 		d.machine.Reset("connect failed")
 	}
 	return err
@@ -957,38 +965,28 @@ func processGone(pid int) error {
 }
 
 func (d *Daemon) stopCore() {
-	if d.coreMgr == nil {
-		return
+	if d.coreMgr != nil {
+		// The supervised PID may be a PowerShell wrapper. Capture the
+		// actual core's identity before stopping either process.
+		d.lastCorePid = d.corePidFromPidfile()
+		if d.lastCorePid == 0 {
+			d.lastCorePid = d.coreMgr.Pid()
+		}
+		d.lastCorePidStart = platform.ProcessStartTime(d.lastCorePid)
+		if err := d.coreMgr.Stop(); err != nil {
+			d.log.Warn("unprivileged core stop incomplete: %v", err)
+		}
+		d.coreMgr = nil
 	}
-	pid := d.coreMgr.Pid()
-	// Windows elevated path: the tracked PID is the PowerShell
-	// wrapper; the real (elevated) core is the helper-reported PID
-	// in core.pid. Killing only the wrapper would orphan the core
-	// holding the TUN — stop-core the reported PID too (the helper
-	// cmdline-verifies it before killing).
-	corePid := d.corePidFromPidfile()
-	os.Remove(d.corePidPath()) // consumed; helper rewrites it per launch
-	if err := d.coreMgr.Stop(); err != nil {
-		// Not fatal here: ensureCoreGone below finishes via the
-		// helper and disconnect verifies the PID is really gone.
-		d.log.Warn("unprivileged core stop incomplete: %v", err)
+	// A failed elevated stop can outlive the wrapper. Keep the identity
+	// for a subsequent Disconnect until the original process is gone.
+	if d.lastCorePid > 0 {
+		d.ensureCoreGone()
+		if !d.coreStillAlive() {
+			os.Remove(d.corePidPath())
+			d.lastCorePid, d.lastCorePidStart = 0, 0
+		}
 	}
-	d.coreMgr = nil
-	d.lastCorePid = pid
-	if corePid > 0 {
-		d.lastCorePid = corePid
-	}
-	d.lastCorePidStart = platform.ProcessStartTime(d.lastCorePid)
-	// The tracked pid may be only an elevation wrapper. The pidfile PID is
-	// the real core. End the REAL core first — its death makes the
-	// wrapper exit on its own. Asking the helper to stop-core the
-	// wrapper PID is refused by its cmdline guard,
-	// and if the wrapper already died that check mistook "wrapper
-	// gone" for "core gone", orphaning a live root core on the TUN.
-	if corePid > 0 && corePid != pid {
-		d.ensureCoreGone(corePid)
-	}
-	d.ensureCoreGone(pid)
 }
 
 // coreStillAlive reports whether the last stopped core survived every
@@ -999,9 +997,7 @@ func (d *Daemon) coreStillAlive() bool {
 		return false
 	}
 	// PID-reuse guard: same pid + different start time = a NEW
-	// innocent process wearing our dead core's pid. A bare kill(0)
-	// cannot tell them apart (Windows starttime unknown → skipped;
-	// the helper's cmdline check remains the kill-side guard there).
+	// innocent process wearing our dead core's pid.
 	if d.lastCorePidStart != 0 {
 		if st := platform.ProcessStartTime(d.lastCorePid); st != 0 && st != d.lastCorePidStart {
 			return false
@@ -1042,24 +1038,14 @@ func (d *Daemon) corePidFromPidfile() int {
 // an elevated (root-owned) core ignores daemon signals, so Stop can
 // only bound its wait and return. If the PID is still alive and beyond
 // our reach, the privileged helper ends it (cmdline-verified, never a
-// blind kill). Already gone = success. This keeps disconnect, reconnect
-// and reconnect from wedging on "Disconnecting..." forever.
-func (d *Daemon) ensureCoreGone(pid int) {
-	if pid <= 0 {
-		return
-	}
-	if err := processGone(pid); err == nil {
-		return // reaped by Stop
-	} else if err != errUnreachable {
-		d.log.Warn("core pid %d already gone: %v", pid, err)
-		return
-	}
-	d.log.Warn("core pid %d survives unprivileged stop, using helper", pid)
+// blind kill). Recheck the identity before each attempt.
+func (d *Daemon) ensureCoreGone() {
+	pid := d.lastCorePid
 	// One retry: a single declined/flubbed UAC prompt (Windows) or a
 	// transient helper failure must not orphan the elevated core —
 	// an orphan holds the mixed port + TUN adapter and every later
 	// connect fails on bind/route verification until reboot.
-	for attempt := 1; attempt <= 2; attempt++ {
+	for attempt := 1; attempt <= 2 && d.coreStillAlive(); attempt++ {
 		if err := d.runHelper("stop-core", "--pid", fmt.Sprint(pid)); err != nil {
 			d.log.Error("helper stop-core pid %d (attempt %d): %v", pid, attempt, err)
 			if attempt == 1 {
@@ -1996,6 +1982,10 @@ func (d *Daemon) reconnectLocked() {
 	}()
 	d.stopMonitors()
 	d.stopCore()
+	if err := d.disconnectIncompleteErr(nil); err != nil {
+		_ = d.machine.Transition(connection.StError, err.Error())
+		return
+	}
 	if err := d.reconnectWith(ctx, id); err != nil {
 		d.log.Error("network reconnect failed: %v", err)
 		d.stopCore()

@@ -103,7 +103,7 @@ locations (separator-normalized, UNC refused). Known
 simplification vs Linux: no Pdeathsig equivalent in stdlib (job
 objects would need x/sys) — orphan protection is Stop +
 pidfile `stop-core` with CIM-first identity verification
-(`taskkill` only after the image/cmdline checks out), plus a
+(the helper holds one process handle through verification, termination and the exit wait), plus a
 startup reconcile that stops a stale pidfile core before touching
 firewall/TUN state.
 

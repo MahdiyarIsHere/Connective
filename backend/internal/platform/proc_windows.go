@@ -5,30 +5,45 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
-// errUnreachable marks a PID that is alive. Windows has no signal
-// probing; liveness comes from tasklist. Anything surviving Stop needs
-// the elevated helper (taskkill), same division as unix.
+// Anything surviving Stop needs the elevated helper.
 var errUnreachable = errors.New("process alive but not signalable")
 
 // ErrUnreachable reports whether ProcessGone found a live process.
 func ErrUnreachable(err error) bool { return err == errUnreachable }
 
-// ProcessStartTime is unavailable on Windows stdlib-only (creation
-// time needs CIM/GetProcessTimes plumbing): pid-reuse identity there
-// rests on the helper's cmdline verification before any kill. 0 =
-// unknown, callers skip the starttime check.
-func ProcessStartTime(pid int) int64 { return 0 }
+// ProcessStartTime identifies a process across PID reuse. Zero means unknown.
+func ProcessStartTime(pid int) int64 {
+	const queryLimitedInformation = 0x1000
+	h, err := syscall.OpenProcess(queryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return 0
+	}
+	defer syscall.CloseHandle(h)
+	var created, exited, kernel, user syscall.Filetime
+	if syscall.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return 0
+	}
+	return created.Nanoseconds()
+}
 
-// ProcessGone probes pid via tasklist: nil when reaped. Only stdlib
-// process tools are used (no x/sys dependency); output parsing is
-// structural so it is locale-independent: tasklist's localized
-// "no tasks" message varies by Windows language, but CSV data rows
-// always start with a quoted image name and carry the PID as the
-// second field. No data row for the pid = gone; any parse doubt
-// fails safe (reports alive).
+// An exited process can still have open handles. Its signaled state
+// distinguishes it from a live process without spawning tasklist.
 func ProcessGone(pid int) error {
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
+	if err == syscall.Errno(87) { // ERROR_INVALID_PARAMETER: no such PID
+		return nil
+	}
+	if err == nil {
+		defer syscall.CloseHandle(h)
+		if state, err := syscall.WaitForSingleObject(h, 0); err == nil && state == syscall.WAIT_OBJECT_0 {
+			return nil
+		}
+		return errUnreachable
+	}
+	// An elevated process may deny SYNCHRONIZE to the daemon.
 	out, err := DefaultRunner.Run(context.Background(),
 		"tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/FO", "CSV", "/NH")
 	if err != nil {

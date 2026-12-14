@@ -19,6 +19,7 @@ import (
 	"connective/backend/internal/ipc"
 	"connective/backend/internal/logging"
 	"connective/backend/internal/persistence"
+	"connective/backend/internal/platform"
 	"connective/backend/internal/servers"
 	"connective/backend/internal/settings"
 	"connective/backend/internal/stats"
@@ -852,6 +853,37 @@ func TestDisconnectIdempotentWhenDisconnected(t *testing.T) {
 	}
 	if got := d.machine.State(); got != connection.StDisconnected {
 		t.Fatalf("state after idempotent disconnect = %s, want disconnected", got)
+	}
+}
+
+func TestDisconnectRetriesSurvivingCoreAfterWrapperExit(t *testing.T) {
+	d := testDaemon(t)
+	// A nonexistent helper guarantees no elevation or termination occurs.
+	d.settings.HelperPath = filepath.Join(t.TempDir(), "no-such-helper")
+	d.lastCorePid = os.Getpid()
+	d.lastCorePidStart = platform.ProcessStartTime(d.lastCorePid)
+	if d.lastCorePidStart == 0 {
+		t.Skip("process creation time unavailable")
+	}
+	for _, state := range []connection.State{connection.StConnecting, connection.StError} {
+		if err := d.machine.Transition(state, "wrapper exited"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Disconnect("retry"); err == nil || d.machine.State() != connection.StError {
+		t.Fatalf("must report surviving core, got %v in %s", err, d.machine.State())
+	}
+	if entries := d.log.Recent(1, logging.ERROR); len(entries) == 0 || !strings.Contains(entries[0].Message, "helper stop-core") {
+		t.Fatalf("retry did not invoke helper: %v", entries)
+	}
+	// The same PID with a different birth time belongs to a new process.
+	d.lastCorePidStart--
+	d.log.Clear()
+	if err := d.Disconnect("retry"); err != nil || d.machine.State() != connection.StDisconnected {
+		t.Fatalf("reused PID blocked cleanup: %v", err)
+	}
+	if entries := d.log.Recent(1, logging.ERROR); len(entries) != 0 {
+		t.Fatalf("attempted to stop a reused PID: %v", entries)
 	}
 }
 
