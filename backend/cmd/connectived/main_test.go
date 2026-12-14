@@ -562,11 +562,23 @@ func TestReconcileSurvivingCoreBeforeTunMarker(t *testing.T) {
 	if err := d.Connect("missing"); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("new connect did not retry pending cleanup: %v", err)
 	}
-	if platform.IsWindows() {
+	if created := platform.ProcessStartTime(os.Getpid()); created > 0 {
+		writeIdentity := func(start int64) {
+			t.Helper()
+			id := strconv.Itoa(os.Getpid()) + "\n" + strconv.FormatInt(start, 10)
+			if err := os.WriteFile(d.corePidPath(), []byte(id), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeIdentity(created)
 		old := time.Now().Add(-24 * time.Hour)
 		if err := os.Chtimes(d.corePidPath(), old, old); err != nil {
 			t.Fatal(err)
 		}
+		if d.corePidFromPidfile() != os.Getpid() {
+			t.Fatal("file timestamp obscured the live core identity")
+		}
+		writeIdentity(created + 1)
 		if pid := d.corePidFromPidfile(); pid != 0 {
 			t.Fatalf("adopted stale PID %d from an older process", pid)
 		}

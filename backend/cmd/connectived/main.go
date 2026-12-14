@@ -1023,14 +1023,22 @@ func (d *Daemon) corePidFromPidfile() int {
 	if err != nil {
 		return 0
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 || len(fields) > 2 {
+		return 0
+	}
+	pid, err := strconv.Atoi(fields[0])
 	if err != nil || pid <= 0 {
 		return 0
 	}
-	// Windows creation times are Unix nanoseconds. A process born after
-	// the helper wrote the PID cannot be the core from this session.
-	if platform.IsWindows() {
-		if info, err := os.Stat(d.corePidPath()); err == nil && platform.ProcessStartTime(pid) > info.ModTime().UnixNano() {
+	// Windows helpers also record the process creation time. File times
+	// can lag process creation. Older helpers write just the PID.
+	if len(fields) == 2 {
+		created, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || created < 0 {
+			return 0
+		}
+		if current := platform.ProcessStartTime(pid); created != 0 && current != 0 && created != current {
 			return 0
 		}
 	}

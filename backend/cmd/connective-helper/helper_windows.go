@@ -87,7 +87,8 @@ func runCore(args []string) error {
 		return fmt.Errorf("run-core: %w", err)
 	}
 	if pidfile != "" {
-		if err := os.WriteFile(pidfile, []byte(fmt.Sprint(cmd.Process.Pid)), 0o600); err != nil {
+		identity := fmt.Sprintf("%d\n%d\n", cmd.Process.Pid, platform.ProcessStartTime(cmd.Process.Pid))
+		if err := os.WriteFile(pidfile, []byte(identity), 0o600); err != nil {
 			// A wrapper PID alone cannot stop an elevated child.
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
