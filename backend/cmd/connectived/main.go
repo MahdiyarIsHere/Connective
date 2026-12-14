@@ -612,7 +612,7 @@ func (d *Daemon) Connect(serverID string) error {
 	if st != connection.StDisconnected && st != connection.StError {
 		return fmt.Errorf("busy: %s", st)
 	}
-	if st == connection.StError && d.coreStillAlive() {
+	if st == connection.StError {
 		if err := d.disconnect("retry pending disconnect"); err != nil {
 			return err
 		}
@@ -877,6 +877,7 @@ func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st 
 	} else {
 		mgr = core.New(core.Config{
 			Binary: sb, Args: []string{"run", "-c", cfgPath},
+			DirectCore:     true,
 			StartupTimeout: 20 * time.Second, ShutdownTimeout: 5 * time.Second,
 			Ready: ready, OnLog: func(l string) { d.logCoreLine(l) },
 			// Proxy-only mode spawns the core directly (no helper):
@@ -886,6 +887,12 @@ func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st 
 		})
 	}
 	if err := mgr.StartContext(ctx); err != nil {
+		// Cancellation may have stopped the wrapper while an elevated
+		// core was still starting. Keep it reachable for cleanup.
+		if platform.IsWindows() && (st.TunEnabled || st.KillSwitch) {
+			d.lastCorePid = d.corePidFromPidfile()
+			d.lastCorePidStart = platform.ProcessStartTime(d.lastCorePid)
+		}
 		return nil, 0, err
 	}
 	return mgr, st.ClashAPIPort, nil
@@ -1020,6 +1027,13 @@ func (d *Daemon) corePidFromPidfile() int {
 	if err != nil || pid <= 0 {
 		return 0
 	}
+	// Windows creation times are Unix nanoseconds. A process born after
+	// the helper wrote the PID cannot be the core from this session.
+	if platform.IsWindows() {
+		if info, err := os.Stat(d.corePidPath()); err == nil && platform.ProcessStartTime(pid) > info.ModTime().UnixNano() {
+			return 0
+		}
+	}
 	return pid
 }
 
@@ -1153,17 +1167,19 @@ func (d *Daemon) reconcileApplied() {
 	if err := d.restoreSysProxy(); err != nil {
 		d.log.Error("startup system proxy restore: %v (will retry next boot)", err)
 	}
+	// The helper writes its PID before the TUN marker is committed. A
+	// daemon crash or cancellation in that gap can leave just core.pid.
+	corePid := d.corePidFromPidfile()
 	raw, err := os.ReadFile(d.appliedPath())
-	if err != nil {
-		return // no marker: clean state
-	}
 	var st appliedState
-	if json.Unmarshal(raw, &st) != nil {
-		os.Remove(d.appliedPath())
-		return
+	if err == nil && json.Unmarshal(raw, &st) != nil {
+		st = appliedState{}
 	}
-	if !st.KillSwitch && !st.Tun {
-		os.Remove(d.appliedPath())
+	d.removeCoreConfig()
+	if !st.KillSwitch && !st.Tun && corePid == 0 {
+		if err == nil {
+			os.Remove(d.appliedPath())
+		}
 		return
 	}
 	d.connMu.Lock()
@@ -1177,25 +1193,14 @@ func (d *Daemon) reconcileApplied() {
 	// (Windows has no PDEATHSIG): end it FIRST (pidfile PID from the
 	// previous session, cmdline-verified by the helper), before
 	// touching firewall/TUN state underneath it.
-	if corePid := d.corePidFromPidfile(); corePid > 0 {
-		if err := d.runHelper("stop-core", "--pid", fmt.Sprint(corePid)); err != nil {
-			d.log.Error("startup stale-core cleanup pid %d: %v (will retry next boot)", corePid, err)
-		}
-		os.Remove(d.corePidPath())
+	if corePid > 0 {
+		d.lastCorePid = corePid
+		d.lastCorePidStart = platform.ProcessStartTime(corePid)
+		d.stopCore()
 	}
-	if st.KillSwitch {
-		if err := d.runHelper("killswitch-off", "--state", filepath.Join(d.dataDir, "killswitch.state")); err != nil {
-			d.log.Error("startup kill switch cleanup: %v (will retry next boot)", err)
-		} else {
-			d.clearApplied(true, false)
-		}
-	}
-	if st.Tun {
-		if err := d.runHelper("tun-cleanup", "--if", "connective0"); err != nil {
-			d.log.Error("startup TUN cleanup: %v (will retry next boot)", err)
-		} else {
-			d.clearApplied(false, true)
-		}
+	if err := d.disconnectIncompleteErr(d.cleanupApplied()); err != nil {
+		d.log.Error("startup cleanup: %v", err)
+		_ = d.machine.Transition(connection.StError, err.Error())
 	}
 }
 
@@ -1305,6 +1310,9 @@ func (d *Daemon) restoreSysProxy() error {
 // the user may have toggled killSwitch/TunEnabled mid-session and the
 // old rules/device would otherwise leak.
 func (d *Daemon) cleanupApplied() error {
+	if d.coreStillAlive() {
+		return fmt.Errorf("deferring cleanup while core %d is still running", d.lastCorePid)
+	}
 	d.mu.Lock()
 	kill := d.appliedKill
 	tun := d.appliedTun

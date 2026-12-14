@@ -40,6 +40,8 @@ type Config struct {
 	// PowerShell UAC wrapper whose console would otherwise flash on
 	// the desktop for the whole session.
 	HideWindow bool
+	// DirectCore identifies a proxy-only child without an elevation wrapper.
+	DirectCore bool
 }
 
 // coreRun is one supervised process generation. The waiter goroutine
@@ -149,6 +151,15 @@ func (m *Manager) startLocked(startCtx context.Context) error {
 		cancel()
 		return fmt.Errorf("core start %q: %w", m.Config.Binary, err)
 	}
+	var release func()
+	if m.Config.DirectCore {
+		release, err = superviseDirectChild(cmd.Process)
+		if err != nil {
+			cancel()
+			_ = cmd.Wait()
+			return fmt.Errorf("supervise core: %w", err)
+		}
+	}
 
 	m.mu.Lock()
 	m.gen++
@@ -163,6 +174,9 @@ func (m *Manager) startLocked(startCtx context.Context) error {
 		// Capture this generation's run struct: a stale generation's
 		// waiter must not mutate the current generation's status.
 		run.err = cmd.Wait()
+		if release != nil {
+			release()
+		}
 		close(run.exited)
 		m.mu.Lock()
 		if m.gen == run.gen && m.status == StatusRunning {

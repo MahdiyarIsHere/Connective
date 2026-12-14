@@ -55,23 +55,18 @@ for the exact automated sequence.
 
 sing-box creates the `connective0` wintun adapter from the generated
 config (`interface_name` + `auto_route`, same as Linux).
-The daemon verifies appearance by polling `platform.TunExists`
-(present **and** admin-enabled — a disabled leftover must not
-verify as up); `wintun.dll` must sit next to `sing-box.exe`
-or connect fails fast with an actionable error
-(`platform.RequireWintun`). Stale adapters are converged by
-`helper tun-cleanup` (delete the interface definition, falling back
-to re-enable; wintun adapters normally die with the core process,
-so there is usually nothing to do). `tun.WindowsManager` exists
-with the same enabled-aware semantics but has no production caller.
+The daemon verifies the exact adapter name and checks that it is
+enabled and operational through the Windows IP Helper API. Bundle
+`wintun.dll` next to `sing-box.exe` for `platform.RequireWintun`.
+During disconnect the core releases the adapter. `helper tun-cleanup`
+attempts to delete a leftover interface and falls back to disabling it.
 
 ## Routing
 
-No `ip route` on Windows: `route_windows.go` parses `route print -4`
-and performs longest-prefix match with metric tie-break in-process,
-mirroring stack selection including sing-box auto_route additions.
-`VerifyTUNDefault("connective0", …)` keeps the daemon call shape —
-the name resolves to its interface address first.
+`VerifyTUNDefault` compares the adapter index for `connective0` with
+the index Windows returns from `GetBestInterfaceEx` for a public IPv4
+destination. This works even when two adapters share an IP address.
+Uplink selection and address-based lookups still use `route print -4`.
 
 ## DNS
 
@@ -99,13 +94,16 @@ as long as sing-box) and writes the real core PID to
 cmdline-verified `stop-core` instead of orphaning the elevated
 core behind the wrapper. `platform.TrustedBinary` enforces
 absolute `.exe` paths outside temp/download/`ProgramData`
-locations (separator-normalized, UNC refused). Known
-simplification vs Linux: no Pdeathsig equivalent in stdlib (job
-objects would need x/sys) — orphan protection is Stop +
-pidfile `stop-core` with CIM-first identity verification
-(the helper holds one process handle through verification, termination and the exit wait), plus a
-startup reconcile that stops a stale pidfile core before touching
-firewall/TUN state.
+locations (separator-normalized, UNC refused).
+
+The helper holds a process handle through identity verification and
+shutdown. It sends Ctrl+Break to the core's private process group so
+sing-box can release Wintun before the next connection. If the core
+does not exit within five seconds, the helper terminates it and checks
+for exit. On startup the daemon retries any pending core cleanup before
+removing firewall or TUN state. For direct proxy-only sessions Windows
+closes the core's job when the daemon dies. The next launch restores
+the user's saved system proxy settings.
 
 ## Kill switch
 
@@ -122,9 +120,9 @@ possible; netsh is the honest stdlib-only mechanism today.
 
 ## Foreign VPN safety
 
-`OtherTunInterfaces()` enumerates `netsh interface show interface`
-(Connected + tunnel-like names, own device excluded, Hyper-V/WSL/
-container noise excluded). The daemon treats foreign tunnels as an
+`OtherTunInterfaces()` checks active adapter names and driver descriptions
+through `GetIfTable2Ex`, excluding Connective and common virtual adapters.
+The daemon treats foreign tunnels as an
 **advisory only**: it logs a warning (`state.get` surfaces them as
 `foreignTun`) and connects anyway — Connective's TUN can coexist
 with another tunnel, and aborting the connect would be worse than

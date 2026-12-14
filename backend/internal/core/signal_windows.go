@@ -3,6 +3,9 @@ package core
 import (
 	"os"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // terminatedSignal is the graceful-shutdown signal. Windows has no
@@ -13,11 +16,33 @@ import (
 // os.Kill here documents that Windows shutdown is immediate.
 func terminatedSignal() os.Signal { return os.Kill }
 
-// deathSignal has no Windows equivalent in stdlib (job objects would
-// need x/sys). Orphan protection instead: Stop/ensureCoreGone always
-// run, the elevated core is tracked by PID, and helper stop-core
-// finishes what the daemon cannot signal. Documented in docs/WINDOWS.md.
 func deathSignal() *syscall.SysProcAttr { return nil }
 
-// silence unused import if the build trims syscall elsewhere.
-var _ = syscall.SIGTERM
+// A direct child has no elevated helper or core.pid. Give the daemon the
+// only job handle so Windows closes the proxy port even on a daemon crash.
+// Elevated cores use their own graceful Wintun shutdown path instead.
+func superviseDirectChild(child *os.Process) (func(), error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	release := func() { _ = windows.CloseHandle(job) }
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
+	if err == nil {
+		var assignErr error
+		err = child.WithHandle(func(h uintptr) {
+			assignErr = windows.AssignProcessToJobObject(job, windows.Handle(h))
+		})
+		if err == nil {
+			err = assignErr
+		}
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}

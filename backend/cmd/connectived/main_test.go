@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -545,6 +546,30 @@ func TestReconcileApplied(t *testing.T) {
 	d.mu.Unlock()
 	if !kill || !tun {
 		t.Fatalf("flags must be adopted from the marker: kill=%v tun=%v", kill, tun)
+	}
+}
+
+func TestReconcileSurvivingCoreBeforeTunMarker(t *testing.T) {
+	d := testDaemon(t)
+	d.settings.HelperPath = filepath.Join(t.TempDir(), "no-such-helper")
+	if err := os.WriteFile(d.corePidPath(), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.reconcileApplied()
+	if d.machine.State() != connection.StError || d.corePidFromPidfile() != os.Getpid() {
+		t.Fatalf("lost pending startup cleanup: state=%s pid=%d", d.machine.State(), d.corePidFromPidfile())
+	}
+	if err := d.Connect("missing"); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Fatalf("new connect did not retry pending cleanup: %v", err)
+	}
+	if platform.IsWindows() {
+		old := time.Now().Add(-24 * time.Hour)
+		if err := os.Chtimes(d.corePidPath(), old, old); err != nil {
+			t.Fatal(err)
+		}
+		if pid := d.corePidFromPidfile(); pid != 0 {
+			t.Fatalf("adopted stale PID %d from an older process", pid)
+		}
 	}
 }
 

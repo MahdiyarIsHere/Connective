@@ -39,7 +39,7 @@ type Event struct {
 
 // allowed transitions of the machine.
 var allowed = map[State][]State{
-	StDisconnected:    {StTesting, StSelecting, StConnecting},
+	StDisconnected:    {StTesting, StSelecting, StConnecting, StError}, // startup recovery can fail
 	StTesting:         {StSelecting, StDisconnected, StError},
 	StSelecting:       {StConnecting, StDisconnected, StError},
 	StConnecting:      {StStartingCore, StDisconnected, StError},

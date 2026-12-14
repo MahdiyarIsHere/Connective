@@ -18,3 +18,6 @@ func terminatedSignal() os.Signal { return syscall.SIGTERM }
 func deathSignal() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 }
+
+// Pdeathsig is already configured before Start.
+func superviseDirectChild(*os.Process) (func(), error) { return nil, nil }
