@@ -46,5 +46,8 @@ flutter:
   assets:
     - assets/flags/
     - assets/paintings/
+    - assets/peek.png
     - assets/tray.ico
     - assets/tray.png
+    - assets/tray-connected.ico
+    - assets/tray-connected.png

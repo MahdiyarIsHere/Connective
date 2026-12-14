@@ -895,17 +895,10 @@ class ConnectiveSidebar extends StatelessWidget {
                           children: [
                             Row(
                               children: [
-                                Container(
+                                Image.asset('assets/peek.png',
                                     width: 38,
                                     height: 38,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                        color: context.palette.accent,
-                                        borderRadius:
-                                            BorderRadius.circular(12)),
-                                    child: Icon(Icons.all_inclusive_rounded,
-                                        size: 23,
-                                        color: context.palette.onAccent)),
+                                    excludeFromSemantics: true),
                                 SizedBox(width: C.md * t),
                                 Expanded(
                                     child: Opacity(

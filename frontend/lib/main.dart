@@ -213,7 +213,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   bool _trayActive = false;
   bool _trayMenuReady = false;
   late Future<void> _traySetup;
-  String _trayMenuState = '';
+  bool _trayConnected = false;
 
   /// Tray Exit, Ctrl+Q, updates and system signals always request a full quit.
   bool _closing = false;
@@ -328,9 +328,8 @@ class _ConnectiveAppState extends State<ConnectiveApp>
 
   void _onStoreChanged() {
     _stitchState.launchOnLoginState = widget.store.launchOnLogin;
-    if (_trayActive && _trayMenuState != widget.store.connectionState) {
-      _trayMenuState = widget.store.connectionState;
-      unawaited(_refreshTrayMenu());
+    if (_trayActive && _trayConnected != _connected) {
+      _traySetup = _traySetup.then((_) => _syncTray());
     }
     final theme = widget.store.settings.theme;
     if (theme != _lastTheme) {
@@ -460,15 +459,36 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     if (mounted) _stitchState.poke();
   }
 
+  bool get _connected =>
+      ConnectionStates.isConnected(widget.store.connectionState);
+
+  Future<void> _setTrayIcon(bool connected) async {
+    final icon = connected ? 'tray-connected' : 'tray';
+    final extension = Platform.isWindows ? 'ico' : 'png';
+    await trayManager.setIcon('assets/$icon.$extension');
+    _trayConnected = connected;
+  }
+
+  // Serialize with setup and teardown. The state can change while the native
+  // icon is being installed, including during initial preference loading.
+  Future<void> _syncTray() async {
+    if (!mounted || !_trayActive || _trayConnected == _connected) return;
+    try {
+      while (mounted && _trayActive && _trayConnected != _connected) {
+        await _setTrayIcon(_connected);
+      }
+    } catch (e) {
+      debugPrint('Tray icon update failed: $e');
+    }
+    if (mounted) await _refreshTrayMenu();
+  }
+
   Future<void> _initTray() async {
     if (_trayActive) return;
     var iconSet = false;
     var listenerAdded = false;
     try {
-      // Windows tray wants .ico; Linux/macOS tray render PNG
-      // (feeding .ico to Linux tray hosts showed a broken glyph).
-      await trayManager
-          .setIcon(Platform.isWindows ? 'assets/tray.ico' : 'assets/tray.png');
+      await _setTrayIcon(_connected);
       iconSet = true;
       // AppIndicator has no tooltip method in tray_manager 0.5.x.
       if (!Platform.isLinux) await trayManager.setToolTip('Connective');
@@ -479,8 +499,11 @@ class _ConnectiveAppState extends State<ConnectiveApp>
       trayManager.addListener(this);
       listenerAdded = true;
       _trayActive = true;
-      _trayMenuState = widget.store.connectionState;
-      await _refreshTrayMenu();
+      if (_trayConnected != _connected) {
+        await _syncTray();
+      } else {
+        await _refreshTrayMenu();
+      }
       if (!mounted) return;
       if (!_trayMenuReady) {
         throw StateError('tray menu failed to install');
@@ -527,12 +550,10 @@ class _ConnectiveAppState extends State<ConnectiveApp>
 
   Future<void> _refreshTrayMenu() async {
     if (!_trayActive) return;
-    final connected =
-        ConnectionStates.isConnected(widget.store.connectionState);
     try {
       await trayManager.setContextMenu(Menu(
           items: buildTrayMenuItems(
-        connected: connected,
+        connected: _connected,
         onShowApp: _showWindow,
         onToggleConnection: () => widget.store.toggleConnection(),
         onExit: _quit,

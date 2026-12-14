@@ -83,8 +83,6 @@ for s in 16 32 48 64 128 256; do
   install -D -m 644 packaging/icons/connective-$s.png \
     %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/connective.png
 done
-# (connective.svg is placeholder artwork — deliberately not installed;
-# it would shadow the approved PNG set in icon lookups.)
 
 install -d %{buildroot}%{_licensedir}/%{name}
 install -m 644 LICENSE \

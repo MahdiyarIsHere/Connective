@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="160" viewBox="0 0 256 160">
+  <title>Connective — Peek connected tray</title>
+  <defs>
+    <clipPath id="frame"><rect width="256" height="160" rx="53"/></clipPath>
+    <linearGradient id="green" x2=".2" y2="1"><stop stop-color="#4ff597"/><stop offset=".46" stop-color="#10c775"/><stop offset="1" stop-color="#01975a"/></linearGradient>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="#072e27" d="M0 0H256V160H0Z"/>
+    <path fill="url(#green)" d="M-14 119Q-12 52 73 34C144 19 163 45 177 112L191 180H-14Z"/>
+    <g fill="white" transform="rotate(-13 84 99)">
+      <rect x="41" y="65" width="31" height="69" rx="15.5"/>
+      <rect x="96" y="65" width="31" height="69" rx="15.5"/>
+    </g>
+    <path d="M179 51L199 71L232 31" fill="none" stroke="#75ff92" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -350,7 +350,7 @@ jobs:
           if ($p.ExitCode -ne 0) { Write-Host \"::error::smoke: "installer exit code $($p.ExitCode)"\"; throw "installer exit code $($p.ExitCode)" }
           Write-Host "installed."
           $tree = "$dir\versions\${{ env.VER }}"
-          foreach ($f in 'connective.exe','connectived.exe','connective-helper.exe','sing-box.exe','wintun.dll','data\flutter_assets\assets\tray.ico') {
+          foreach ($f in 'connective.exe','connectived.exe','connective-helper.exe','sing-box.exe','wintun.dll','data\flutter_assets\assets\tray.ico','data\flutter_assets\assets\tray-connected.ico') {
             if (-not (Test-Path "$tree\$f")) { Write-Host \"::error::smoke: "installed file missing: $f"\"; throw "installed file missing: $f" }
           }
           if (-not (Test-Path "$dir\updater\connective-updater.exe")) { Write-Host \"::error::smoke: 'installed updater missing'\"; throw 'installed updater missing' }

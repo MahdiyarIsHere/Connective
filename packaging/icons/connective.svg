@@ -1,14 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- Connective placeholder icon: minimalist connection nodes tracing a C.
-       Replace with the final approved logo asset (same filename). -->
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="#0F0E17"/>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="none" stroke="#2E2C45" stroke-width="3"/>
-  <g stroke="#8B5CF6" stroke-width="7" stroke-linecap="round" fill="none">
-    <path d="M92 44 A34 34 0 1 0 92 84"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>Connective — Peek</title>
+  <defs>
+    <clipPath id="frame"><rect width="256" height="256" rx="59"/></clipPath>
+    <linearGradient id="sky" x1=".8" y1="0" x2=".4" y2="1"><stop stop-color="#182451"/><stop offset="1" stop-color="#060d28"/></linearGradient>
+    <linearGradient id="blue" x1=".6" y1="0" x2=".45" y2=".8"><stop stop-color="#42c7ff"/><stop offset=".35" stop-color="#148bff"/><stop offset="1" stop-color="#1b54ff"/></linearGradient>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0H256V256H0Z"/>
+    <g transform="translate(106 180) rotate(-16) scale(2.01)">
+      <path fill="url(#blue)" d="M-5-56C41-57 58-43 59-5C60 38 48 56 8 57C-37 58-59 47-60 8C-61-34-49-55-5-56Z"/>
+      <g fill="white" transform="translate(8 -9)">
+        <rect x="-24.5" y="-21" width="17" height="40" rx="8.5"/>
+        <rect x="7.5" y="-21" width="17" height="40" rx="8.5"/>
+      </g>
+    </g>
+    <path d="M165 45L175 20M191 59L213 42M208 84L231 80" fill="none" stroke="#dcff5a" stroke-width="12" stroke-linecap="round"/>
   </g>
-  <g fill="#34D399">
-    <circle cx="92" cy="44" r="9"/>
-    <circle cx="92" cy="84" r="9"/>
-  </g>
-  <circle cx="52" cy="64" r="11" fill="#8B5CF6"/>
 </svg>

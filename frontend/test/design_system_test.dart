@@ -137,6 +137,9 @@ void main() {
       t.view.resetPhysicalSize();
       t.view.resetDevicePixelRatio();
     });
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.runAsync(() => precacheImage(const AssetImage('assets/peek.png'),
+        t.element(find.byType(SizedBox).first)));
     // The lab emits live stats; reset them and force a fresh page state so
     // chart history never leaks between goldens (charts otherwise depend on
     // how long the test file has been running).

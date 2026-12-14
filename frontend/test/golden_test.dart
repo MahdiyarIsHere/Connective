@@ -56,6 +56,10 @@ void main() {
   }
 
   Future<void> pumpApp(WidgetTester t) async {
+    // Finish real asset I/O before pinning state from the live daemon.
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.runAsync(() => precacheImage(const AssetImage('assets/peek.png'),
+        t.element(find.byType(SizedBox).first)));
     // Pin update state (see design_system_test): no banner/label flips.
     store.updateState = UpdateStates.idle;
     store.updateInfo = null;

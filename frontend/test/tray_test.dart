@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:connective/main.dart';
+import 'package:connective/models/connection_state.dart';
 import 'package:connective/state/app_store.dart';
 import 'package:connective/stitch/widgets/common.dart' show MotionTap;
 import 'package:flutter/material.dart';
@@ -94,6 +96,46 @@ void main() {
     await windowEvent(tester, 'minimize');
     expect(windowCalls, ['hide']);
     expect(store.quitInProgress, isFalse);
+  });
+
+  testWidgets('tray follows verified connections, including during startup',
+      (tester) async {
+    final ready = Completer<void>();
+    final icons = <String>[];
+    final ext = Platform.isWindows ? 'ico' : 'png';
+    await startApp(tester, trayEnabled: true, onTrayCall: (call) async {
+      if (call.method == 'setIcon') {
+        icons.add(
+            File(call.arguments['iconPath'] as String).uri.pathSegments.last);
+        await ready.future;
+      }
+      return null;
+    });
+    expect(icons, ['tray.$ext']);
+    store.connectionState = ConnectionStates.connected;
+    store.notifyListeners();
+    ready.complete();
+    await tester.pump();
+    expect(icons.last, 'tray-connected.$ext');
+    for (final state in [
+      ConnectionStates.connected,
+      ConnectionStates.reconnecting,
+      ConnectionStates.error,
+      ConnectionStates.connecting,
+      ConnectionStates.connected,
+      ConnectionStates.disconnected,
+    ]) {
+      store.connectionState = state;
+      store.notifyListeners();
+      await tester.pump();
+    }
+    expect(icons, [
+      'tray.$ext',
+      'tray-connected.$ext',
+      'tray.$ext',
+      'tray-connected.$ext',
+      'tray.$ext',
+    ]);
   });
 
   testWidgets('saved tray mode handles Close immediately after launch',
