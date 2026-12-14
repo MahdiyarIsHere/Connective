@@ -1,6 +1,11 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <glib/gstdio.h>
+#include <unistd.h>
+#include <utime.h>
+
+#include <initializer_list>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -14,6 +19,52 @@ struct _MyApplication {
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// In-app updates switch /opt/connective/current but leave the RPM's hicolor
+// icons in place. Link the old launcher's icon name to the active bundle in
+// the user's theme. symlink() never replaces a user's own icon or link.
+static void refresh_launcher_icon(GApplication* application) {
+  constexpr char icon[] =
+      "/opt/connective/current/data/flutter_assets/assets/peek.png";
+  constexpr char installed[] =
+      "/usr/share/icons/hicolor/128x128/apps/connective.png";
+  struct stat running, current;
+  if (g_stat("/proc/self/exe", &running) != 0 ||
+      g_stat("/opt/connective/current/connective", &current) != 0 ||
+      running.st_dev != current.st_dev || running.st_ino != current.st_ino) {
+    return;
+  }
+
+  // Fresh RPM installs already ship the matching 128px artwork.
+  g_autoptr(GMappedFile) packaged = g_mapped_file_new(installed, FALSE, nullptr);
+  g_autoptr(GMappedFile) active = g_mapped_file_new(icon, FALSE, nullptr);
+  if (!packaged || !active) return;
+  g_autoptr(GBytes) before = g_mapped_file_get_bytes(packaged);
+  g_autoptr(GBytes) after = g_mapped_file_get_bytes(active);
+  if (g_bytes_equal(before, after)) return;
+
+  g_autofree char* theme =
+      g_build_filename(g_get_user_data_dir(), "icons", "hicolor", nullptr);
+  bool changed = false;
+  for (int size : {16, 32, 48, 64, 128, 256}) {
+    g_autofree char* dir = g_strdup_printf("%s/%dx%d/apps", theme, size, size);
+    g_autofree char* path = g_build_filename(dir, "connective.png", nullptr);
+    if (g_mkdir_with_parents(dir, 0755) == 0 && symlink(icon, path) == 0) {
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  g_utime(theme, nullptr);
+  GDBusConnection* bus = g_application_get_dbus_connection(application);
+  if (bus) {
+    // KDE caches the desktop and panel icon groups independently.
+    for (int group : {0, 3}) {
+      g_dbus_connection_emit_signal(bus, nullptr, "/KIconLoader",
+                                    "org.kde.KIconLoader", "iconChanged",
+                                    g_variant_new("(i)", group), nullptr);
+    }
+  }
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -114,11 +165,9 @@ static gboolean my_application_local_command_line(GApplication* application,
 
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application startup.
-
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
+  refresh_launcher_icon(application);
+  gtk_window_set_default_icon_name("connective");
 }
 
 // Implements GApplication::shutdown.
