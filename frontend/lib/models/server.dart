@@ -25,6 +25,8 @@ class Server {
   final String flow;
   final String sni;
   final String fingerprint;
+  final String alpn;
+  final List<String> tags;
   final String publicKey;
   final String shortId;
   final String path;
@@ -53,6 +55,8 @@ class Server {
     this.flow = '',
     this.sni = '',
     this.fingerprint = '',
+    this.alpn = '',
+    this.tags = const [],
     this.publicKey = '',
     this.shortId = '',
     this.path = '',
@@ -164,6 +168,8 @@ class Server {
         flow: flow ?? this.flow,
         sni: sni ?? this.sni,
         fingerprint: fingerprint ?? this.fingerprint,
+        alpn: alpn,
+        tags: tags,
         publicKey: publicKey ?? this.publicKey,
         shortId: shortId ?? this.shortId,
         path: path ?? this.path,
@@ -211,6 +217,8 @@ class Server {
         flow: j['flow'] as String? ?? '',
         sni: j['sni'] as String? ?? '',
         fingerprint: j['fingerprint'] as String? ?? '',
+        alpn: j['alpn'] as String? ?? '',
+        tags: List<String>.from(j['tags'] as List? ?? []),
         publicKey: j['publicKey'] as String? ?? '',
         shortId: j['shortId'] as String? ?? '',
         path: j['path'] as String? ?? '',
@@ -240,6 +248,8 @@ class Server {
         'flow': flow,
         'sni': sni,
         'fingerprint': fingerprint,
+        if (alpn.isNotEmpty) 'alpn': alpn,
+        if (tags.isNotEmpty) 'tags': tags,
         'publicKey': publicKey,
         'shortId': shortId,
         'path': path,

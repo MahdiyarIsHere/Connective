@@ -20,7 +20,12 @@ dependencies:
   http: ^1.7.0
   mobile_scanner: ^7.5.1
   crypto: ^3.0.3
+  cryptography: ^2.7.0
+  file_picker: ^10.3.10
+  connectivity_plus: ^7.0.0
+  local_auth: ^3.0.0
 
+  intl: any
 dev_dependencies:
   flutter_test:
     sdk: flutter

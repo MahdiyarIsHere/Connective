@@ -1,0 +1,4 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_body" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_vertical" android:padding="12dp" android:background="#EB162234">
+    <TextView android:id="@+id/widget_status" android:text="Connective" android:textColor="#B9D8FF" android:textStyle="bold" android:layout_width="match_parent" android:layout_height="wrap_content" />
+    <TextView android:id="@+id/widget_server" android:textColor="#FFFFFF" android:singleLine="true" android:ellipsize="end" android:layout_width="match_parent" android:layout_height="wrap_content" />
+</LinearLayout>

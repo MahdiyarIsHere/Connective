@@ -294,6 +294,7 @@ class ConnectiveVpnService :
 
     override fun onDestroy() {
         DebugLog.i("Kotlin", "VpnService onDestroy")
+        if (instance === this) ConnectionWidget.refresh(this, false)
         clearReadyFor(this)
         if (instance === this) instance = null
         stopVpn("service destroyed")
@@ -400,6 +401,7 @@ class ConnectiveVpnService :
             }
             closeTun()
             stopForeground(STOP_FOREGROUND_REMOVE)
+            ConnectionWidget.refresh(this, false)
             DebugLog.i("Kotlin", "stopCore done (TUN closed, foreground removed)")
             // Surface a failed closeService to the engine caller instead
             // of reporting a clean stop over a possibly-live core.
@@ -543,6 +545,8 @@ class ConnectiveVpnService :
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_menu_view, "Servers", PendingIntent.getActivity(this, 2,
+                Intent(this, MainActivity::class.java).setAction("com.connective.app.SERVERS"), PendingIntent.FLAG_IMMUTABLE))
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopIntent)
             .setOngoing(true)
             .build()

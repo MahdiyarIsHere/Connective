@@ -6,6 +6,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:file_picker/file_picker.dart';
+import '../../pages/tools_page.dart';
+import '../../l10n/labels.dart';
+import '../../components/undo_delete.dart';
+import '../../components/server_dialogs.dart';
+import '../../components/subscription_card.dart' show subscriptionMenu;
+import '../../widgets/app_preferences.dart';
+import '../../widgets/server_order.dart';
+import '../../services/clipboard.dart';
 
 import '../../l10n/l10n_ext.dart';
 import '../../models/connection_state.dart';
@@ -24,7 +33,7 @@ import '../widgets/common.dart';
 import '../widgets/vpn_robot.dart';
 import '../../widgets/server_test_menu.dart';
 
-enum _ServerStatus { healthy, degraded, offline }
+enum _ServerStatus { healthy, degraded, offline, untested }
 
 class _Server {
   const _Server({
@@ -114,15 +123,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return null;
   }
 
-  static String _rowName(Server s) => core_widgets.ServerNameText.renderString(
-        stripLeadingFlag(s.displayName)
-            .replaceAll('⭐️', '⭐')
-            .replaceAll('♾️', '♾'),
-      );
+  String _rowName(Server s) => store.private
+      ? '••••'
+      : core_widgets.ServerNameText.renderString(
+          stripLeadingFlag(s.displayName)
+              .replaceAll('⭐️', '⭐')
+              .replaceAll('♾️', '♾'),
+        );
 
   String get _activeNode {
     final s = _headline;
-    return s == null ? 'No server' : _rowName(s);
+    return s == null ? tr(context, 'No server', 'بدون سرور') : _rowName(s);
   }
 
   String get _activeMs {
@@ -131,7 +142,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return _headline?.latencyLabel ?? 'n/a';
   }
 
-  FlagKind get _activeFlag => _flagOf(_headline);
+  FlagKind get _activeFlag =>
+      store.private ? FlagKind.unknown : _flagOf(_headline);
 
   static FlagKind _flagOf(Server? s) {
     if (s == null) return FlagKind.unknown;
@@ -167,31 +179,85 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String get _time =>
       _isConnected ? _duration(store.stats.durationMs) : '0m 0s';
 
-  List<_Server> get _servers => [
-        for (final srv in store.servers.where((x) => !x.isInfoEntry))
-          _Server(
-            id: srv.id,
-            name: _rowName(srv),
-            downloadLabel: srv.downloadLabel,
-            ms: srv.latencyMs < 0 ? '---' : '${srv.latencyMs}',
-            status: srv.health == 'unhealthy'
-                ? _ServerStatus.offline
-                : srv.health == 'degraded'
-                    ? _ServerStatus.degraded
-                    : _ServerStatus.healthy,
-            flag: _flagOf(srv),
-            detail:
+  int get _serverCount => store.servers.where((s) => !s.isInfoEntry).length;
+  _Server _row(Server srv) => _Server(
+        id: srv.id,
+        name: _rowName(srv),
+        downloadLabel: srv.downloadLabel,
+        ms: srv.latencyMs < 0 ? '---' : '${srv.latencyMs}',
+        status: srv.health == 'unhealthy'
+            ? _ServerStatus.offline
+            : srv.health == 'degraded'
+                ? _ServerStatus.degraded
+                : srv.health == 'healthy'
+                    ? _ServerStatus.healthy
+                    : _ServerStatus.untested,
+        flag: store.private ? FlagKind.unknown : _flagOf(srv),
+        detail: store.private
+            ? srv.protocol
+            : '${store.insights.score(srv, store.serverSort) ?? '—'}/100 · '
                 '${srv.protocol.toUpperCase()} · ${srv.transport != 'tcp' ? '${srv.transport.toUpperCase()} · ' : ''}${srv.address}',
-            subscriptionId: srv.subscriptionId,
-            favorite: srv.favorite,
-          ),
-      ];
+        subscriptionId: srv.subscriptionId,
+        favorite: srv.favorite,
+      );
 
   @override
   void initState() {
     super.initState();
     store.addListener(_onStore);
     _loadVersion();
+    if (widget.bridge != null) {
+      actions.setMethodCallHandler((_) => _receiveAction());
+    }
+  }
+
+  bool _locked = true;
+  String? _deferredAction;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wasLocked = _locked;
+    _locked = AppLockScope.of(context);
+    if (widget.bridge != null && wasLocked && !_locked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _receiveAction();
+      });
+    }
+  }
+
+  static const actions = MethodChannel('connective/actions');
+  Future<void> _receiveAction() async {
+    if (_locked) return;
+    String? action;
+    try {
+      action = _deferredAction ?? await actions.invokeMethod<String>('take');
+      _deferredAction = null;
+    } on MissingPluginException {
+      return;
+    }
+    if (action == null || !mounted) return;
+    if (_locked) {
+      _deferredAction = action;
+      return;
+    }
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (action.startsWith('share:')) {
+      await _openImport(
+          tr(context, 'Import shared configuration',
+              'وارد کردن پیکربندی اشتراکی'),
+          tr(context, 'Subscription URL or server link',
+              'نشانی اشتراک یا پیوند سرور'),
+          action.substring(6));
+    }
+    if (action == 'connect' && !_isConnected && !_toggling) {
+      _onRobotToggle();
+    }
+    if (action == 'servers') {
+      final panel = _serverScroll.hasClients
+          ? _serverScroll.position.context.storageContext
+          : null;
+      if (panel != null && panel.mounted) await Scrollable.ensureVisible(panel);
+    }
   }
 
   String? _lastToastError;
@@ -206,7 +272,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final err = store.lastError;
     if (err != null && err.isNotEmpty && err != _lastToastError) {
       _lastToastError = err;
-      _showToast(err);
+      _showToast(store.private
+          ? tr(context, 'Operation failed. Check connection health.',
+              'خطا در عملیات. سلامت اتصال را بررسی کنید.')
+          : err);
       return;
     }
     if (err == null) _lastToastError = null;
@@ -228,6 +297,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     store.removeListener(_onStore);
     _toastTimer?.cancel();
     _pointer.dispose();
+    if (widget.bridge != null) actions.setMethodCallHandler(null);
     _serverScroll.dispose();
     _importController.dispose();
     super.dispose();
@@ -239,7 +309,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (!mounted) return;
     _toastTimer?.cancel();
     setState(() {
-      _toast = msg;
+      _toast = store.private && msg == store.lastError
+          ? tr(context, 'Operation failed. Check connection health.',
+              'خطا در عملیات. سلامت اتصال را بررسی کنید.')
+          : localized(context, msg);
       _toastSeq++;
     });
     _toastTimer = Timer(const Duration(milliseconds: 4000), () {
@@ -295,14 +368,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return store.lastError;
   }
 
-  Future<void> _openImport(String title, String placeholder) async {
-    _importController.clear();
+  Future<void> _openImport(String title, String placeholder,
+      [String text = '']) async {
+    _importController.text = text;
     await showStitchBottomDialog<void>(
       context: context,
       builder: (dialogContext) => _ImportDialog(
-        title: title,
+        title: localized(context, title),
         controller: _importController,
-        placeholder: placeholder,
+        placeholder: localized(context, placeholder),
         onClose: () => Navigator.of(dialogContext).pop(),
         onConfirm: () async {
           final text = _importController.text;
@@ -349,7 +423,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _showToast('Could not export that server');
         return;
       }
-      await Clipboard.setData(ClipboardData(text: link));
+      await copySensitive(link);
       _showToast('Config JSON copied');
     }
   }
@@ -359,7 +433,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _selectedSubId = id;
       _subDrawerOpen = false;
     });
-    _showToast('Switched to $name');
+    _showToast(tr(context, 'Switched to $name', 'تغییر به $name'));
   }
 
   void _selectServer(_Server s) {
@@ -371,17 +445,78 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _showToast(store.lastError ?? 'Subscriptions updated');
   }
 
-  Widget _testMenu(List<_Server> rows, {bool compact = false}) {
+  Widget _serverActions(_Server row) {
+    final labels = context.l10n;
+    final items = {
+      'favorite': row.favorite
+          ? tr(context, 'Remove favorite', 'حذف از علاقه‌مندی‌ها')
+          : tr(context, 'Add favorite', 'افزودن به علاقه‌مندی‌ها'),
+      'select': tr(context, 'Select without connecting', 'انتخاب بدون اتصال'),
+      'delay': labels.realDelay,
+      'download': labels.downloadSpeed,
+      'edit': tr(context, 'Edit server', 'ویرایش سرور'),
+      'duplicate': tr(context, 'Duplicate', 'تکثیر'),
+      'copy': tr(context, 'Copy link', 'کپی پیوند'),
+      'remove': tr(context, 'Delete', 'حذف'),
+    };
+    return PopupMenuButton<String>(
+        tooltip: tr(context, 'Server actions', 'عملیات سرور'),
+        padding: EdgeInsets.zero,
+        icon: const Icon(Icons.more_vert, size: 18, color: AppColors.primary),
+        itemBuilder: (_) => [
+              for (final e in items.entries)
+                PopupMenuItem(
+                    value: e.key,
+                    child: e.key == 'download'
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                                Text(e.value),
+                                Text(labels.downloadLimit,
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall)
+                              ])
+                        : Text(e.value))
+            ],
+        onSelected: (action) async {
+          final server = store.servers.where((s) => s.id == row.id).firstOrNull;
+          if (server == null) return;
+          switch (action) {
+            case 'favorite':
+              await store.toggleFavorite(row.id);
+            case 'select':
+              await store.selectServer(row.id);
+            case 'delay':
+              await store.testServers([row.id]);
+            case 'download':
+              await store.testDownload([row.id]);
+            case 'edit':
+              await showServerEditor(context, store, server);
+            case 'duplicate':
+              await store.duplicateServer(row.id);
+            case 'copy':
+              final link = await store.exportServer(row.id);
+              if (link != null && link.isNotEmpty) {
+                await copySensitive(link);
+                if (mounted) {
+                  _showToast(tr(context, 'Link copied for 60 seconds',
+                      'پیوند برای ۶۰ ثانیه کپی شد'));
+                }
+              }
+            case 'remove':
+              await removeWithUndo(context, store, row.id);
+          }
+        });
+  }
+
+  Widget _testMenu(List<_Server> rows) {
     final ids = rows.map((s) => s.id).toList();
     return ServerTestMenu(
-      compact: compact,
       color: AppColors.primary,
       count: ids.length,
       onDelay: () => store.testServers(ids),
       onDownload: () => store.testDownload(ids),
-      onStop: !compact && store.testingServers.isNotEmpty
-          ? store.cancelTests
-          : null,
+      onStop: store.testingServers.isNotEmpty ? store.cancelTests : null,
     );
   }
 
@@ -397,12 +532,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<_Server> _visibleServers() {
     final q = _searchQuery;
     final subId = _effectiveSubId;
-    return _servers.where((s) {
-      final inSub = subId == null || s.subscriptionId == subId;
-      final matches =
-          q.isEmpty || s.name.toLowerCase().contains(q.toLowerCase());
-      return inSub && matches;
-    }).toList();
+    final visible = store.applyServerView(
+        store.servers
+            .where((s) =>
+                !s.isInfoEntry && (subId == null || s.subscriptionId == subId))
+            .toList(),
+        query: q);
+    return visible.map(_row).toList();
   }
 
   Subscription? _selectedSubscription() {
@@ -424,19 +560,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   double _usageFraction(Subscription? sub) {
+    if (store.private) return 0;
     final s = sub ??
         store.subscriptions.where((x) => x.enabled).firstOrNull ??
         (store.subscriptions.isEmpty ? null : store.subscriptions.first);
     return s?.traffic.usedFraction ?? 0;
   }
 
-  static String _relative(DateTime? at) {
-    if (at == null) return 'never';
+  String _relative(DateTime? at) {
+    if (at == null) return tr(context, 'never', 'هرگز');
     final d = DateTime.now().difference(at);
-    if (d.inMinutes < 1) return 'just now';
-    if (d.inHours < 1) return '${d.inMinutes}m ago';
-    if (d.inDays < 1) return '${d.inHours}h ago';
-    return '${d.inDays}d ago';
+    if (d.inMinutes < 1) return tr(context, 'just now', 'همین حالا');
+    if (d.inHours < 1) {
+      return tr(context, '${d.inMinutes}m ago', '${d.inMinutes} دقیقه پیش');
+    }
+    if (d.inDays < 1) {
+      return tr(context, '${d.inHours}h ago', '${d.inHours} ساعت پیش');
+    }
+    return tr(context, '${d.inDays}d ago', '${d.inDays} روز پیش');
   }
 
   bool _isActiveRow(_Server s) =>
@@ -445,11 +586,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final hintText = _toggling || store.connectionState == ConnectionStates.unknown
+    final hintText = _toggling ||
+            store.connectionState == ConnectionStates.unknown
         ? _pendingStatus
         : _isConnected
-            ? '${l10n.statusConnected} · tap dial to disconnect'
-            : '${l10n.statusDisconnected} · tap dial to connect';
+            ? '${l10n.statusConnected} · ${tr(context, 'tap dial to disconnect', 'برای قطع اتصال ضربه بزنید')}'
+            : '${l10n.statusDisconnected} · ${tr(context, 'tap dial to connect', 'برای اتصال ضربه بزنید')}';
     final hintColor = _toggling
         ? (_isConnected ? AppColors.tertiary : AppColors.onSurfaceVariant)
         : _isConnected
@@ -585,7 +727,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         children: [
           Semantics(
             button: true,
-            label: 'Settings menu',
+            label: tr(context, 'Settings menu', 'منوی تنظیمات'),
             child: Pressable(
               scale: 0.95,
               onTap: () => setState(() {
@@ -593,7 +735,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 _settingsOpen = !_settingsOpen;
               }),
               child: (context, hovered, pressed) => AnimatedContainer(
-                duration: AppMotion.stateChange,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : AppMotion.stateChange,
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
@@ -619,7 +763,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           AnimatedContainer(
-            duration: AppMotion.stateChange,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : AppMotion.stateChange,
             curve: AppMotion.stateChangeCurve,
             padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md,
@@ -666,7 +812,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
           Semantics(
             button: true,
-            label: 'Add subscription or import',
+            label: tr(context, 'Add subscription or import',
+                'افزودن اشتراک یا وارد کردن'),
             child: Pressable(
               scale: 0.95,
               onTap: () => setState(() {
@@ -674,7 +821,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 _addOpen = !_addOpen;
               }),
               child: (context, hovered, pressed) => AnimatedContainer(
-                duration: AppMotion.stateChange,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : AppMotion.stateChange,
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
@@ -718,7 +867,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _popoverLink(
               icon: Icons.tune,
               iconColor: AppColors.primary,
-              label: 'Routing & Settings',
+              label: tr(context, 'Routing & Settings', 'مسیریابی و تنظیمات'),
               onTap: () {
                 setState(() => _settingsOpen = false);
                 Navigator.of(context).pushNamed('/settings');
@@ -726,9 +875,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const CardDivider(),
             _popoverLink(
+              icon: Icons.insights,
+              iconColor: AppColors.primary,
+              label: tr(context, 'Tools & insights', 'ابزارها و آمار'),
+              onTap: () {
+                setState(() => _settingsOpen = false);
+                openTools(context, store);
+              },
+            ),
+            const CardDivider(),
+            _popoverLink(
               icon: Icons.system_update,
               iconColor: AppColors.tertiary,
-              label: 'Updates',
+              label: tr(context, 'Updates', 'به‌روزرسانی‌ها'),
               trailing: Text(
                 _versionLabel,
                 style: AppText.monoSm(AppColors.onSurfaceVariant),
@@ -756,35 +915,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _popoverItem(
               Icons.link,
               AppColors.primary,
-              'Subscription URL',
+              tr(context, 'Subscription URL', 'نشانی اشتراک'),
               () => _onAddAction('url'),
             ),
             const CardDivider(),
             _popoverItem(
               Icons.content_paste,
               AppColors.secondary,
-              'Paste from clipboard',
+              tr(context, 'Paste from clipboard', 'چسباندن از کلیپ‌بورد'),
               () => _onAddAction('clipboard'),
             ),
             const CardDivider(),
             _popoverItem(
               Icons.qr_code_scanner,
               AppColors.tertiary,
-              'Scan QR code',
+              tr(context, 'Scan QR code', 'اسکن کد QR'),
               () => _onAddAction('qr'),
             ),
             const CardDivider(),
             _popoverItem(
               Icons.edit_note,
               AppColors.onSurfaceVariant,
-              'Manual input',
+              tr(context, 'Manual input', 'ورود دستی'),
               () => _onAddAction('manual'),
             ),
             const CardDivider(),
             _popoverItem(
               Icons.data_object,
               AppColors.onSurfaceVariant,
-              'Copy JSON',
+              tr(context, 'Copy JSON', 'کپی پیکربندی'),
               () => _onAddAction('json'),
             ),
           ],
@@ -826,7 +985,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       onTap: onTap,
       scale: 1,
       child: (context, hovered, pressed) => AnimatedContainer(
-        duration: AppMotion.stateChange,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : AppMotion.stateChange,
         color: hovered ? AppColors.surfaceContainerHigh : Colors.transparent,
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.md,
@@ -867,13 +1028,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _buildUpdateBanner(),
           Semantics(
             container: true,
-            label: 'Connection control',
+            label: tr(context, 'Connection control', 'کنترل اتصال'),
             child: _buildHero(hintText, hintColor),
           ),
           const SizedBox(height: AppSpacing.md),
           Semantics(
             container: true,
-            label: 'Subscriptions and servers',
+            label:
+                tr(context, 'Subscriptions and servers', 'اشتراک‌ها و سرورها'),
             child: EntranceSection(
                 delay: const Duration(milliseconds: 60), child: _buildPanel()),
           ),
@@ -967,9 +1129,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 alignment: Alignment.center,
                 clipBehavior: Clip.none,
                 children: [
-                  if (pulseVisible) _PulseRing(color: pulseColor),
+                  if (pulseVisible && !MediaQuery.disableAnimationsOf(context))
+                    _PulseRing(color: pulseColor),
                   AnimatedContainer(
-                    duration: AppMotion.stateChange,
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : AppMotion.stateChange,
                     curve: AppMotion.stateChangeCurve,
                     width: 176,
                     height: 176,
@@ -982,14 +1147,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               : AppColors.outlineVariant),
                     ),
                     alignment: Alignment.center,
-                    child: VpnRobot(
-                        state: _robotState,
-                        pointer: _pointer,
-                        hovered: hovered,
-                        pressed: pressed),
+                    child: store.insights.flag('hideRobot')
+                        ? const Icon(Icons.power_settings_new, size: 64)
+                        : VpnRobot(
+                            state: _robotState,
+                            failed: store.lastError != null,
+                            pointer: _pointer,
+                            hovered: hovered,
+                            pressed: pressed),
                   ),
                   Positioned.fill(
-                    child: DialFeedback(busy: _toggling, connected: _isConnected),
+                    child:
+                        DialFeedback(busy: _toggling, connected: _isConnected),
                   ),
                 ],
               ),
@@ -1057,7 +1226,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   style: AppText.monoMd(color)
                       .copyWith(fontFeatures: AppText.tabularNums)),
             ),
-            Text(label, style: AppText.labelSm(AppColors.onSurfaceVariant)),
+            Text(localized(context, label),
+                style: AppText.labelSm(AppColors.onSurfaceVariant)),
           ],
         ),
       ),
@@ -1133,14 +1303,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   ),
                                   alignment: Alignment.center,
                                   child: Text(
-                                    selSub == null
-                                        ? 'A'
-                                        : (selSub.name.trim().isEmpty
-                                            ? '?'
-                                            : selSub.name
-                                                .trim()
-                                                .characters
-                                                .first),
+                                    store.private
+                                        ? '•'
+                                        : selSub == null
+                                            ? 'A'
+                                            : (selSub.name.trim().isEmpty
+                                                ? '?'
+                                                : selSub.name
+                                                    .trim()
+                                                    .characters
+                                                    .first),
                                     style: spaceGroteskLabelLg(
                                       AppColors.primary,
                                     ),
@@ -1156,7 +1328,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         children: [
                                           Flexible(
                                             child: Text(
-                                              selSub?.name ?? 'All servers',
+                                              store.private
+                                                  ? '••••'
+                                                  : selSub?.name ??
+                                                      tr(context, 'All servers',
+                                                          'همه سرورها'),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: AppText.titleMd(
@@ -1185,8 +1361,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       ),
                                       Text(
                                         selSub == null
-                                            ? '${_servers.length} servers'
-                                            : 'Updated ${_relative(selSub.lastUpdate)}',
+                                            ? '$_serverCount ${tr(context, 'servers', 'سرور')}'
+                                            : '${tr(context, 'Updated', 'به‌روزرسانی')} ${_relative(selSub.lastUpdate)}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: AppText.monoSm(
@@ -1207,7 +1383,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           children: [
                             _smallCircleButton(
                               spinning: store.updatingSubs.isNotEmpty,
-                              semanticLabel: 'Update all subscriptions',
+                              semanticLabel: tr(
+                                  context,
+                                  'Update all subscriptions',
+                                  'به‌روزرسانی همه اشتراک‌ها'),
                               icon: Icons.sync,
                               iconColor: AppColors.onSurfaceVariant,
                               onTap: _syncSubscriptions,
@@ -1233,27 +1412,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           children: [
                             _subOption(
                               selected: _effectiveSubId == null,
-                              name: 'All servers',
-                              meta: '${_servers.length} servers',
+                              name: tr(context, 'All servers', 'همه سرورها'),
+                              meta:
+                                  '$_serverCount ${tr(context, 'servers', 'سرور')}',
                               usage: '',
                               usageColor: AppColors.primary,
-                              onTap: () =>
-                                  _selectSubscription(null, 'All servers'),
+                              onTap: () => _selectSubscription(null,
+                                  tr(context, 'All servers', 'همه سرورها')),
                             ),
                             for (final sub in store.subscriptions) ...[
                               const SizedBox(height: AppSpacing.xs),
                               _subOption(
+                                subscription: sub,
                                 selected: _selectedSubId == sub.id,
-                                name: sub.name,
-                                meta: sub.serverCount == 0
-                                    ? 'No servers yet'
-                                    : '${sub.serverCount} servers · updated ${_relative(sub.lastUpdate)}',
-                                usage: _usageOf(sub),
+                                name: store.private ? '••••' : sub.name,
+                                meta: store.private
+                                    ? ''
+                                    : sub.serverCount == 0
+                                        ? tr(context, 'No servers yet',
+                                            'هنوز سروری نیست')
+                                        : '${sub.serverCount} ${tr(context, 'servers · updated', 'سرور · به‌روزرسانی')} ${_relative(sub.lastUpdate)}',
+                                usage: store.private ? '' : _usageOf(sub),
                                 usageColor: sub.traffic.hasLimit
                                     ? AppColors.primary
                                     : AppColors.tertiary,
-                                onTap: () =>
-                                    _selectSubscription(sub.id, sub.name),
+                                onTap: () => _selectSubscription(
+                                    sub.id, store.private ? '••••' : sub.name),
                               ),
                             ],
                             if (store.subscriptions.isEmpty)
@@ -1307,9 +1491,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                         const SizedBox(width: AppSpacing.sm),
                         Text(
-                          selSub == null
-                              ? '${_servers.length} servers'
-                              : '${_usageOf(selSub)}${selSub.traffic.expiryLong().isNotEmpty ? ' · ${selSub.traffic.expiryLong()}' : ''}',
+                          store.private
+                              ? '••••'
+                              : selSub == null
+                                  ? '$_serverCount ${tr(context, 'servers', 'سرور')}'
+                                  : [
+                                      _usageOf(selSub),
+                                      if (selSub.traffic
+                                          .expiryLong()
+                                          .isNotEmpty)
+                                        tr(
+                                            context,
+                                            selSub.traffic.expiryLong(),
+                                            selSub.traffic
+                                                .expiryLabel()
+                                                .replaceFirst(
+                                                    'Expires', 'انقضا'))
+                                    ].join(' · '),
                           style: AppText.monoSm(AppColors.onSurfaceVariant)
                               .copyWith(fontFeatures: AppText.tabularNums),
                         ),
@@ -1320,9 +1518,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       padding: const EdgeInsets.only(top: AppSpacing.xs),
                       child: Row(
                         children: [
+                          ServerOrder(store, compact: true),
+                          PopupMenuButton<String>(
+                              tooltip: tr(context, 'Filter', 'فیلتر'),
+                              icon: Icon(Icons.filter_list,
+                                  color: store.serverFilter == 'all'
+                                      ? AppColors.onSurfaceVariant
+                                      : AppColors.primary),
+                              onSelected: store.setServerFilter,
+                              itemBuilder: (_) => [
+                                    for (final f in [
+                                      'all',
+                                      'healthy',
+                                      'favorites',
+                                      'fastest',
+                                      'recent'
+                                    ])
+                                      CheckedPopupMenuItem(
+                                          value: f,
+                                          checked: store.serverFilter == f,
+                                          child: Text(localized(context, f)))
+                                  ]),
                           Expanded(
                             child: StitchSearchField(
-                              hint: 'Search servers',
+                              hint:
+                                  tr(context, 'Search servers', 'جستجوی سرور'),
                               onChanged: (v) => setState(
                                 () => _searchQuery = v.trim().toLowerCase(),
                               ),
@@ -1350,7 +1570,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           Padding(
                             padding: const EdgeInsets.all(AppSpacing.md),
                             child: Text(
-                              'No servers yet — add a subscription to get started',
+                              _searchQuery.isNotEmpty
+                                  ? tr(context, 'No search results',
+                                      'بدون نتیجه')
+                                  : store.serverFilter != 'all'
+                                      ? tr(
+                                          context,
+                                          'No matches · Change filter or run a delay test',
+                                          'فیلتر را تغییر دهید یا تأخیر را بسنجید')
+                                      : tr(
+                                          context,
+                                          'No servers yet — add a subscription to get started',
+                                          'برای شروع اشتراک اضافه کنید'),
                               style: AppText.monoSm(AppColors.onSurfaceVariant),
                             ),
                           ),
@@ -1383,6 +1614,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _subOption({
+    Subscription? subscription,
     required bool selected,
     required String name,
     required String meta,
@@ -1394,7 +1626,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       scale: 1,
       onTap: onTap,
       child: (context, hovered, pressed) => AnimatedContainer(
-        duration: AppMotion.stateChange,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : AppMotion.stateChange,
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.sm,
           vertical: AppSpacing.xs,
@@ -1415,18 +1649,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Column(
+            Expanded(
+                child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name, style: AppText.labelLg(AppColors.onSurface)),
-                Text(meta, style: AppText.monoSm(AppColors.onSurfaceVariant)),
+                Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.labelLg(AppColors.onSurface)),
+                Text(meta,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.monoSm(AppColors.onSurfaceVariant)),
               ],
-            ),
-            Text(
-              usage,
-              style: AppText.monoSm(usageColor)
-                  .copyWith(fontFeatures: AppText.tabularNums),
-            ),
+            )),
+            if (usage.isNotEmpty)
+              Flexible(
+                  child: Text(
+                usage,
+                style: AppText.monoSm(usageColor)
+                    .copyWith(fontFeatures: AppText.tabularNums),
+              )),
+            if (subscription != null)
+              PopupMenuButton<String>(
+                  tooltip: tr(context, 'Subscription actions', 'عملیات اشتراک'),
+                  icon: const Icon(Icons.more_horiz),
+                  onSelected: (v) => v == 'refresh'
+                      ? store.updateSubscriptions(subscription.id)
+                      : subscriptionMenu(context, store, subscription, v),
+                  itemBuilder: (_) => [
+                        PopupMenuItem(
+                            value: 'refresh',
+                            child: Text(localized(context, 'Refresh'))),
+                        PopupMenuItem(
+                            value: 'edit',
+                            child: Text(tr(context, 'Edit subscription',
+                                'ویرایش اشتراک'))),
+                        PopupMenuItem(
+                            value: 'delete',
+                            child: Text(localized(context, 'Delete'))),
+                      ]),
           ],
         ),
       ),
@@ -1447,7 +1709,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         scale: 0.95,
         onTap: onTap,
         child: (context, hovered, pressed) => AnimatedContainer(
-          duration: AppMotion.stateChange,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : AppMotion.stateChange,
           width: 32,
           height: 32,
           decoration: BoxDecoration(
@@ -1521,10 +1785,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ],
                       ),
                       if (store.testingServers.contains(s.id))
-                        Text(store.testingDownload ? 'Downloading…' : 'Testing delay…',
+                        Text(
+                            store.testingDownload
+                                ? tr(context, 'Downloading…', 'در حال دانلود…')
+                                : tr(
+                                    context, 'Testing delay…', 'آزمایش تأخیر…'),
                             style: AppText.monoSm(AppColors.primary))
                       else if (s.downloadLabel.isNotEmpty)
-                        Text(s.downloadLabel, style: AppText.monoSm(AppColors.tertiary)),
+                        Text(s.downloadLabel,
+                            style: AppText.monoSm(AppColors.tertiary)),
                       Text(
                         s.detail,
                         maxLines: 1,
@@ -1551,17 +1820,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   color: AppColors.error.withValues(alpha: 0.4),
                 ),
               ),
-              child: Text('Offline', style: AppText.monoSm(AppColors.error)),
+              child: Text(localized(context, 'Offline'),
+                  style: AppText.monoSm(AppColors.error)),
             )
           else
             Row(
               children: [
                 FlipStat(
-                  '${s.ms} ms',
+                  s.status == _ServerStatus.untested
+                      ? tr(context, 'Untested', 'آزمایش نشده')
+                      : '${s.ms} ms',
                   style: AppText.monoSm(
-                    s.status == _ServerStatus.degraded
-                        ? AppColors.secondary
-                        : AppColors.tertiary,
+                    s.status == _ServerStatus.untested
+                        ? AppColors.onSurfaceVariant
+                        : s.status == _ServerStatus.degraded
+                            ? AppColors.secondary
+                            : AppColors.tertiary,
                   ).copyWith(fontFeatures: AppText.tabularNums),
                 ),
                 const SizedBox(width: AppSpacing.xs),
@@ -1574,7 +1848,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ],
             ),
-          _testMenu([s], compact: true),
+          _serverActions(s),
         ],
       ),
     );
@@ -1591,7 +1865,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _selectServer(s);
       },
       child: (context, hovered, pressed) => AnimatedContainer(
-        duration: AppMotion.stateChange,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : AppMotion.stateChange,
         color:
             hovered ? AppColors.surfaceContainer.withValues(alpha: 0.6) : null,
         child: content,
@@ -1806,7 +2082,9 @@ class _ImportDialog extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(title, style: AppText.headlineMd(AppColors.onSurface)),
+              Flexible(
+                  child: Text(title,
+                      style: AppText.headlineMd(AppColors.onSurface))),
               CircleIconButton(
                 icon: Icons.close,
                 size: 32,
@@ -1816,7 +2094,7 @@ class _ImportDialog extends StatelessWidget {
                 borderAlpha: 0,
                 hoverBorderPrimary: false,
                 onTap: onClose,
-                semanticLabel: 'Close dialog',
+                semanticLabel: tr(context, 'Close dialog', 'بستن پنجره'),
               ),
             ],
           ),
@@ -1824,6 +2102,10 @@ class _ImportDialog extends StatelessWidget {
           TextField(
             controller: controller,
             keyboardType: TextInputType.url,
+            textDirection: TextDirection.ltr,
+            enableSuggestions: false,
+            autocorrect: false,
+            enableIMEPersonalizedLearning: false,
             style: AppText.bodyMd(AppColors.onSurface),
             cursorColor: AppColors.primary,
             decoration: InputDecoration(
@@ -1871,7 +2153,7 @@ class _ImportDialog extends StatelessWidget {
                     borderRadius: AppRadius.fullAll,
                   ),
                   child: Text(
-                    'Cancel',
+                    localized(context, 'Cancel'),
                     style: AppText.labelLg(AppColors.onSurface),
                   ),
                 ),
@@ -1890,7 +2172,7 @@ class _ImportDialog extends StatelessWidget {
                     borderRadius: AppRadius.fullAll,
                   ),
                   child: Text(
-                    'Import',
+                    localized(context, 'Import'),
                     style: AppText.labelLg(AppColors.onPrimaryContainer),
                   ),
                 ),
@@ -1914,17 +2196,57 @@ class _QrScannerPage extends StatefulWidget {
 
 class _QrScannerPageState extends State<_QrScannerPage> {
   bool _handled = false;
+  final scanner = MobileScannerController();
+  @override
+  void dispose() {
+    scanner.dispose();
+    super.dispose();
+  }
+
+  Future<void> gallery() async {
+    try {
+      final path = (await FilePicker.platform.pickFiles(type: FileType.image))
+          ?.files
+          .single
+          .path;
+      if (path == null || !mounted || _handled) return;
+      final result = await scanner.analyzeImage(path);
+      final code = result?.barcodes
+          .map((b) => b.rawValue)
+          .whereType<String>()
+          .where((v) => v.isNotEmpty)
+          .firstOrNull;
+      if (!mounted || _handled) return;
+      if (code != null) {
+        _handled = true;
+        Navigator.pop(context, code);
+        return;
+      }
+    } catch (_) {}
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr(context, 'Could not read a QR code from this image.',
+              'خواندن کد QR از تصویر ممکن نشد.'))));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
-        title: const Text('Scan QR code'),
+        title: Text(tr(context, 'Scan QR code', 'اسکن کد QR')),
+        actions: [
+          IconButton(
+              tooltip: tr(context, 'Choose image', 'انتخاب تصویر'),
+              onPressed: gallery,
+              icon: const Icon(Icons.photo_library_outlined))
+        ],
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
       ),
       body: MobileScanner(
+        controller: scanner,
         onDetect: (capture) {
           if (_handled) return;
           final code = capture.barcodes

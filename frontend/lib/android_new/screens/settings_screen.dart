@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/l10n_ext.dart';
+import '../../l10n/labels.dart';
+import '../../widgets/server_order.dart' show tr;
 import '../../models/connection_state.dart';
 import '../../models/settings.dart';
 import '../../models/stats.dart' show LogEntry;
@@ -383,7 +385,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Reconnect on drop',
+                                          localized(
+                                              context, 'Reconnect on drop'),
                                           style: AppText.titleMd(
                                             AppColors.onSurface,
                                           ),
@@ -439,13 +442,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Notifications',
+                                          localized(context, 'Notifications'),
                                           style: AppText.titleMd(
                                             AppColors.onSurface,
                                           ),
                                         ),
                                         Text(
-                                          'Status changes: connected, disconnected, failover',
+                                          localized(context,
+                                              'Status changes: connected, disconnected, failover'),
                                           style: AppText.bodySm(
                                             AppColors.onSurfaceVariant,
                                           ),
@@ -476,7 +480,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     Text(
-                                      "While connected, no app can bypass the VPN. Blocking connections without VPN is an Android setting; Connective can't enable it.",
+                                      localized(context,
+                                          'For full coverage, choose Global, Proxy-aware DNS and Split tunneling Off. Reconnect after changes. To block traffic if the VPN stops, enable Always-on VPN and Block connections without VPN in Android settings.'),
                                       style: AppText.bodySm(
                                         AppColors.onSurfaceVariant,
                                       ),
@@ -510,7 +515,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ),
                                         ),
                                         child: Text(
-                                          'Open Android VPN settings',
+                                          localized(context,
+                                              'Open Android VPN settings'),
                                           style: AppText.labelLg(
                                             AppColors.onSurface,
                                           ),
@@ -595,15 +601,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        '${_splitMode == _SplitMode.bypass ? 'Bypassing' : 'VPN only for'} ${selectedNames.length} ${selectedNames.length == 1 ? 'app' : 'apps'}',
+                                        tr(
+                                            context,
+                                            '${_splitMode == _SplitMode.bypass ? 'Bypassing' : 'VPN only for'} ${selectedNames.length} ${selectedNames.length == 1 ? 'app' : 'apps'}',
+                                            '${_splitMode == _SplitMode.bypass ? 'اتصال مستقیم برای' : 'VPN فقط برای'} ${selectedNames.length} برنامه'),
                                         style: AppText.labelLg(
                                           AppColors.onSurface,
                                         ),
                                       ),
                                       Text(
                                         selectedNames.isEmpty
-                                            ? 'No apps selected'
-                                            : selectedNames.join(', '),
+                                            ? localized(
+                                                context, 'No apps selected')
+                                            : store.private
+                                                ? '••••'
+                                                : selectedNames.join(', '),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: AppText.monoSm(
@@ -628,7 +640,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       borderRadius: AppRadius.fullAll,
                                     ),
                                     child: Text(
-                                      'Choose apps',
+                                      localized(context, 'Choose apps'),
                                       style: AppText.labelSm(
                                         AppColors.onPrimaryContainer,
                                       ),
@@ -671,7 +683,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ),
                                         ),
                                         Text(
-                                          '1280–9000 · default 1500',
+                                          localized(context,
+                                              '1280–9000 · default 1500'),
                                           style: AppText.monoSm(
                                             AppColors.onSurfaceVariant,
                                           ).copyWith(
@@ -770,7 +783,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 child: Row(
                                   children: [
                                     Text(
-                                      'Presets',
+                                      localized(context, 'Presets'),
                                       style: AppText.labelSm(
                                         AppColors.onSurfaceVariant,
                                       ),
@@ -815,7 +828,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                               Flexible(
                                 child: Text(
-                                  'Live · ${_filteredLogs().length} entries',
+                                  tr(
+                                      context,
+                                      'Live · ${_filteredLogs().length} entries',
+                                      'زنده · ${_filteredLogs().length} مورد'),
                                   textAlign: TextAlign.end,
                                   overflow: TextOverflow.ellipsis,
                                   style: AppText.monoSm(AppColors.tertiary),
@@ -834,7 +850,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _buildLogHeader(),
                               const SizedBox(height: AppSpacing.sm),
                               Text(
-                                'Secrets are redacted before they reach this view.',
+                                localized(context,
+                                    'Secrets are redacted before they reach this view.'),
                                 style: AppText.bodySm(
                                   AppColors.onSurfaceVariant,
                                 ),
@@ -868,7 +885,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 const SizedBox(width: AppSpacing.xs),
                                 Text(
-                                  'Session logs',
+                                  localized(context, 'Session logs'),
                                   style: AppText.labelLg(
                                     hovered
                                         ? AppColors.onSurface
@@ -952,7 +969,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                'Updates & Check for updates',
+                                                localized(context,
+                                                    'Updates & Check for updates'),
                                                 style: AppText.titleMd(
                                                   AppColors.onSurface,
                                                 ),
@@ -1216,7 +1234,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
               child: Text(
-                'No log entries yet',
+                localized(context, 'No log entries yet'),
                 style: AppText.monoSm(AppColors.onSurfaceVariant),
               ),
             ),

@@ -86,7 +86,8 @@ type AndroidOptions struct {
 	RuleSetDir string
 	// Split records the Android per-app selection for auditability.
 	// It is enforced natively, never rendered into route rules.
-	Split AndroidSplit
+	Split       AndroidSplit
+	DomainRules []string
 }
 
 // DefaultAndroidOptions returns standard Android options.
@@ -126,7 +127,7 @@ func GenerateAndroid(s *servers.Server, opts AndroidOptions) ([]byte, error) {
 	applyServerPin(outbound, opts, s)
 	cfg := androidBase(opts)
 	cfg["outbounds"] = append([]any{outbound}, systemOutbounds()...)
-	cfg["route"] = androidRouteConfig(opts.Mode, "proxy", opts.RuleSetDir, opts.DNSMode)
+	cfg["route"] = androidRouteConfig(opts.Mode, "proxy", opts.RuleSetDir, opts.DNSMode, opts.DomainRules...)
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
@@ -277,11 +278,12 @@ func cleanAndroidPackages(in []string) []string {
 // desktop posture. Iran Direct adds the geoip-ir/geosite-ir direct
 // rules after the DNS hijack (destination-based, so per-app VPN
 // membership above still decides who enters the TUN at all).
-func androidRouteConfig(mode Mode, final string, ruleSetDir string, dnsMode string) map[string]any {
+func androidRouteConfig(mode Mode, final string, ruleSetDir string, dnsMode string, domains ...string) map[string]any {
 	rules := []any{
 		map[string]any{"action": "sniff"},
 		map[string]any{"protocol": "dns", "action": "hijack-dns"},
 	}
+	rules = withDomains(rules, domains)
 	if mode == ModeIranDirect {
 		rules = append(rules,
 			map[string]any{"ip_cidr": []string{"178.22.122.100/32", "185.51.200.2/32"}, "action": "route", "outbound": "direct"},

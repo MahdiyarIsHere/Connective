@@ -7,6 +7,9 @@ import '../theme/connective_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/honey.dart' show HoneyDialog;
 import 'server_row.dart';
+import 'undo_delete.dart';
+import '../l10n/labels.dart';
+import '../widgets/server_order.dart' show tr;
 
 /// Header row shared by the management cards and the Dashboard group
 /// card: avatar + name + server count + quota + expiry, with refresh,
@@ -172,7 +175,8 @@ class _SubscriptionHeaderState extends State<SubscriptionHeader> {
                   position: PopupMenuPosition.under,
                   itemBuilder: (context) => [
                     _menuItem(t, 'test', 'Real delay test'),
-                    _menuItem(t, 'download', 'Download speed test · 10 MB per server'),
+                    _menuItem(t, 'download',
+                        'Download speed test · 10 MB per server'),
                     _menuItem(t, 'edit', 'Edit subscription'),
                     _menuItem(t, 'delete', 'Delete subscription'),
                   ],
@@ -502,7 +506,8 @@ Future<void> subscriptionMenu(
     BuildContext context, AppStore store, Subscription sub, String v) async {
   switch (v) {
     case 'download':
-      await store.testDownload(store.serversOf(sub.id).map((s) => s.id).toList());
+      await store
+          .testDownload(store.serversOf(sub.id).map((s) => s.id).toList());
       break;
     case 'test':
       await store
@@ -517,30 +522,36 @@ Future<void> subscriptionMenu(
       final ok = await showConnectiveDialog<bool>(
             context: context,
             builder: (c) => HoneyDialog(
-              title: 'Delete subscription?',
-              subtitle: 'Every server it brought in goes with it',
+              title: localized(c, 'Delete subscription?'),
+              subtitle: localized(c, 'Every server it brought in goes with it'),
               icon: Icons.delete_outline_rounded,
               width: ConnectiveTheme.dialogWidth,
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(c, false),
-                    child: const Text('Cancel')),
+                    child: Text(localized(c, 'Cancel'))),
                 FilledButton(
                     onPressed: () => Navigator.pop(c, true),
                     style: FilledButton.styleFrom(
                       backgroundColor: ConnectiveTheme.of(c).danger,
                       foregroundColor: ConnectiveTheme.of(c).onAccent,
                     ),
-                    child: const Text('Delete')),
+                    child: Text(localized(c, 'Delete'))),
               ],
-              child: Text('"${sub.name}" and its servers will be removed.',
+              child: Text(
+                  tr(
+                      c,
+                      '"${store.private ? '••••' : sub.name}" and its servers will be removed.',
+                      'اشتراک «${store.private ? '••••' : sub.name}» و سرورهای آن حذف می‌شوند.'),
                   style: ConnectiveTheme.of(c).body.copyWith(
                       height: ConnectiveTheme.lineHeightRelaxed,
                       color: ConnectiveTheme.of(c).textSecondary)),
             ),
           ) ??
           false;
-      if (ok) await store.removeSubscription(sub.id);
+      if (ok && context.mounted) {
+        await removeWithUndo(context, store, sub.id, subscription: true);
+      }
       break;
   }
 }
@@ -621,7 +632,8 @@ Future<void> showSubscriptionDialog(
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(ConnectiveTheme.rXl),
-                child: Column(
+                child: SingleChildScrollView(
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -652,7 +664,11 @@ Future<void> showSubscriptionDialog(
                           const SizedBox(width: ConnectiveTheme.s12),
                           Expanded(
                             child: Text(
-                              isNew ? 'Add subscription' : 'Edit subscription',
+                              localized(
+                                  c,
+                                  isNew
+                                      ? 'Add subscription'
+                                      : 'Edit subscription'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: t.body.copyWith(
@@ -664,7 +680,7 @@ Future<void> showSubscriptionDialog(
                           ),
                           CIconButton(
                             icon: Icons.close_rounded,
-                            tooltip: 'Close',
+                            tooltip: localized(c, 'Close'),
                             onPressed: () => Navigator.pop(c),
                           ),
                         ],
@@ -678,16 +694,17 @@ Future<void> showSubscriptionDialog(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           CField(
-                            label: 'Name',
-                            inputLabel: 'Name',
+                            label: localized(c, 'Name'),
+                            inputLabel: localized(c, 'Name'),
                             controller: name,
-                            hint: 'e.g. Germany Servers',
+                            hint: localized(c, 'e.g. Germany Servers'),
                             onChanged: (_) => setState(() {}),
                           ),
                           const SizedBox(height: ConnectiveTheme.s16),
                           CField(
-                            label: 'Subscription URL',
-                            inputLabel: 'Subscription URL (https://…)',
+                            label: localized(c, 'Subscription URL'),
+                            inputLabel:
+                                localized(c, 'Subscription URL (https://…)'),
                             controller: url,
                             hint: 'https://…',
                             keyboardType: TextInputType.url,
@@ -702,10 +719,12 @@ Future<void> showSubscriptionDialog(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Text('Enabled', style: t.rowTitle),
+                                    Text(localized(c, 'Enabled'),
+                                        style: t.rowTitle),
                                     const SizedBox(height: ConnectiveTheme.s2),
                                     Text(
-                                      'Disabled subscriptions are skipped on update',
+                                      localized(c,
+                                          'Disabled subscriptions are skipped on update'),
                                       style: t.caption.copyWith(
                                         color: t.textSecondary,
                                       ),
@@ -760,7 +779,7 @@ Future<void> showSubscriptionDialog(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
                           CButton(
-                            label: 'Cancel',
+                            label: localized(c, 'Cancel'),
                             variant: CButtonVariant.text,
                             onPressed: () => Navigator.pop(c),
                           ),
@@ -774,7 +793,7 @@ Future<void> showSubscriptionDialog(
                       ),
                     ),
                   ],
-                ),
+                )),
               ),
             ),
           ),

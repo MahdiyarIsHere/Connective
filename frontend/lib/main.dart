@@ -31,6 +31,8 @@ import 'services/notifier.dart';
 import 'state/app_store.dart';
 import 'theme/connective_theme.dart';
 import 'widgets/common.dart';
+import 'widgets/app_preferences.dart';
+import 'widgets/desktop_commands.dart';
 
 /// Connective entrypoint. The UI owns presentation only; all networking
 /// truth comes from connectived over IPC (docs/IPC_CONTRACT.md) on
@@ -48,6 +50,7 @@ Future<void> main() async {
   await Notifier.init();
   await _initDesktop(store);
   await _bootBackend(store);
+  await store.startInsights();
   runApp(ConnectiveApp(store: store, launcher: _launcher));
 }
 
@@ -82,18 +85,23 @@ Future<void> _bootAndroid() async {
     debug.error('Flutter', 'boot failed: $e');
     store.lastError = 'Could not reach the VPN service. Restart the app. ($e)';
   }
+  await store.startInsights();
   runApp(ConnectiveAndroidApp(store: store, bridge: bridge, debug: debug));
 }
 
 Future<void> _bootBackend(AppStore store) async {
   // Start (or attach to) the backend first; the UI cannot work without it.
+  final sock = BackendLauncher.socketPath();
+  store.ensureBackend = () => _launcher.ensure(null);
   final ok = await _launcher.ensure(null);
   if (!ok) {
-    store.lastError =
-        'Backend not found: place connectived next to the app or on PATH.';
+    store.backendStartupFailed(
+        sock,
+        _launcher.startupError ??
+            'Backend not found: place connectived next to the app or on PATH.',
+        retry: _launcher.starting);
     return;
   }
-  final sock = BackendLauncher.socketPath();
   for (var i = 0; i < 10; i++) {
     try {
       await store.boot(sock);
@@ -103,8 +111,8 @@ Future<void> _bootBackend(AppStore store) async {
     }
   }
   // Boot visible without backend; pages show reconnect guidance.
-  store.lastError =
-      'Could not reach connectived. Start the backend and restart.';
+  store.backendStartupFailed(sock, 'Could not reach connectived. Retrying…',
+      retry: true);
 }
 
 /// Desktop integration: window behavior and owned-close. Runs only in
@@ -200,7 +208,6 @@ class ConnectiveApp extends StatefulWidget {
 class _ConnectiveAppState extends State<ConnectiveApp>
     with WindowListener, TrayListener {
   final _index = ValueNotifier<int>(0);
-  bool _authDialogOpen = false;
 
   /// One live adapter shared by all four Stitch pages (each page's own
   /// sidebar/header reads it; navigation switches the mounted page).
@@ -213,6 +220,36 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   /// Alt+F4, Ctrl+Q, SIGTERM/INT/HUP) funnels into [_quit], which runs
   /// exactly once and exits the process.
   bool _closing = false;
+  bool _compact = false;
+  Rect? _normalBounds;
+  bool _wasMaximized = false, _wasPinned = false, _resizing = false;
+  Future<void> _toggleCompact() async {
+    if (_resizing) return;
+    _resizing = true;
+    try {
+      if (_compact) {
+        await windowManager.setAlwaysOnTop(_wasPinned);
+        await windowManager.setMinimumSize(const Size(1180, 720));
+        if (_normalBounds != null) {
+          await windowManager.setBounds(_normalBounds!);
+        }
+        if (_wasMaximized) await windowManager.maximize();
+        if (mounted) setState(() => _compact = false);
+      } else {
+        _wasMaximized = await windowManager.isMaximized();
+        _wasPinned = await windowManager.isAlwaysOnTop();
+        if (_wasMaximized) await windowManager.unmaximize();
+        _normalBounds = await windowManager.getBounds();
+        if (!mounted) return;
+        setState(() => _compact = true);
+        await windowManager.setMinimumSize(const Size(360, 110));
+        await windowManager.setSize(const Size(440, 140));
+        await windowManager.setAlwaysOnTop(true);
+      }
+    } finally {
+      _resizing = false;
+    }
+  }
 
   /// OS signal subscriptions (logout / kill / session teardown). They
   /// route through the same quit routine so the tunnel never outlives
@@ -290,10 +327,6 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     super.dispose();
   }
 
-  /// Shows the session sudo-password popup when the daemon reports a
-  /// privileged operation is blocked on authentication. The popup
-  /// re-asks on a wrong password; on success the pending connect is
-  /// retried automatically.
   String _lastTheme = '';
 
   void _onStoreChanged() {
@@ -306,53 +339,6 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     if (theme != _lastTheme) {
       _lastTheme = theme;
       if (mounted) setState(() {});
-    }
-    if (!widget.store.authRequired || _authDialogOpen) return;
-    _authDialogOpen = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      try {
-        await _showAuthDialog();
-      } catch (_) {
-        // Never let a dialog failure wedge the connect flow: end the
-        // auth prompt visibly instead of hanging on "Connecting".
-        widget.store.dismissAuthPrompt();
-      } finally {
-        _authDialogOpen = false;
-        // A retried operation that fails elevation again sets
-        // authRequired while this dialog is still open (the listener
-        // above drops it because _authDialogOpen was true). Re-check
-        // now that we're closed, or the user is stranded disconnected
-        // with no prompt and no error.
-        if (mounted && widget.store.authRequired) _onStoreChanged();
-      }
-    });
-  }
-
-  Future<void> _showAuthDialog() async {
-    final store = widget.store;
-    final navContext = _navigatorKey.currentContext;
-    if (navContext == null) {
-      // No Navigator yet (dialog requested before the first frame):
-      // fail visibly instead of crashing or hanging.
-      store.dismissAuthPrompt();
-      return;
-    }
-    final ok = await showConnectiveDialog<bool>(
-      context: navContext,
-      builder: (dialogContext) => _AuthDialog(store: store),
-    );
-    if (ok == true) {
-      // Password accepted and cached for the session: retry the exact
-      // operation that asked for elevation (toggles re-evaluate state;
-      // a server switch retries the switch, not a disconnect). With
-      // NO pending retry there is nothing to redo — the old
-      // `?? store.toggleConnection` fallback turned an unrelated
-      // unlock (e.g. a settings save) into a connect/disconnect
-      // toggle against the live tunnel.
-      final retry = store.consumeAuthRetry();
-      if (retry != null) await retry();
-    } else {
-      store.dismissAuthPrompt();
     }
   }
 
@@ -682,47 +668,67 @@ class _ConnectiveAppState extends State<ConnectiveApp>
             store: widget.store, state: _stitchState, onNavigate: selectPage),
         stitch_logs.LogsPage(state: _stitchState, onNavigate: selectPage),
       ];
-      return MaterialApp(
-        navigatorKey: _navigatorKey,
-        title: 'Connective',
-        localizationsDelegates: const [
-          AppLocalizations.delegate,
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        supportedLocales: const [Locale('en'), Locale('fa')],
-        theme: ConnectiveTheme.buildLightTheme(),
-        darkTheme: ConnectiveTheme.buildDarkTheme(),
-        themeMode: _themeMode(widget.store.settings.theme),
-        themeAnimationDuration: ConnectiveMotion.themeSwitch,
-        themeAnimationCurve: ConnectiveMotion.standard,
-        debugShowCheckedModeBanner: false,
-        home: Focus(
-          autofocus: true,
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.keyQ, control: true):
-                  _quit,
-            },
-            child: Stack(
-              children: [
-                Scaffold(
-                  body: ValueListenableBuilder<int>(
-                    valueListenable: _index,
-                    builder: (context, index, child) => DesktopFrame(
-                        currentIndex: index,
-                        state: _stitchState,
-                        onNavigate: selectPage,
-                        child: TabLift(index: index, pages: pages)),
+      return ListenableBuilder(
+          listenable: widget.store.insights,
+          builder: (context, _) => MaterialApp(
+                locale: preferredLocale(widget.store),
+                navigatorKey: _navigatorKey,
+                title: 'Connective',
+                localizationsDelegates: const [
+                  AppLocalizations.delegate,
+                  GlobalMaterialLocalizations.delegate,
+                  GlobalWidgetsLocalizations.delegate,
+                  GlobalCupertinoLocalizations.delegate,
+                ],
+                supportedLocales: const [Locale('en'), Locale('fa')],
+                theme: ConnectiveTheme.buildLightTheme(),
+                darkTheme: ConnectiveTheme.buildDarkTheme(),
+                themeMode: _themeMode(widget.store.settings.theme),
+                themeAnimationDuration: ConnectiveMotion.themeSwitch,
+                themeAnimationCurve: ConnectiveMotion.standard,
+                builder: (context, child) =>
+                    AppPreferences(widget.store, child!),
+                debugShowCheckedModeBanner: false,
+                home: Focus(
+                  autofocus: true,
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.keyK,
+                              control: true):
+                          () => showCommands(
+                              _navigatorKey.currentState!.overlay!.context,
+                              widget.store,
+                              selectPage,
+                              _toggleCompact),
+                      const SingleActivator(LogicalKeyboardKey.keyM,
+                          control: true): _toggleCompact,
+                      const SingleActivator(LogicalKeyboardKey.keyD,
+                          control: true): widget.store.toggleConnection,
+                      const SingleActivator(LogicalKeyboardKey.keyQ,
+                          control: true): _quit,
+                    },
+                    child: Stack(
+                      children: [
+                        Scaffold(
+                          body: _compact
+                              ? CompactPanel(widget.store, _toggleCompact)
+                              : ValueListenableBuilder<int>(
+                                  valueListenable: _index,
+                                  builder: (context, index, child) =>
+                                      DesktopFrame(
+                                          currentIndex: index,
+                                          state: _stitchState,
+                                          onNavigate: selectPage,
+                                          child: TabLift(
+                                              index: index, pages: pages)),
+                                ),
+                        ),
+                        if (_closing) const _ClosingOverlay(),
+                      ],
+                    ),
                   ),
                 ),
-                if (_closing) const _ClosingOverlay(),
-              ],
-            ),
-          ),
-        ),
-      );
+              ));
     }
   }
 }
@@ -760,162 +766,6 @@ class _ClosingOverlay extends StatelessWidget {
     );
   }
 }
-
-/// Session elevation popup: collects the user's sudo password once per
-/// session so the daemon can run privileged helper operations without
-/// per-action system dialogs. A wrong password keeps the dialog open
-/// with an error; Cancel aborts the pending connection.
-class _AuthDialog extends StatefulWidget {
-  final AppStore store;
-  const _AuthDialog({required this.store});
-
-  @override
-  State<_AuthDialog> createState() => _AuthDialogState();
-}
-
-class _AuthDialogState extends State<_AuthDialog> {
-  final _controller = TextEditingController();
-  bool _busy = false;
-  bool _obscure = true;
-  String? _error;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final password = _controller.text;
-    if (password.isEmpty || _busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final ok = await widget.store.provideAuthPassword(password);
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      if (ok) {
-        _controller.clear();
-        Navigator.of(context).pop(true);
-        return;
-      }
-      // Wrong password: clear the field and ask again.
-      _controller.clear();
-      setState(() {
-        _busy = false;
-        _error = 'Incorrect password. Try again.';
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = widget.store.lastError ?? e.toString();
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = ConnectiveTheme.of(context);
-    return Dialog(
-      backgroundColor: ConnectiveTheme.transparent,
-      elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(
-        horizontal: ConnectiveTheme.s24,
-        vertical: ConnectiveTheme.s24,
-      ),
-      child: ConstrainedBox(
-        constraints:
-            const BoxConstraints(maxWidth: ConnectiveTheme.dialogMaxWidth),
-        child: Container(
-          padding: const EdgeInsets.all(ConnectiveTheme.s20),
-          decoration: BoxDecoration(
-            color: t.surface,
-            borderRadius: BorderRadius.circular(ConnectiveTheme.rXl),
-            border:
-                Border.all(color: t.border, width: ConnectiveTheme.borderWidth),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(children: [
-                Expanded(
-                    child: Text(
-                  'Administrator permission',
-                  style: t.body.copyWith(
-                    fontSize: ConnectiveTheme.fs15,
-                    fontWeight: FontWeight.w600,
-                    color: t.textPrimary,
-                  ),
-                )),
-                CloseButton(onPressed: () => Navigator.pop(context, false)),
-              ]),
-              const SizedBox(height: ConnectiveTheme.s4),
-              Text(
-                'A one-time unlock for this session',
-                style: t.caption,
-              ),
-              const SizedBox(height: ConnectiveTheme.s16),
-              Text(
-                'Connective needs administrator rights to manage the VPN '
-                '(TUN device, firewall). Enter your user password — it is '
-                'kept in memory for this session only and never stored.',
-                style: t.caption,
-              ),
-              const SizedBox(height: ConnectiveTheme.s16),
-              TextField(
-                controller: _controller,
-                obscureText: _obscure,
-                enableSuggestions: false,
-                autocorrect: false,
-                autofocus: true,
-                enabled: !_busy,
-                onSubmitted: (_) => _submit(),
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  errorText: _error,
-                  suffixIcon: IconButton(
-                    tooltip: _obscure ? 'Show password' : 'Hide password',
-                    icon: Icon(
-                      _obscure
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
-                      size: ConnectiveTheme.s18,
-                    ),
-                    onPressed: () => setState(() => _obscure = !_obscure),
-                  ),
-                ),
-              ),
-              const SizedBox(height: ConnectiveTheme.s20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  CButton(
-                    label: 'Cancel',
-                    variant: CButtonVariant.text,
-                    onPressed: () => Navigator.of(context).pop(false),
-                  ),
-                  const SizedBox(width: ConnectiveTheme.s8),
-                  CButton(
-                    label: 'Unlock',
-                    variant: CButtonVariant.primary,
-                    loading: _busy,
-                    onPressed: _busy ? null : _submit,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Flat, compact left navigation: a brand block, four 36px rows and a
-/// pinned session status. No gradients, glows or section labels.
 
 /// Android shell: the new Stitch screens (Dashboard / Settings /
 /// Updates) under a route-based Navigator mirroring their HTML links —
@@ -1013,7 +863,7 @@ class _ConnectiveAndroidAppState extends State<ConnectiveAndroidApp>
 
   Future<void> _closeApp() async {
     final ok = await showConnectiveDialog<bool>(
-          context: context,
+          context: _navigatorKey.currentState!.overlay!.context,
           builder: (c) => AlertDialog(
             title: const Text('Close Connective?'),
             content: const Text(
@@ -1039,68 +889,72 @@ class _ConnectiveAndroidAppState extends State<ConnectiveAndroidApp>
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      title: 'Connective',
-      localizationsDelegates: const [
-        AppLocalizations.delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      supportedLocales: const [Locale('en'), Locale('fa')],
-      theme: ConnectiveTheme.buildLightTheme(),
-      darkTheme: ConnectiveTheme.buildDarkTheme(),
-      // Dark-forced: the android_new palette (AppColors/AppText) is
-      // a fixed dark design; ThemeMode.system rendered Material
-      // widgets (AppBar, dialogs) in light while every screen stayed
-      // dark. A real light palette for android_new is future work —
-      // until then dark is the honest single theme here.
-      themeMode: ThemeMode.dark,
-      debugShowCheckedModeBanner: false,
-      builder: (context, child) {
-        final t = ConnectiveTheme.of(context);
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: ConnectiveTheme.systemUiOverlay(t),
-          child: child ?? const SizedBox.shrink(),
-        );
-      },
-      initialRoute: '/',
-      onGenerateRoute: (settings) {
-        switch (settings.name) {
-          case '/settings':
-            return MaterialPageRoute(
-              builder: (_) => SettingsScreen(
-                store: widget.store,
-                bridge: widget.bridge,
-                updateService: _updates,
-                onOpenSessionLogs: _openSessionLogs,
-              ),
-              settings: settings,
-            );
-          case '/updates':
-            return MaterialPageRoute(
-              builder: (_) => UpdatesScreen(
-                store: widget.store,
-                bridge: widget.bridge,
-                updateService: _updates,
-                onCloseApp: _closeApp,
-                openedFromSettings: settings.arguments == true,
-              ),
-              settings: settings,
-            );
-          case '/':
-          default:
-            return MaterialPageRoute(
-              builder: (_) => DashboardScreen(
-                store: widget.store,
-                bridge: widget.bridge,
-                updateService: _updates,
-              ),
-              settings: settings,
-            );
-        }
-      },
-    );
+    return ListenableBuilder(
+        listenable: widget.store.insights,
+        builder: (context, _) => MaterialApp(
+              locale: preferredLocale(widget.store),
+              navigatorKey: _navigatorKey,
+              title: 'Connective',
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: const [Locale('en'), Locale('fa')],
+              theme: ConnectiveTheme.buildLightTheme(),
+              darkTheme: ConnectiveTheme.buildDarkTheme(),
+              // Dark-forced: the android_new palette (AppColors/AppText) is
+              // a fixed dark design; ThemeMode.system rendered Material
+              // widgets (AppBar, dialogs) in light while every screen stayed
+              // dark. A real light palette for android_new is future work —
+              // until then dark is the honest single theme here.
+              themeMode: ThemeMode.dark,
+              debugShowCheckedModeBanner: false,
+              builder: (context, child) {
+                final t = ConnectiveTheme.of(context);
+                return AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: ConnectiveTheme.systemUiOverlay(t),
+                  child: AppPreferences(
+                      widget.store, child ?? const SizedBox.shrink()),
+                );
+              },
+              initialRoute: '/',
+              onGenerateRoute: (settings) {
+                switch (settings.name) {
+                  case '/settings':
+                    return MaterialPageRoute(
+                      builder: (_) => SettingsScreen(
+                        store: widget.store,
+                        bridge: widget.bridge,
+                        updateService: _updates,
+                        onOpenSessionLogs: _openSessionLogs,
+                      ),
+                      settings: settings,
+                    );
+                  case '/updates':
+                    return MaterialPageRoute(
+                      builder: (_) => UpdatesScreen(
+                        store: widget.store,
+                        bridge: widget.bridge,
+                        updateService: _updates,
+                        onCloseApp: _closeApp,
+                        openedFromSettings: settings.arguments == true,
+                      ),
+                      settings: settings,
+                    );
+                  case '/':
+                  default:
+                    return MaterialPageRoute(
+                      builder: (_) => DashboardScreen(
+                        store: widget.store,
+                        bridge: widget.bridge,
+                        updateService: _updates,
+                      ),
+                      settings: settings,
+                    );
+                }
+              },
+            ));
   }
 }

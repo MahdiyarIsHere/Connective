@@ -19,7 +19,6 @@ import (
 	"connective/backend/internal/ipc"
 	"connective/backend/internal/logging"
 	"connective/backend/internal/persistence"
-	"connective/backend/internal/platform"
 	"connective/backend/internal/servers"
 	"connective/backend/internal/settings"
 	"connective/backend/internal/stats"
@@ -39,7 +38,6 @@ func testDaemon(t *testing.T) *Daemon {
 		machine:  connection.NewMachine(),
 		settings: settings.Defaults(),
 		sel:      selection{},
-		auth:     &platform.SessionAuth{},
 		ipc:      ipc.NewServer(),
 	}
 }

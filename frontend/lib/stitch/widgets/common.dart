@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../state.dart';
+import '../../l10n/labels.dart';
 import '../theme.dart';
 
 /// Maps a Material Symbols ligature name (as used in the HTML) to its
@@ -280,7 +281,8 @@ class SectionHeading extends StatelessWidget {
       Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(icon, size: 19, color: context.palette.textSecondary),
         const SizedBox(width: 10),
-        Text(title, style: T.headlineMd(color: context.palette.textPrimary)),
+        Text(localized(context, title),
+            style: T.headlineMd(color: context.palette.textPrimary)),
       ]);
 }
 
@@ -313,8 +315,9 @@ class TitleSubtitle extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(title, style: T.titleMd(color: context.palette.textPrimary)),
-        Text(subtitle,
+        Text(localized(context, title),
+            style: T.titleMd(color: context.palette.textPrimary)),
+        Text(localized(context, subtitle),
             style: monoSubtitle
                 ? T.monoSm(color: context.palette.textSecondary)
                 : T.bodySm(color: context.palette.textSecondary)),
@@ -414,10 +417,10 @@ class RadioOption extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(title,
+                        Text(localized(context, title),
                             style:
                                 T.titleMd(color: context.palette.textPrimary)),
-                        Text(subtitle,
+                        Text(localized(context, subtitle),
                             style:
                                 T.bodySm(color: context.palette.textSecondary)),
                       ],
@@ -577,7 +580,7 @@ class _PillButtonState extends State<PillButton> {
             ? T.labelSm(color: fg)
             : T.labelLg(color: fg);
     return Semantics(
-      label: widget.semanticsLabel ?? widget.label,
+      label: localized(context, widget.semanticsLabel ?? widget.label),
       button: true,
       enabled: widget.onPressed != null,
       child: MouseRegion(
@@ -608,7 +611,7 @@ class _PillButtonState extends State<PillButton> {
                   const SizedBox(width: C.xs),
                 ],
                 Flexible(
-                    child: Text(widget.label,
+                    child: Text(localized(context, widget.label),
                         style: labelStyle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis)),
@@ -1082,71 +1085,87 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return HoverBuilder(
-      builder: (context, hovered) {
-        return MotionTap(
-          onTap: onTap,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: AnimatedContainer(
-              duration: motionDuration(context),
-              curve: C.easeStateChange,
-              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 9),
-              decoration: BoxDecoration(
-                color: hovered && !active
-                    ? context.palette.surfaceHover.withValues(alpha: 0.70)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(C.rDefault),
-                border: Border.all(color: Colors.transparent),
-              ),
-              child: Row(
-                children: [
-                  // Collapsed rail: the label is hidden, so name the
-                  // destination on the icon instead.
-                  Tooltip(
-                      message: labelOpacity < .5 ? entry.label : '',
-                      child: AnimatedScale(
-                        scale:
-                            hovered && !MediaQuery.disableAnimationsOf(context)
-                                ? 1.1
-                                : 1,
-                        duration: motionDuration(context),
-                        curve: C.easeStateChange,
-                        child: Icon(entry.icon,
-                            size: 18,
-                            color: active
-                                ? context.palette.accent
-                                : (hovered
-                                    ? context.palette.textPrimary
-                                    : context.palette.textSecondary)),
-                      )),
-                  SizedBox(width: C.md * labelOpacity),
-                  Flexible(
-                    child: Transform.translate(
-                      offset: Offset(-9 * (1 - labelOpacity), 0),
-                      child: Opacity(
-                        opacity: labelOpacity,
-                        child: Text(
-                          entry.label,
-                          style: T.labelLg(
-                              color: active
-                                  ? context.palette.textPrimary
-                                  : (hovered
-                                      ? context.palette.textPrimary
-                                      : context.palette.textSecondary)),
-                          softWrap: false,
-                          overflow: TextOverflow.clip,
-                        ),
+    final label = localized(context, entry.label);
+    return Semantics(
+        button: true,
+        selected: active,
+        label: label,
+        onTap: onTap,
+        excludeSemantics: true,
+        child: FocusableActionDetector(
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
+                onTap();
+                return null;
+              })
+            },
+            child: HoverBuilder(
+              builder: (context, hovered) {
+                return MotionTap(
+                  onTap: onTap,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: AnimatedContainer(
+                      duration: motionDuration(context),
+                      curve: C.easeStateChange,
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 11, horizontal: 9),
+                      decoration: BoxDecoration(
+                        color: hovered && !active
+                            ? context.palette.surfaceHover
+                                .withValues(alpha: 0.70)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(C.rDefault),
+                        border: Border.all(color: Colors.transparent),
+                      ),
+                      child: Row(
+                        children: [
+                          // Collapsed rail: the label is hidden, so name the
+                          // destination on the icon instead.
+                          Tooltip(
+                              message: labelOpacity < .5 ? label : '',
+                              child: AnimatedScale(
+                                scale: hovered &&
+                                        !MediaQuery.disableAnimationsOf(context)
+                                    ? 1.1
+                                    : 1,
+                                duration: motionDuration(context),
+                                curve: C.easeStateChange,
+                                child: Icon(entry.icon,
+                                    size: 18,
+                                    color: active
+                                        ? context.palette.accent
+                                        : (hovered
+                                            ? context.palette.textPrimary
+                                            : context.palette.textSecondary)),
+                              )),
+                          SizedBox(width: C.md * labelOpacity),
+                          Flexible(
+                            child: Transform.translate(
+                              offset: Offset(-9 * (1 - labelOpacity), 0),
+                              child: Opacity(
+                                opacity: labelOpacity,
+                                child: Text(
+                                  label,
+                                  style: T.labelLg(
+                                      color: active
+                                          ? context.palette.textPrimary
+                                          : (hovered
+                                              ? context.palette.textPrimary
+                                              : context.palette.textSecondary)),
+                                  softWrap: false,
+                                  overflow: TextOverflow.clip,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
+                );
+              },
+            )));
   }
 }
 
@@ -1239,7 +1258,8 @@ class ConnectiveHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
       child: Row(
         children: [
-          Text(title, style: T.headlineLg(color: context.palette.textPrimary)),
+          Text(localized(context, title),
+              style: T.headlineLg(color: context.palette.textPrimary)),
           const SizedBox(width: 20),
           Expanded(
               child: ListenableBuilder(

@@ -33,7 +33,7 @@ type Config struct {
 	Ready           func() bool   // readiness probe, polled until true
 	OnLog           func(line string)
 	// Stdin, when set, is the child's stdin. The elevated launch path
-	// uses it to hand the session sudo password to `sudo -S`.
+	// uses a single-use reader for `sudo -S` when explicitly enabled.
 	Stdin io.Reader
 	// HideWindow suppresses the child's console window (Windows
 	// CREATE_NO_WINDOW). The elevated launch path goes through a

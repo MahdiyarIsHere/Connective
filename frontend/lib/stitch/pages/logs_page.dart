@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../state.dart';
+import '../../l10n/labels.dart';
+import '../../widgets/server_order.dart' show tr;
 import '../theme.dart';
 import '../widgets/common.dart';
 
@@ -149,7 +151,7 @@ class _LogsPageState extends State<LogsPage> {
                   Expanded(
                     child: DarkTextField(
                       controller: _search,
-                      hint: 'Filter logs',
+                      hint: localized(context, 'Filter logs'),
                       search: true,
                       keyboardType: TextInputType.text,
                       onChanged: (_) => _filterLogs(),
@@ -173,7 +175,9 @@ class _LogsPageState extends State<LogsPage> {
               const SizedBox(height: C.md),
               Row(
                 children: [
-                  Text('Secrets are redacted before they reach this view.',
+                  Text(
+                      localized(context,
+                          'Secrets are redacted before they reach this view.'),
                       style: T.bodySm(color: context.palette.textSecondary)),
                   const Spacer(),
                   Container(
@@ -185,8 +189,12 @@ class _LogsPageState extends State<LogsPage> {
                   const SizedBox(width: C.xs),
                   Text(
                       (q.isNotEmpty || _level != 'all')
-                          ? 'Filtered · ${visibleLogs.length} entries'
-                          : 'Live · ${_rows.length} entries',
+                          ? tr(
+                              context,
+                              'Filtered · ${visibleLogs.length} entries',
+                              'فیلتر شده · ${visibleLogs.length} مورد')
+                          : tr(context, 'Live · ${_rows.length} entries',
+                              'زنده · ${_rows.length} مورد'),
                       style: T.monoSm(color: context.palette.textSecondary)),
                 ],
               ),
@@ -202,7 +210,7 @@ class _LogsPageState extends State<LogsPage> {
                     ])
                       SizedBox(
                           width: field.$2,
-                          child: Text(field.$1,
+                          child: Text(localized(context, field.$1),
                               style: T.labelLg(
                                   color: context.palette.textSecondary))),
                   ])),
@@ -219,7 +227,8 @@ class _LogsPageState extends State<LogsPage> {
                         ? Center(
                             child: Padding(
                               padding: const EdgeInsets.all(C.lg),
-                              child: Text('Log buffer cleared',
+                              child: Text(
+                                  localized(context, 'Log buffer cleared'),
                                   style: T.monoSm(
                                       color: context.palette.textSecondary),
                                   textAlign: TextAlign.center),
@@ -273,11 +282,15 @@ class _LogsPageState extends State<LogsPage> {
           style: T.labelLg(color: context.palette.textPrimary),
           icon: Icon(Icons.arrow_drop_down,
               color: context.palette.textSecondary, size: 18),
-          items: const [
-            DropdownMenuItem(value: 'all', child: Text('All')),
-            DropdownMenuItem(value: 'ERROR', child: Text('Error')),
-            DropdownMenuItem(value: 'WARN', child: Text('Warn')),
-            DropdownMenuItem(value: 'INFO', child: Text('Info')),
+          items: [
+            DropdownMenuItem(
+                value: 'all', child: Text(localized(context, 'All'))),
+            DropdownMenuItem(
+                value: 'ERROR', child: Text(localized(context, 'Error'))),
+            DropdownMenuItem(
+                value: 'WARN', child: Text(localized(context, 'Warn'))),
+            DropdownMenuItem(
+                value: 'INFO', child: Text(localized(context, 'Info'))),
           ],
           onChanged: (v) {
             if (v == null) return;
@@ -298,7 +311,7 @@ class _LogsPageState extends State<LogsPage> {
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: Semantics(
-            label: label,
+            label: localized(context, label),
             button: true,
             child: AnimatedContainer(
               duration: motionDuration(context),

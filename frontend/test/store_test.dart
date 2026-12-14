@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:connective/state/app_store.dart';
+import 'package:connective/services/backup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'lab.dart';
@@ -27,21 +28,69 @@ void main() {
   });
 
   Future<void> seedServers() async {
-    await store.addSubscription(
-        'Lab', 'http://127.0.0.1:${lab.subPort}/sub');
+    await store.addSubscription('Lab', 'http://127.0.0.1:${lab.subPort}/sub');
     await store.updateSubscriptions();
   }
 
   test('settings round-trip', () async {
     expect(store.settings.mixedPort, isNonZero);
-    await store.updateSettings(
-        store.settings.copyWith(testConcurrency: 7));
+    await store.updateSettings(store.settings.copyWith(testConcurrency: 7));
     expect(store.settings.testConcurrency, 7);
   });
 
+  test(
+      'offline backup preserves disabled subscriptions, selection and full server records',
+      () async {
+    await seedServers();
+    final sub = store.subscriptions.single;
+    await store.client.call('subscriptions.edit',
+        {'id': sub.id, 'enabled': false, 'updateIntervalMin': 77});
+    final manual = await store.client.call('servers.add', {
+      'server': {
+        'name': 'Manual',
+        'address': '127.0.0.1',
+        'protocol': 'socks',
+        'port': 1234,
+        'alpn': 'h2',
+        'tags': ['lab'],
+        'favorite': true
+      }
+    });
+    await store.selectServer(manual['id']);
+    final doc = await Backup.snapshot(store);
+    final n = (doc['servers'] as List).length;
+    await store.removeSubscription(sub.id);
+    await store.removeServer(manual['id']);
+    await Backup.restore(store, doc, replace: true);
+    expect(store.selectedServer?.name, 'Manual');
+    expect(store.subscriptions.single.enabled, false);
+    expect(store.servers, hasLength(n));
+    await Backup.restore(store, doc, replace: false);
+    expect(store.servers, hasLength(n));
+    final after = await Backup.snapshot(store);
+    final saved = after['servers'].firstWhere((s) => s['name'] == 'Manual');
+    expect(saved['tags'], ['lab']);
+    expect(saved['alpn'], 'h2');
+    expect(saved['favorite'], true);
+    expect(
+        after['subscriptions'].single['updateInterval'], 77 * 60 * 1000000000);
+    await expectLater(
+        Backup.restore(
+            store,
+            {
+              ...doc,
+              'servers': [
+                ...doc['servers'],
+                {'id': 'invalid'}
+              ]
+            },
+            replace: true),
+        throwsA(anything));
+    expect(await Backup.snapshot(store), after);
+  });
+
   test('subscription add + update + list', () async {
-    await store.addSubscription(
-        'Lab', 'http://127.0.0.1:${lab.subPort}/sub');
+    await store.addSubscription('Lab', 'http://127.0.0.1:${lab.subPort}/sub');
     expect(store.subscriptions, hasLength(1));
     await store.updateSubscriptions();
     expect(store.servers, hasLength(2));
@@ -56,9 +105,7 @@ void main() {
       connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
     ));
     await store.testServers();
-    for (var i = 0;
-        i < 40 && store.testingServers.isNotEmpty;
-        i++) {
+    for (var i = 0; i < 40 && store.testingServers.isNotEmpty; i++) {
       await Future.delayed(const Duration(milliseconds: 250));
     }
     expect(store.testingServers, isEmpty);
@@ -71,14 +118,9 @@ void main() {
         'vless://11111111-2222-4333-8444-555555555555@10.9.9.9:443?encryption=none#Imp';
     await store.importServer(link);
     expect(store.servers.any((s) => s.address == '10.9.9.9'), isTrue);
-    final imp =
-        store.servers.firstWhere((s) => s.address == '10.9.9.9');
+    final imp = store.servers.firstWhere((s) => s.address == '10.9.9.9');
     await store.duplicateServer(imp.id);
-    expect(
-        store.servers
-            .where((s) => s.address == '10.9.9.9')
-            .length,
-        2);
+    expect(store.servers.where((s) => s.address == '10.9.9.9').length, 2);
     final exported = await store.exportServer(imp.id);
     expect(exported, startsWith('vless://'));
     await store.removeServer(imp.id);
@@ -155,9 +197,10 @@ void main() {
     await store.refreshAll();
     // Real traffic through the live core is covered by stats ticks;
     // poll once for cumulative totals.
-    final stats =
-        await store.client.call('stats.get') as Map<String, dynamic>;
-    expect(stats['connected'], isTrue, reason: 'connect-diag stats state=${store.connectionState} err=${store.lastError}');
+    final stats = await store.client.call('stats.get') as Map<String, dynamic>;
+    expect(stats['connected'], isTrue,
+        reason:
+            'connect-diag stats state=${store.connectionState} err=${store.lastError}');
     await store.toggleConnection();
     var off = false;
     for (var i = 0; i < 10 && !off; i++) {
@@ -165,7 +208,9 @@ void main() {
       await store.refreshAll();
       off = store.connectionState == 'disconnected';
     }
-    expect(store.connectionState, 'disconnected', reason: 'connect-diag off state=${store.connectionState} err=${store.lastError}');
+    expect(store.connectionState, 'disconnected',
+        reason:
+            'connect-diag off state=${store.connectionState} err=${store.lastError}');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('logs flow and clear', () async {
@@ -202,8 +247,7 @@ void main() {
     // Garbage and empty bodies fail gracefully, preserving data.
     await store.addSubscription(
         'Garbage', 'http://127.0.0.1:${lab.subPort}/sub?mode=garbage');
-    final gid =
-        store.subscriptions.firstWhere((s) => s.name == 'Garbage').id;
+    final gid = store.subscriptions.firstWhere((s) => s.name == 'Garbage').id;
     store.lastError = null;
     await store.updateSubscriptions(gid);
     expect(store.lastError, isNotNull);
@@ -211,8 +255,7 @@ void main() {
     await store.removeSubscription(gid);
     await store.addSubscription(
         'Empty', 'http://127.0.0.1:${lab.subPort}/sub?mode=empty');
-    final eid =
-        store.subscriptions.firstWhere((s) => s.name == 'Empty').id;
+    final eid = store.subscriptions.firstWhere((s) => s.name == 'Empty').id;
     store.lastError = null;
     await store.updateSubscriptions(eid);
     expect(store.lastError, isNotNull);

@@ -74,9 +74,8 @@ class AndroidBridge extends BackendClient {
     // Consent required: subscribe BEFORE launching the system
     // dialog so a fast result cannot be missed, then wait for the
     // Kotlin side's event.vpnConsent verdict.
-    final verdict = events
-        .firstWhere((f) => f['type'] == 'event.vpnConsent')
-        .then((f) {
+    final verdict =
+        events.firstWhere((f) => f['type'] == 'event.vpnConsent').then((f) {
       final p = f['payload'];
       return p is Map && p['granted'] == true;
     }).onError((_, __) => false);
@@ -85,8 +84,7 @@ class AndroidBridge extends BackendClient {
     } catch (_) {
       return false;
     }
-    return verdict.timeout(const Duration(minutes: 2),
-        onTimeout: () => false);
+    return verdict.timeout(const Duration(minutes: 2), onTimeout: () => false);
   }
 
   @override
@@ -150,6 +148,7 @@ class AndroidBridge extends BackendClient {
       case 'connection.connect':
         return const Duration(seconds: 120);
       case 'connection.disconnect':
+      case 'backup.restore':
         return const Duration(seconds: 60);
       case 'subscriptions.update':
       case 'subscriptions.add':
@@ -204,8 +203,8 @@ class AndroidBridge extends BackendClient {
   /// picker to render friendly names/icons for manually added
   /// packages that the launchable-apps query did not return.
   Future<Map<String, dynamic>?> appInfo(String packageName) async {
-    final out =
-        await _methods.invokeMethod('android.appinfo', {'packageName': packageName});
+    final out = await _methods
+        .invokeMethod('android.appinfo', {'packageName': packageName});
     if (out is Map) return Map<String, dynamic>.from(out);
     return null;
   }
@@ -220,8 +219,7 @@ class AndroidBridge extends BackendClient {
   /// Open the system VPN settings screen so the user can enable
   /// Always-on VPN + "Block connections without VPN" (OS-controlled
   /// lockdown — the app cannot toggle it programmatically).
-  Future<void> openVpnSettings() =>
-      _methods.invokeMethod('system.vpnSettings');
+  Future<void> openVpnSettings() => _methods.invokeMethod('system.vpnSettings');
 
   /// Explicit full-close: disconnect the VPN, stop the service, remove
   /// the task. This is the ONLY path that tears down the VPN on app

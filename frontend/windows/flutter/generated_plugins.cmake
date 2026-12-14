@@ -3,6 +3,8 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  connectivity_plus
+  local_auth_windows
   screen_retriever_windows
   tray_manager
   window_manager

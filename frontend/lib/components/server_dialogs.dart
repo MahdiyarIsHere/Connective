@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../services/clipboard.dart';
+import '../l10n/labels.dart';
+import '../widgets/server_order.dart' show tr;
 
 import '../models/server.dart';
 import '../state/app_store.dart';
@@ -28,15 +30,16 @@ Future<void> showServerEditor(
     context: context,
     builder: (c) => StatefulBuilder(
       builder: (c, setState) => HoneyDialog(
-        title: isNew ? 'Add server' : 'Edit server',
+        title: localized(c, isNew ? 'Add server' : 'Edit server'),
         subtitle: isNew
-            ? 'Point Connective at a single endpoint'
-            : 'Update this endpoint\'s details',
+            ? localized(c, 'Point Connective at a single endpoint')
+            : tr(c, 'Update this endpoint\'s details',
+                'مشخصات سرور را به‌روز کنید'),
         icon: Icons.dns_outlined,
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c),
-              child: const Text('Cancel')),
+              child: Text(localized(c, 'Cancel'))),
           FilledButton(
             onPressed: () {
               // Edit via copyWith: rebuilding a bare Server dropped
@@ -76,7 +79,7 @@ Future<void> showServerEditor(
               Navigator.pop(c);
               store.saveServer(s);
             },
-            child: const Text('Save'),
+            child: Text(localized(c, 'Save')),
           ),
         ],
         child: Column(
@@ -86,8 +89,9 @@ Future<void> showServerEditor(
               controller: name,
               autofocus: isNew,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                  labelText: 'Name', hintText: 'e.g. Frankfurt · edge'),
+              decoration: InputDecoration(
+                  labelText: localized(c, 'Name'),
+                  hintText: 'e.g. Frankfurt · edge'),
             ),
             const SizedBox(height: ConnectiveTheme.s10),
             Row(
@@ -97,8 +101,9 @@ Future<void> showServerEditor(
                   child: TextField(
                     controller: address,
                     textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                        labelText: 'Address', hintText: 'host or IP'),
+                    decoration: InputDecoration(
+                        labelText: localized(c, 'Address'),
+                        hintText: 'host or IP'),
                   ),
                 ),
                 const SizedBox(width: ConnectiveTheme.s10),
@@ -106,7 +111,8 @@ Future<void> showServerEditor(
                   child: TextField(
                     controller: port,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Port'),
+                    decoration:
+                        InputDecoration(labelText: localized(c, 'Port')),
                   ),
                 ),
               ],
@@ -116,28 +122,32 @@ Future<void> showServerEditor(
               children: [
                 Expanded(
                   child: DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: protocol,
-                    decoration: const InputDecoration(labelText: 'Protocol'),
-                    items: const [
+                    decoration:
+                        InputDecoration(labelText: localized(c, 'Protocol')),
+                    items: {
+                      protocol,
                       'vless',
                       'vmess',
                       'trojan',
                       'shadowsocks',
                       'socks'
-                    ]
+                    }
                         .map((e) => DropdownMenuItem(
                             value: e, child: Text(e.toUpperCase())))
                         .toList(),
-                    onChanged: (v) =>
-                        setState(() => protocol = v ?? protocol),
+                    onChanged: (v) => setState(() => protocol = v ?? protocol),
                   ),
                 ),
                 const SizedBox(width: ConnectiveTheme.s10),
                 Expanded(
                   child: DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: transport,
-                    decoration: const InputDecoration(labelText: 'Transport'),
-                    items: const ['tcp', 'ws', 'grpc', 'h2']
+                    decoration:
+                        InputDecoration(labelText: localized(c, 'Transport')),
+                    items: {transport, 'tcp', 'ws', 'grpc', 'h2'}
                         .map((e) => DropdownMenuItem(
                             value: e, child: Text(e.toUpperCase())))
                         .toList(),
@@ -149,11 +159,12 @@ Future<void> showServerEditor(
             ),
             const SizedBox(height: ConnectiveTheme.s10),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               initialValue: security,
-              decoration: const InputDecoration(labelText: 'Security'),
-              items: const ['none', 'tls', 'reality']
-                  .map((e) => DropdownMenuItem(
-                      value: e, child: Text(e.toUpperCase())))
+              decoration: InputDecoration(labelText: localized(c, 'Security')),
+              items: {security, 'none', 'tls', 'reality'}
+                  .map((e) =>
+                      DropdownMenuItem(value: e, child: Text(e.toUpperCase())))
                   .toList(),
               onChanged: (v) => setState(() => security = v ?? security),
             ),
@@ -163,22 +174,26 @@ Future<void> showServerEditor(
               decoration: BoxDecoration(
                 color: ConnectiveTheme.of(c).surfaceHover,
                 borderRadius: BorderRadius.circular(ConnectiveTheme.rMd),
-                border:
-                    Border.all(color: ConnectiveTheme.of(c).border),
+                border: Border.all(color: ConnectiveTheme.of(c).border),
               ),
               child: ExpansionTile(
                 initiallyExpanded: !isNew,
                 shape: const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.all(Radius.circular(ConnectiveTheme.rMd))),
+                    borderRadius:
+                        BorderRadius.all(Radius.circular(ConnectiveTheme.rMd))),
                 collapsedShape: const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.all(Radius.circular(ConnectiveTheme.rMd))),
+                    borderRadius:
+                        BorderRadius.all(Radius.circular(ConnectiveTheme.rMd))),
                 iconColor: ConnectiveTheme.of(c).accent,
                 collapsedIconColor: ConnectiveTheme.of(c).textTertiary,
-                tilePadding: const EdgeInsets.symmetric(horizontal: ConnectiveTheme.s13),
-                childrenPadding: const EdgeInsets.fromLTRB(ConnectiveTheme.s13, 0, ConnectiveTheme.s13, ConnectiveTheme.s13),
-                title: const Text('Authentication & TLS details',
-                    style: TextStyle(
-                        fontSize: ConnectiveTheme.fs12_5, fontWeight: FontWeight.w600)),
+                tilePadding:
+                    const EdgeInsets.symmetric(horizontal: ConnectiveTheme.s13),
+                childrenPadding: const EdgeInsets.fromLTRB(ConnectiveTheme.s13,
+                    0, ConnectiveTheme.s13, ConnectiveTheme.s13),
+                title: Text(localized(c, 'Authentication & TLS details'),
+                    style: const TextStyle(
+                        fontSize: ConnectiveTheme.fs12_5,
+                        fontWeight: FontWeight.w600)),
                 children: [
                   TextField(
                       controller: uuid,
@@ -189,7 +204,7 @@ Future<void> showServerEditor(
                       controller: password,
                       obscureText: true,
                       decoration:
-                          const InputDecoration(labelText: 'Password')),
+                          InputDecoration(labelText: localized(c, 'Password'))),
                   const SizedBox(height: ConnectiveTheme.s8),
                   TextField(
                       controller: sni,
@@ -197,8 +212,8 @@ Future<void> showServerEditor(
                   const SizedBox(height: ConnectiveTheme.s8),
                   TextField(
                       controller: fp,
-                      decoration: const InputDecoration(
-                          labelText: 'Fingerprint')),
+                      decoration:
+                          const InputDecoration(labelText: 'Fingerprint')),
                 ],
               ),
             ),
@@ -215,20 +230,20 @@ Future<void> showImportDialog(BuildContext context, AppStore store) async {
   await showConnectiveDialog<void>(
     context: context,
     builder: (c) => HoneyDialog(
-      title: 'Import server',
-      subtitle: 'Paste a share link — Connective parses the rest',
+      title: localized(c, 'Import server'),
+      subtitle: localized(c, 'Paste a share link — Connective parses the rest'),
       icon: Icons.link_rounded,
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(c),
-            child: const Text('Cancel')),
+            child: Text(localized(c, 'Cancel'))),
         FilledButton(
           onPressed: () {
             Navigator.pop(c);
             final l = link.text.trim();
             if (l.isNotEmpty) store.importServer(l);
           },
-          child: const Text('Import'),
+          child: Text(localized(c, 'Import')),
         ),
       ],
       child: Column(
@@ -239,7 +254,8 @@ Future<void> showImportDialog(BuildContext context, AppStore store) async {
             autofocus: true,
             maxLines: 4,
             minLines: 3,
-            style: const TextStyle(fontSize: ConnectiveTheme.fs12_5, height: 1.5),
+            style:
+                const TextStyle(fontSize: ConnectiveTheme.fs12_5, height: 1.5),
             decoration: const InputDecoration(
               labelText: 'Paste share link (vless://, vmess://, …)',
               alignLabelWithHint: true,
@@ -255,9 +271,8 @@ Future<void> showImportDialog(BuildContext context, AppStore store) async {
               Expanded(
                 child: Text(
                   'Credentials are stored locally and never leave this device.',
-                  style: ConnectiveTheme.of(c)
-                      .caption
-                      .copyWith(height: 1.4, color: ConnectiveTheme.of(c).textTertiary),
+                  style: ConnectiveTheme.of(c).caption.copyWith(
+                      height: 1.4, color: ConnectiveTheme.of(c).textTertiary),
                 ),
               ),
             ],
@@ -269,9 +284,8 @@ Future<void> showImportDialog(BuildContext context, AppStore store) async {
 }
 
 /// Copy helper with snackbar feedback.
-Future<void> copyText(
-    BuildContext context, String label, String text) async {
-  await Clipboard.setData(ClipboardData(text: text));
+Future<void> copyText(BuildContext context, String label, String text) async {
+  await copySensitive(text);
   if (context.mounted) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('$label copied')));

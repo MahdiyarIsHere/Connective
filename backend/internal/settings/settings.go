@@ -29,6 +29,7 @@ type Settings struct {
 	TestTimeoutMs int    `json:"testTimeoutMs"`
 	UpdateOnStart bool   `json:"updateOnStart"`
 	Theme         string `json:"theme"`
+	LogRetention  string `json:"logRetention,omitempty"`
 
 	// Phase 2: values adopted from reference verification
 	// (docs/PHASE2_VERIFICATION.md).
@@ -49,8 +50,9 @@ type Settings struct {
 	// (everything via VPN), "bypass" (listed apps go direct), or "only"
 	// (only listed apps use the VPN). SplitApps holds normalized
 	// executable basenames (see internal/apps); applied on next connect.
-	SplitMode string   `json:"splitMode"`
-	SplitApps []string `json:"splitApps"`
+	SplitMode   string   `json:"splitMode"`
+	SplitApps   []string `json:"splitApps"`
+	DomainRules []string `json:"domainRules"`
 }
 
 // Split tunnel modes.
@@ -121,6 +123,9 @@ func Defaults() Settings {
 // settings.update handler checks this BEFORE Validate (which resolves
 // legacy combinations on load).
 func (s Settings) Conflict() error {
+	if err := s.checkDomains(); err != nil {
+		return err
+	}
 	// Split "only" with an empty list is the exact opposite of its
 	// meaning in the core config (empty include_package captures
 	// EVERYTHING) and configgen refuses it — reject it namedly on
@@ -169,6 +174,9 @@ func (s Settings) ValidateMTU() error {
 
 // Validate fixes out-of-range values in place.
 func (s *Settings) Validate() {
+	if s.checkDomains() != nil {
+		s.DomainRules = nil
+	}
 	if s.MixedPort < 0 || s.MixedPort > 65535 {
 		s.MixedPort = 10808
 	}

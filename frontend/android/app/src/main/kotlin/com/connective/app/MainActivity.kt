@@ -12,7 +12,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
@@ -30,12 +30,34 @@ import java.util.concurrent.Executors
  *   removes the task;
  * - no boot receiver exists anywhere in the manifest.
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val TAG = "Connective"
         private const val METHODS = "connective/backend"
         private const val EVENTS = "connective/events"
         private const val CONSENT_REQUEST = 0xC0
+        var connectFromTile = false
+    }
+
+    private var actions: MethodChannel? = null
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        actions?.invokeMethod("incoming", null)
+    }
+
+    private fun consumeAction(): String? {
+        if (connectFromTile) {
+            connectFromTile = false
+            return "connect"
+        }
+        val action = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.take(65536)?.let { "share:$it" }
+            "com.connective.app.SERVERS" -> "servers"
+            else -> null
+        }
+        if (action != null) setIntent(Intent())
+        return action
     }
 
     private val background = Executors.newCachedThreadPool()
@@ -58,6 +80,28 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        actions = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "connective/actions").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "take" -> result.success(consumeAction())
+                    "state" -> {
+                        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+                        if (call.argument<Boolean>("secure") == true) window.addFlags(secure) else window.clearFlags(secure)
+                        ConnectionWidget.refresh(this@MainActivity, call.argument<Boolean>("connected") == true, call.argument<String>("name") ?: "")
+                        result.success(null)
+                    }
+                    "batteryStatus" -> {
+                        val power = getSystemService(android.os.PowerManager::class.java)
+                        result.success(mapOf("optimized" to !power.isIgnoringBatteryOptimizations(packageName), "saving" to power.isPowerSaveMode))
+                    }
+                    "battery" -> {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         DebugLog.init(this)
         DebugLog.i("Flutter-Activity", "configureFlutterEngine (channels binding)")
 
@@ -674,6 +718,7 @@ class MainActivity : FlutterActivity() {
     private fun fromJson(raw: String): Any? {
         val t = raw.trim()
         if (t.isEmpty()) return null
+        if (t == "true" || t == "false") return t.toBoolean()
         return try {
             if (t.startsWith("[")) org.json.JSONArray(t).toListAny()
             else org.json.JSONObject(t).toMapAny()

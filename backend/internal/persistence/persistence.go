@@ -6,6 +6,8 @@
 package persistence
 
 import (
+	"bytes"
+	"crypto/cipher"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,8 +17,10 @@ import (
 
 // Store is a directory of JSON documents with per-document locking.
 type Store struct {
-	dir string
-	mu  sync.Mutex
+	dir       string
+	mu        sync.Mutex
+	key       cipher.AEAD
+	migrating bool
 }
 
 // New creates (or opens) a store rooted at dir.
@@ -31,10 +35,25 @@ func New(dir string) (*Store, error) {
 func (s *Store) Save(doc string, v any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveLocked(doc, v)
+}
+
+func (s *Store) saveLocked(doc string, v any) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("persistence: marshal %s: %w", doc, err)
 	}
+	if s.key != nil && (doc == DocServers || doc == DocSubscriptions) {
+		raw = s.key.Seal([]byte(header), nil, raw, []byte(doc))
+	}
+	return s.writeLocked(doc, raw)
+}
+
+func (s *Store) writeLocked(doc string, raw []byte) error {
+	return s.writeFileLocked(doc+".json", raw)
+}
+
+func (s *Store) writeFileLocked(doc string, raw []byte) error {
 	tmp, err := os.CreateTemp(s.dir, doc+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("persistence: %w", err)
@@ -53,7 +72,7 @@ func (s *Store) Save(doc string, v any) error {
 		os.Remove(tmpName)
 		return fmt.Errorf("persistence: %w", err)
 	}
-	if err := os.Rename(tmpName, filepath.Join(s.dir, doc+".json")); err != nil {
+	if err := os.Rename(tmpName, filepath.Join(s.dir, doc)); err != nil {
 		os.Remove(tmpName)
 		return fmt.Errorf("persistence: rename %s: %w", doc, err)
 	}
@@ -71,6 +90,15 @@ func (s *Store) Load(doc string, v any) (ok bool, err error) {
 	}
 	if err != nil {
 		return false, fmt.Errorf("persistence: read %s: %w", doc, err)
+	}
+	if bytes.HasPrefix(raw, []byte(header)) {
+		if s.key == nil {
+			return false, fmt.Errorf("keyring locked")
+		}
+		raw, err = s.key.Open(nil, nil, raw[len(header):], []byte(doc))
+		if err != nil {
+			return false, fmt.Errorf("unable to open protected %s", doc)
+		}
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
 		return false, fmt.Errorf("persistence: corrupt %s: %w", doc, err)

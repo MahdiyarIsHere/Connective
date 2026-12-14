@@ -12,6 +12,7 @@ class AppSettings {
   static const int mtuDefault = 1500;
 
   final bool autoConnect;
+
   /// 'global' | 'rules' | 'iran-direct' (Iran split-tunnel preset,
   /// docs/IRAN_DIRECT.md).
   final String routingMode;
@@ -23,6 +24,7 @@ class AppSettings {
   final int testTimeoutMs;
   final bool updateOnStart;
   final String theme;
+  final String logRetention;
   final String connectionTestUrl;
   final int clashApiPort;
   final String corePath;
@@ -35,6 +37,7 @@ class AppSettings {
   final bool autoSyncSubs;
   final String splitMode;
   final List<String> splitApps;
+  final List<String> domainRules;
 
   const AppSettings({
     this.autoConnect = false,
@@ -47,7 +50,9 @@ class AppSettings {
     this.testTimeoutMs = 5000,
     this.updateOnStart = true,
     this.theme = 'dark',
-    this.connectionTestUrl = 'http://connectivitycheck.gstatic.com/generate_204',
+    this.logRetention = '',
+    this.connectionTestUrl =
+        'http://connectivitycheck.gstatic.com/generate_204',
     this.clashApiPort = 16756,
     this.corePath = '',
     this.helperPath = '',
@@ -59,6 +64,7 @@ class AppSettings {
     this.autoSyncSubs = true,
     this.splitMode = 'off',
     this.splitApps = const [],
+    this.domainRules = const [],
   });
 
   AppSettings copyWith({
@@ -72,6 +78,7 @@ class AppSettings {
     int? testTimeoutMs,
     bool? updateOnStart,
     String? theme,
+    String? logRetention,
     String? connectionTestUrl,
     int? clashApiPort,
     String? corePath,
@@ -84,6 +91,7 @@ class AppSettings {
     bool? autoSyncSubs,
     String? splitMode,
     List<String>? splitApps,
+    List<String>? domainRules,
   }) =>
       AppSettings(
         autoConnect: autoConnect ?? this.autoConnect,
@@ -96,6 +104,7 @@ class AppSettings {
         testTimeoutMs: testTimeoutMs ?? this.testTimeoutMs,
         updateOnStart: updateOnStart ?? this.updateOnStart,
         theme: theme ?? this.theme,
+        logRetention: logRetention ?? this.logRetention,
         connectionTestUrl: connectionTestUrl ?? this.connectionTestUrl,
         clashApiPort: clashApiPort ?? this.clashApiPort,
         corePath: corePath ?? this.corePath,
@@ -108,6 +117,7 @@ class AppSettings {
         autoSyncSubs: autoSyncSubs ?? this.autoSyncSubs,
         splitMode: splitMode ?? this.splitMode,
         splitApps: splitApps ?? this.splitApps,
+        domainRules: domainRules ?? this.domainRules,
       );
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -121,6 +131,7 @@ class AppSettings {
         testTimeoutMs: (j['testTimeoutMs'] as num?)?.toInt() ?? 5000,
         updateOnStart: j['updateOnStart'] as bool? ?? true,
         theme: j['theme'] as String? ?? 'dark',
+        logRetention: j['logRetention'] as String? ?? '',
         connectionTestUrl: j['connectionTestUrl'] as String? ??
             'http://connectivitycheck.gstatic.com/generate_204',
         clashApiPort: (j['clashApiPort'] as num?)?.toInt() ?? 16756,
@@ -133,6 +144,7 @@ class AppSettings {
         updateAutoCheck: j['updateAutoCheck'] as bool? ?? true,
         autoSyncSubs: j['autoSyncSubs'] as bool? ?? true,
         splitMode: j['splitMode'] as String? ?? 'off',
+        domainRules: List<String>.from(j['domainRules'] as List? ?? []),
         splitApps: [
           for (final e in (j['splitApps'] as List? ?? [])) e.toString()
         ],
@@ -149,6 +161,7 @@ class AppSettings {
         'testTimeoutMs': testTimeoutMs,
         'updateOnStart': updateOnStart,
         'theme': theme,
+        'logRetention': logRetention,
         'connectionTestUrl': connectionTestUrl,
         'clashApiPort': clashApiPort,
         'corePath': corePath,
@@ -161,5 +174,6 @@ class AppSettings {
         'autoSyncSubs': autoSyncSubs,
         'splitMode': splitMode,
         'splitApps': splitApps,
+        'domainRules': domainRules,
       };
 }

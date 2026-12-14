@@ -25,11 +25,12 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | Method | Payload | Result |
 |---|---|---|
 | `ping` | — | `{"version":"1"}` |
-| `state.get` | — | `{state, server, auto, selectedServer, settings, foreignTun}` (`server` = connected server, `selectedServer` = manual selection, may differ) |
-| `connection.connect` | `{serverId?}` (empty = AUTO) | state; only reported after an outbound probe succeeds through the core. A dead server returns an error and leaves the state `disconnected`; AUTO tries the next candidate |
+| `state.get` | — | `{state, server, selectedServer, settings, foreignTun, protectedRecords, sudoEnabled, sudoStored}`. The connected and selected servers may differ. |
+| `connection.connect` | `{serverId?}` | Connect to the specified or previously selected server. Requires a manual selection and a successful outbound probe. |
+| `connection.probe` | — | Boolean indicating whether the active session passed a fresh data path check. |
 | `connection.disconnect` | — | state |
 | `servers.list` | — | `[Server]` |
-| `servers.select` | `{serverId}` (`"auto"` = AUTO) | selection |
+| `servers.select` | `{serverId}` | manual selection |
 | `servers.test` | `{serverIds[], mode?, runId?}` | Async. `delay` (default) or `download`. Empty list selects all. A new request cancels the previous batch. |
 | `servers.cancelTest` | — | Stops the batch and keeps completed measurements. |
 | `servers.add` | `{link}` or `{server}` | Server |
@@ -45,6 +46,9 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | `subscriptions.remove` | `{id}` | ok |
 | `settings.get` | — | Settings |
 | `settings.update` | Settings | Settings |
+| `backup.snapshot` | — | `{servers, subscriptions, selectedServer, settings}`. Sensitive records for local Undo or client-side encrypted export. |
+| `backup.restore` | Snapshot fields plus `{platform?, replace?, recordsOnly?}` | `true` after offline validation and journaled writes. Merge by default. `recordsOnly` is for Undo and cannot be combined with replacement. |
+| `keyring.enable` | — | Linux only. Encrypt server and subscription records using a separate key in Secret Service. |
 | `logs.get` | `{n?, level?}` — `n` defaults to 200, `n=0` returns none, negative values are rejected and values above 2000 are clamped; `level` is `debug`/`info`/`warn`/`error` or `0..3` | `[Entry]` |
 | `logs.clear` | — | ok |
 | `stats.get` | — | `{connected, upRate, downRate, upTotal, downTotal, durationMs}` — rates in bytes/s, totals are session traffic; disconnected returns the full shape with `connected:false` and every numeric field zero |
@@ -56,23 +60,24 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | `update.cancel` | — | snapshot after cancelling in-flight work |
 | `update.install` | — | snapshot; assembles, spawns the detached installer, moves to `restarting` (close the app to finish); result via `event.update` + boot announcement |
 | `update.dismiss` | — | snapshot after hiding the available update |
-| `auth.status` | — | `{needed, cached, mechanism}` — whether privileged ops need a session password (Linux desktop) and whether one is cached. `mechanism`: `direct` (already privileged), `override` (`CONNECTIVE_HELPER_RUNNER` set), `uac` (Windows), `sudo` (Linux session password) |
-| `auth.set` | `{password}` | `{ok:true}` — validates the password against sudo (`sudo -S -k -p '' -v`) and caches it in daemon memory for the session; `auth: password rejected` on a wrong password. Never logged, never persisted |
-| `auth.clear` | — | `{cleared:true}` — drops the cached session password |
+| `auth.status` | — | `{needed:false, cached:false, mechanism}`. Mechanisms are `direct`, `override`, `uac`, `polkit`, and `sudo`. |
+| `auth.remember` | `{password}` | Linux only. Returns `true` after sudo validation and verified storage in the desktop keyring. Never log this frame. |
+| `auth.forget` | — | Linux only. Disable automatic use and delete the keyring entry. Returns `true` on success. |
+| `auth.set` / `auth.clear` | legacy | Session password submission is rejected. `auth.clear` acknowledges `{cleared:true}`. Use `auth.forget` to delete a saved password. |
 
-Session elevation (Linux desktop): privileged helper operations
-(TUN bring-up, kill switch, TUN cleanup) run through `sudo -S` with
-the cached session password. With no cached password they fail with
-the marker error `auth: elevation password required`; the UI maps that
-to its password popup and retries after a successful `auth.set`. A
-cached password that sudo starts rejecting mid-session is dropped and
-the next privileged call returns the marker again, so the UI re-asks.
-Windows never uses this flow: UAC elevates per action.
+Linux defaults to polkit. Only the bundled helper and bundled core can
+use remembered sudo authorization. The daemon retrieves the password on
+demand and sends it to sudo on stdin. A failed lookup falls back to polkit.
+Failed validation disables reuse. `sudoStored` indicates that a keyring
+entry may still need deletion even when `sudoEnabled` is false. Windows
+uses per-action UAC.
 
-Phase-1 daemon implements: `ping`, `state.get`, `settings.get`,
-`settings.update`, `logs.get`. Remaining handlers land with their
-subsystems in phase 2; the names are frozen now so the UI can be built
-against them.
+`settings.domainRules` accepts up to 200 ordered `proxy example.com` or
+`direct example.com` suffixes. App exclusions and DNS interception take
+precedence. The first match wins before Iran Direct and the default route.
+App-only routing rejects domain rules. The kill switch rejects direct rules.
+Desktop `logRetention` supports `session` (memory only), `small` (128 KiB),
+and the default 1 MiB history.
 
 ## Events (daemon → UI)
 

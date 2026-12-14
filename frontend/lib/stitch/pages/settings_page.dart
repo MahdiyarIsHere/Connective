@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../state.dart';
+import '../live_state.dart';
+import '../../widgets/sudo_setting.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 
@@ -187,6 +189,11 @@ class _SettingsPageState extends State<SettingsPage> {
                                           ?.call(v);
                                     }, 'Notifications'),
                                   ),
+                                  if (Platform.isLinux &&
+                                      widget.state is StitchLiveState)
+                                    SudoSetting(
+                                        (widget.state as StitchLiveState)
+                                            .store),
                                 ],
                               ),
                             ],

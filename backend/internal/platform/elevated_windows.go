@@ -33,8 +33,7 @@ func HelperRunner() []string {
 }
 
 // HelperRunnerOverride returns the explicit CONNECTIVE_HELPER_RUNNER
-// prefix, or nil for the normal flow (per-action UAC on Windows — the
-// session sudo password flow is Linux-only).
+// prefix, or nil for the normal per-action UAC flow on Windows.
 func HelperRunnerOverride() []string {
 	if v := os.Getenv("CONNECTIVE_HELPER_RUNNER"); v != "" {
 		return splitFields(v)

@@ -42,8 +42,8 @@ class _FakeClient extends BackendClient {
   Future<void> dispose() async {}
 
   @override
-  Future<dynamic> call(String method,
-      [Map<String, dynamic>? payload]) async => null;
+  Future<dynamic> call(String method, [Map<String, dynamic>? payload]) async =>
+      null;
 }
 
 /// Design-system regression coverage for the Stitch desktop pages:
@@ -79,16 +79,11 @@ void main() {
     await store.addSubscription(
         'Germany Servers', 'http://127.0.0.1:${lab.subPort}/sub');
     await store.updateSubscriptions();
-    await store.testServers();
-    for (var i = 0; i < 40 && store.testingServers.isNotEmpty; i++) {
-      await Future.delayed(const Duration(milliseconds: 250));
-    }
-    store.foreignTun = [];
-    // Deterministic latencies: measured loopback values vary per run
-    // and flip server-row latency labels between captures.
+    // Pin both health and latency. An asynchronous network test can
+    // otherwise change row order, score and progress during capture.
     store.servers = [
       for (final s in store.servers)
-        s.copyWith(latencyMs: s.name == 'T2' ? 45 : 23),
+        s.copyWith(health: 'healthy', latencyMs: s.name == 'T2' ? 45 : 23),
     ];
   });
 
@@ -146,6 +141,8 @@ void main() {
     // chart history never leaks between goldens (charts otherwise depend on
     // how long the test file has been running).
     store.stats = const TrafficStats();
+    // Keep host-specific VPN notices out of the layout fixture.
+    store.foreignTun = [];
     // Golden hygiene: setup-time failures (e.g. a slow lab latency
     // test) must not paint the dashboard error notice into captures.
     store.lastError = null;

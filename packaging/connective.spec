@@ -22,8 +22,9 @@ BuildArch:      x86_64
 Requires:       gtk3
 # Runtime tools the privileged helper and updater shell out to; the
 # RPM must not install "successfully" on a system where connect then
-# fails for lack of nft/ip/sudo/pkexec.
-Requires:       sudo
+# fails for lack of nft/ip/pkexec.
+Recommends:     /usr/bin/secret-tool
+Recommends:     /usr/bin/sudo
 Requires:       polkit
 Requires:       iproute
 Requires:       nftables
@@ -33,8 +34,8 @@ Connective is a production-grade desktop VPN/proxy client: a Flutter UI
 driving a Go backend over local IPC, supervising sing-box for proxying,
 TUN, routing and DNS. Linux-first (Fedora/KDE/Wayland); the UI never
 runs as root — privileged TUN/firewall operations go through a small
-helper elevated with the user's own sudo password (asked once per
-session in the app), and in-app updates elevate via polkit (pkexec).
+helper. The helper defaults to polkit, with optional keyring-backed sudo.
+In-app updates use polkit (pkexec).
 
 Connective's own code is original. The bundled sing-box binary is
 GPLv3 (Sagernet) with an additional naming condition; see

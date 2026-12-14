@@ -56,6 +56,18 @@ func TestDaemonLogFileRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLogSessionOnly(t *testing.T) {
+	dir := t.TempDir()
+	f := newDaemonLogFile(dir)
+	e := logging.Entry{Level: logging.INFO, Message: "test"}
+	f.appendEntry(e)
+	f.retention("session")
+	f.appendEntry(e)
+	if len(newDaemonLogFile(dir).load()) != 0 {
+		t.Fatal("session-only entries persisted")
+	}
+}
+
 func TestCoreLineLevel(t *testing.T) {
 	cases := map[string]logging.Level{
 		"INFO[0001] inbound connection from 172.19.0.1": logging.DEBUG,

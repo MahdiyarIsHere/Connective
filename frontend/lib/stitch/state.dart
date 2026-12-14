@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 /// VPN robot visual states from initVpnRobot STATES table.
@@ -13,6 +12,8 @@ class StitchServerRow {
   final int ms; // -1 = never tested
   final String flag; // ISO-2 code, '' = unknown
   final bool offline;
+  final String health;
+  final int? score;
   final bool fav;
   final String protocolLine;
   final String downloadLabel;
@@ -27,6 +28,8 @@ class StitchServerRow {
     required this.ms,
     required this.flag,
     required this.offline,
+    this.health = 'unknown',
+    this.score,
     required this.fav,
     required this.protocolLine,
     this.downloadLabel = '',
@@ -88,33 +91,18 @@ class StitchAppRow {
 /// unchanged against live data. Callbacks below are the wiring seam:
 /// null = demo behavior, set = live behavior.
 class ConnectiveState extends ChangeNotifier {
-  bool _isConnected = true;
-  bool _tunOn = true;
-  String _activeNode = 'Netherlands-2';
-  String _activeMs = '97 ms';
-  String _activeFlag = 'nl';
-  RobotMode _robotMode = RobotMode.connected;
-  bool _toggling = false;
-
-  bool get isConnected => _isConnected;
-  set isConnected(bool v) => _isConnected = v;
-  bool get tunOn => _tunOn;
-  set tunOn(bool v) => _tunOn = v;
-  String get activeNode => _activeNode;
-  set activeNode(String v) => _activeNode = v;
+  bool isConnected = true;
+  bool tunOn = true;
+  String activeNode = 'Netherlands-2';
+  String activeMs = '97 ms';
+  String activeFlag = 'nl';
+  RobotMode robotMode = RobotMode.connected;
+  bool toggling = false;
 
   /// Stable id of the headline/active server ('' in demo mode where
   /// rows have no ids). Identity comparisons must prefer this over
   /// the display name (names collide and get renamed).
   String get activeServerId => '';
-  String get activeMs => _activeMs;
-  set activeMs(String v) => _activeMs = v;
-  String get activeFlag => _activeFlag;
-  set activeFlag(String v) => _activeFlag = v;
-  RobotMode get robotMode => _robotMode;
-  set robotMode(RobotMode v) => _robotMode = v;
-  bool get toggling => _toggling;
-  set toggling(bool v) => _toggling = v;
 
   /// Bento reactions forwarded to the robot springs
   /// (window CustomEvent 'bento:drag' in the HTML).

@@ -69,10 +69,8 @@ const (
 	MethodUpdateInstall      = "update.install"
 	MethodUpdateDismiss      = "update.dismiss"
 
-	// Session elevation (Linux desktop): the UI asks for the sudo
-	// password once per session; the daemon validates and caches it in
-	// memory and runs helpers through sudo -S. Windows reports
-	// needed:false (per-action UAC is the platform mechanism).
+	// Compatibility methods. Persistent Linux credentials are managed
+	// explicitly with auth.remember and auth.forget.
 	MethodAuthStatus = "auth.status"
 	MethodAuthSet    = "auth.set"
 	MethodAuthClear  = "auth.clear"
@@ -337,7 +335,8 @@ func (s *Server) serveConn(nc net.Conn) {
 	}()
 
 	sc := bufio.NewScanner(nc)
-	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+	// A portable restore carries up to 32 MiB of authenticated records.
+	sc.Buffer(make([]byte, 64*1024), 33*1024*1024)
 	for sc.Scan() {
 		var req Message
 		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
@@ -345,6 +344,10 @@ func (s *Server) serveConn(nc net.Conn) {
 				return
 			}
 			continue
+		}
+		if req.Type == "auth.remember" {
+			// RawMessage owns a copy. Don't retain the original in the scanner.
+			clear(sc.Bytes())
 		}
 		if req.V != Version {
 			if !c.enqueue(Message{V: Version, ID: req.ID, Error: fmt.Sprintf("ipc version mismatch: got %q want %q", req.V, Version)}) {

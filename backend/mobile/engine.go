@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"connective/backend/internal/apps"
+	"connective/backend/internal/backup"
 	"connective/backend/internal/configgen"
 	"connective/backend/internal/connection"
 	"connective/backend/internal/logging"
@@ -102,8 +103,9 @@ type Engine struct {
 	// rule-set seeds live under it (rulesets.Dir).
 	dataDir string
 
-	mu       sync.Mutex
-	settings settings.Settings
+	mu              sync.Mutex
+	settingsWriteMu sync.Mutex
+	settings        settings.Settings
 	// probeOverride, when set (tests), replaces the diverse probe
 	// set so a black-holed endpoint cannot be masked by fallbacks
 	// reaching the real internet outside the tunnel.
@@ -170,6 +172,9 @@ func Open(dataDir string, controller Controller) (*Engine, error) {
 	}
 	store, err := persistence.New(dir)
 	if err != nil {
+		return nil, err
+	}
+	if err := store.RecoverRestore(); err != nil {
 		return nil, err
 	}
 	e := &Engine{
@@ -341,6 +346,35 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 		return `{"version":"1"}`, nil
 	case "state.get":
 		return e.stateGet(), nil
+	case "connection.probe":
+		if !e.machine.Connected() {
+			return "false", nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+		defer cancel()
+		return mustJSON(monitor.ProbeURLs(ctx, "", e.probeURLs(), 7*time.Second) == nil && e.machine.Connected()), nil
+	case "backup.snapshot":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return mustJSON(backup.Records{Servers: e.serverList, Subs: e.subs, Selected: e.sel.ServerID, Settings: e.settings}), nil
+	case "backup.restore":
+		if !e.connMu.TryLock() {
+			return "", fmt.Errorf("connection change in progress")
+		}
+		defer e.connMu.Unlock()
+		e.settingsWriteMu.Lock()
+		defer e.settingsWriteMu.Unlock()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		current := backup.Records{Servers: e.serverList, Subs: e.subs, Selected: e.sel.ServerID, Settings: e.settings}
+		next, err := backup.Restore(e.store, current, []byte(payloadJSON), true)
+		if err != nil {
+			return "", err
+		}
+		e.serverList, e.subs, e.sel.ServerID, e.settings = next.Servers, next.Subs, next.Selected, next.Settings
+		e.emit("event.servers", e.serversSnapshotLocked())
+		e.emit("event.subscriptions", e.subsSnapshotLocked())
+		return "true", nil
 	case "connection.connect":
 		return e.Connect(str("serverId"))
 	case "connection.disconnect":
@@ -736,6 +770,7 @@ func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byt
 		ClashSecret:  clashSecret,
 		MTU:          st.MTU,
 		ExcludeAddrs: exclude,
+		DomainRules:  st.DomainRules,
 		ServerPins:   pins,
 		DNSMode:      st.DNSMode,
 		RuleSetDir:   ruleSetDir,
@@ -1665,11 +1700,15 @@ func protectedHTTPClient(timeout time.Duration, protect func(fd int32) error) *h
 // --- settings ---
 
 func (e *Engine) updateSettings(payloadJSON string) (string, error) {
+	e.settingsWriteMu.Lock()
+	defer e.settingsWriteMu.Unlock()
 	// Partial updates merge onto CURRENT settings (desktop parity):
 	// unmarshaling into a zero Settings reset every absent field to
 	// zero/defaults, silently discarding untouched values.
 	e.mu.Lock()
 	next := e.settings
+	next.DomainRules = append([]string(nil), next.DomainRules...)
+	next.SplitApps = append([]string(nil), next.SplitApps...)
 	e.mu.Unlock()
 	if err := json.Unmarshal([]byte(payloadJSON), &next); err != nil {
 		return "", err

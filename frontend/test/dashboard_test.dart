@@ -99,14 +99,14 @@ void main() {
   }
 
   Future<void> flushTimers(WidgetTester tester) async {
-    // 150s: tap-triggered DaemonClient calls create their timeout
-    // timers in the fake zone — connection.connect's is 120s (see
+    // Tap-triggered DaemonClient calls create their timeout
+    // timers in the fake zone — connection.connect's is 190s (see
     // daemon_client.dart), so the old 90s pump (sized for the 60s
     // timers) left it pending at test end. If the RPC response
     // hasn't drained (real-zone socket) by then it reads as a
-    // pending timer; pumping past 120s fires it harmlessly (the
+    // pending timer; pumping past 190s fires it harmlessly (the
     // store's guarded handlers absorb the timeout).
-    await tester.pump(const Duration(seconds: 150));
+    await tester.pump(const Duration(seconds: 200));
   }
 
   Future<void> seedLab(WidgetTester tester) async {
@@ -209,25 +209,24 @@ void main() {
       'reconnecting',
       'disconnecting',
     };
-    for (var i = 0; i < 24 && busy.contains(store.connectionState); i++) {
+    // The selection response precedes the first connection event. Give
+    // real socket I/O time to finish before advancing the fake clock.
+    bool pending() =>
+        store.connectionActionPending || busy.contains(store.connectionState);
+    for (var i = 0; i < 24 && pending(); i++) {
       await tester
           .runAsync(() => Future.delayed(const Duration(milliseconds: 500)));
       await settle(tester);
     }
     if (store.connectionState == 'connected') {
       await tester.tap(find.byKey(const Key('connect-button')));
-      for (var i = 0; i < 16 && busy.contains(store.connectionState); i++) {
+      for (var i = 0; i < 16 && pending(); i++) {
         await tester
             .runAsync(() => Future.delayed(const Duration(milliseconds: 500)));
         await settle(tester);
       }
-      // Drain the disconnect RPC response in the real zone so its
-      // 60s fake-zone timeout timer is cancelled, not left pending
-      // (CI-only failure: locally the connect fails fast instead).
-      await tester
-          .runAsync(() => Future.delayed(const Duration(seconds: 2)));
-      await settle(tester);
     }
+    expect(pending(), isFalse);
     await flushTimers(tester);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
@@ -379,7 +378,9 @@ void main() {
         (w) => w.key?.toString().contains('dash-sub-header-') ?? false);
     expect(header, findsOneWidget);
     expect(find.byTooltip('Update subscription'), findsOneWidget);
-    expect(find.descendant(of: header, matching: find.byTooltip('Server tests')), findsOneWidget);
+    expect(
+        find.descendant(of: header, matching: find.byTooltip('Server tests')),
+        findsOneWidget);
     expect(find.byTooltip('Delete subscription'), findsOneWidget);
     await see(tester, find.text('T1'));
     final expandedCount = find.text('T1').evaluate().length;

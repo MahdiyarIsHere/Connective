@@ -12,6 +12,7 @@ class Notifier {
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   static bool _ready = false;
+  static int _nextId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   /// Surface init/show failures (permission denied, plugin missing).
   static void Function(String message)? onFailure;
@@ -30,8 +31,7 @@ class Notifier {
             defaultActionName: 'Open Connective'),
         // Android: status transitions (connect/failover). The VPN
         // foreground notification itself is owned by the VpnService.
-        android: const AndroidInitializationSettings(
-            '@mipmap/ic_launcher'),
+        android: const AndroidInitializationSettings('@mipmap/ic_launcher'),
         // Windows: REQUIRED — without windows settings the plugin
         // throws ArgumentError on initialize and notifications were
         // silently dead. guid is a fixed activation GUID for this
@@ -66,8 +66,7 @@ class Notifier {
     try {
       final android = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
-      final granted =
-          await android?.requestNotificationsPermission() ?? true;
+      final granted = await android?.requestNotificationsPermission() ?? true;
       if (granted != true) {
         onFailure?.call(
             'Notification permission denied — enable it in system settings to receive status notifications.');
@@ -85,7 +84,7 @@ class Notifier {
     if (!_ready) return;
     try {
       await _plugin.show(
-        id: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        id: _nextId++,
         title: title,
         body: body,
         payload: payload,

@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../../services/clipboard.dart';
+import '../../l10n/labels.dart';
 
 import '../../l10n/l10n_ext.dart';
 import '../../models/connection_state.dart';
@@ -148,14 +149,10 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         ? store.activeServerId
         : store.selectedServerId;
     final link = activeId.isEmpty ? null : await store.exportServer(activeId);
-    await Clipboard.setData(
-      ClipboardData(
-        text: jsonEncode({
-          'settings': store.settings.toJson(),
-          'server': link,
-        }),
-      ),
-    );
+    await copySensitive(jsonEncode({
+      'settings': store.settings.toJson(),
+      'server': link,
+    }));
     _exportTimer?.cancel();
     if (!mounted) return;
     setState(() => _exportLabel = 'Exported');
@@ -205,7 +202,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                             children: [
                               RadioRow(
                                 title: 'Stable',
-                                subtitle: 'Recommended tested releases and core patches',
+                                subtitle:
+                                    'Recommended tested releases and core patches',
                                 selected: svc.channel == 'stable',
                                 onTap: () => svc.setChannel('stable'),
                               ),
@@ -236,14 +234,16 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                             children: [
                               _switchRow(
                                 title: 'Auto-check on Wi-Fi',
-                                subtitle: 'Check for app and core updates in background',
+                                subtitle:
+                                    'Check for app and core updates in background',
                                 value: svc.autoCheck,
                                 onChanged: svc.setAutoCheck,
                               ),
                               const CardDivider(),
                               _switchRow(
                                 title: 'Auto-sync subscriptions',
-                                subtitle: 'Refresh server list and quota every 12 hours',
+                                subtitle:
+                                    'Refresh server list and quota every 12 hours',
                                 value: _autoSync,
                                 onChanged: (v) {
                                   setState(() => _autoSync = v);
@@ -334,7 +334,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                               children: [
                                 _maintenanceRow(
                                   title: 'Flush DNS cache',
-                                  subtitle: 'Restart the tunnel to clear local resolver entries',
+                                  subtitle:
+                                      'Restart the tunnel to clear local resolver entries',
                                   label: _flushLabel,
                                   onTap: _flushDns,
                                 ),
@@ -469,10 +470,10 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                         children: [
                           Text(
                             'Connective Android',
-                          style: AppText.headlineMd(AppColors.onSurface),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                            style: AppText.headlineMd(AppColors.onSurface),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           Text(
                             'v$_currentVersion · libbox $_libboxVersion',
                             style: AppText.monoSm(AppColors.onSurfaceVariant)
@@ -608,9 +609,10 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: AppText.titleMd(AppColors.onSurface)),
+                Text(localized(context, title),
+                    style: AppText.titleMd(AppColors.onSurface)),
                 Text(
-                  subtitle,
+                  localized(context, subtitle),
                   style: AppText.bodySm(AppColors.onSurfaceVariant),
                 ),
               ],
@@ -620,7 +622,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
           StitchSwitch(
             value: value,
             onChanged: onChanged,
-            semanticLabel: title,
+            semanticLabel: localized(context, title),
           ),
         ],
       ),
@@ -642,9 +644,10 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: AppText.titleMd(AppColors.onSurface)),
+                Text(localized(context, title),
+                    style: AppText.titleMd(AppColors.onSurface)),
                 Text(
-                  subtitle,
+                  localized(context, subtitle),
                   style: AppText.bodySm(AppColors.onSurfaceVariant),
                 ),
               ],
@@ -670,7 +673,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                       : AppColors.onSurface.withValues(alpha: 0.15),
                 ),
               ),
-              child: Text(label, style: AppText.labelSm(AppColors.onSurface)),
+              child: Text(localized(context, label),
+                  style: AppText.labelSm(AppColors.onSurface)),
             ),
           ),
         ],

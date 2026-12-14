@@ -28,10 +28,10 @@ only and never claims a state the daemon didn't report.
 - **DNS** — system, custom, and proxy-aware modes with leak-aware
   handling.
 - **Kill switch** — optional traffic lockdown around the tunnel.
-- **Auto server selection** — scoring with hysteresis (never naive
-  lowest-ping), plus one-tap manual selection.
-- **Automatic failover** — health monitoring with recovery and
-  server switching on degraded paths.
+- **Server ranking** — compare measured latency, throughput and reliability.
+  The server you select stays selected. Network profiles can reconnect to
+  that server automatically when you join a matching network type.
+- **Connection health** — monitor the active path and recover from network changes.
 - **Subscriptions** — add/edit/update, traffic (`subscription-userinfo`)
   and expiry metadata, local-preserving merge, per-subscription refresh.
 - **Server management** — import/export share links, edit, duplicate,
@@ -98,10 +98,16 @@ sudo rpm -Uvh connective-6.1.0-*.x86_64.rpm
 
 Launch **Connective** from the application menu. The UI never runs as
 root — privileged TUN/firewall operations go through a small helper
-binary. On Linux the app asks for your password once per session in
-its own popup and reuses it (in memory only, never stored) for every
-privileged operation that session; on Windows, UAC elevates per
-action.
+binary. Linux uses the system polkit agent through `pkexec` by default.
+
+In **Settings**, tick **Remember sudo password** to use the bundled VPN
+helper across Linux sessions. Enter your password and choose **Save**.
+Connective verifies it with `sudo` and saves it in your desktop keyring
+through `secret-tool` (libsecret). The option starts off. If the keyring
+is unavailable or verification fails, the helper uses the system prompt.
+Uncheck the box or click **Delete** to remove the keyring entry. If the
+keyring is locked, unlock it and retry deletion. This setting is independent
+of server encryption and excluded from portable backups. Updates use polkit.
 
 **Windows** — download `Connective-<version>-windows-x64-setup.exe`
 from [GitHub Releases](https://github.com/calledLifelss/Connective/releases)

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../components/server_dialogs.dart';
+import '../components/undo_delete.dart';
 import '../components/update_banner.dart';
 import '../components/subscription_card.dart';
 import '../components/update_dialog.dart';
@@ -214,7 +215,11 @@ class StitchLiveState extends ConnectiveState {
   @override
   String get activeNode {
     final s = _headlineServer();
-    return s == null ? 'No server' : rowName(s);
+    return s == null
+        ? 'No server'
+        : store.private
+            ? '••••'
+            : rowName(s);
   }
 
   @override
@@ -231,7 +236,7 @@ class StitchLiveState extends ConnectiveState {
   @override
   String get activeFlag {
     final s = _headlineServer();
-    return s == null ? '' : flagOf(s);
+    return s == null || store.private ? '' : flagOf(s);
   }
 
   @override
@@ -244,7 +249,7 @@ class StitchLiveState extends ConnectiveState {
   String get latencyBreakdownText {
     final s = _headlineServer();
     if (s == null) return '—';
-    return '${rowName(s)} · ${s.health} · ${s.latencyLabel}';
+    return '${store.private ? '••••' : rowName(s)} · ${s.health} · ${s.latencyLabel}';
   }
 
   // --- servers / subscription / logs / apps ---
@@ -257,22 +262,31 @@ class StitchLiveState extends ConnectiveState {
   // also broke identity-based contains() checks downstream).
   List<StitchServerRow>? _cachedLiveServers;
   List<dynamic>? _liveServersSrc;
+  String _rowKey = '';
   List<StitchSubInfo>? _cachedLiveSubs;
   List<dynamic>? _liveSubsSrc;
 
   @override
   List<StitchServerRow>? get liveServers {
     final src = store.servers;
-    if (_cachedLiveServers != null && identical(_liveServersSrc, src)) {
+    final key =
+        '${store.insights.revision}/${store.private}/${store.serverSort}/${store.recentServerIds.join(',')}';
+    if (_cachedLiveServers != null &&
+        identical(_liveServersSrc, src) &&
+        key == _rowKey) {
       return _cachedLiveServers;
     }
     final built = [
-      for (final s in src.where((s) => !s.isInfoEntry))
+      for (final s in store.applyServerView(
+          src.where((s) => !s.isInfoEntry).toList(),
+          filter: 'all'))
         StitchServerRow(
           id: s.id,
-          name: rowName(s),
+          name: store.private ? '••••' : rowName(s),
+          health: s.health,
+          score: store.insights.score(s, store.serverSort),
           ms: s.latencyMs,
-          flag: flagOf(s),
+          flag: store.private ? '' : flagOf(s),
           offline: s.health == 'unhealthy',
           fav: s.favorite,
           protocolLine: s.compactInfo,
@@ -282,10 +296,21 @@ class StitchLiveState extends ConnectiveState {
     ];
     _cachedLiveServers = built;
     _liveServersSrc = src;
+    _rowKey = key;
     return built;
   }
 
   StitchSubInfo _subInfo(Subscription sub) {
+    if (store.private) {
+      return StitchSubInfo(
+          subId: sub.id,
+          name: '••••',
+          detail: '',
+          usedText: '',
+          percentText: '',
+          fraction: 0,
+          badgeLetter: '•');
+    }
     final t = sub.traffic;
     final detailParts = <String>[
       '${sub.serverCount} servers',
@@ -314,7 +339,9 @@ class StitchLiveState extends ConnectiveState {
   @override
   List<StitchSubInfo>? get liveSubscriptions {
     final src = store.subscriptions;
-    if (_cachedLiveSubs != null && identical(_liveSubsSrc, src)) {
+    if (_cachedLiveSubs != null &&
+        identical(_liveSubsSrc, src) &&
+        _cachedLiveSubs!.every((s) => (s.name == '••••') == store.private)) {
       return _cachedLiveSubs;
     }
     final built = [for (final sub in src) _subInfo(sub)];
@@ -382,7 +409,9 @@ class StitchLiveState extends ConnectiveState {
       .replaceFirst('https://', '');
 
   @override
-  String? get errorText => store.lastError;
+  String? get errorText => store.private && store.lastError != null
+      ? 'Operation failed. Check connection health.'
+      : store.lastError;
 
   @override
   bool get busyDisconnecting =>
@@ -539,7 +568,8 @@ class StitchLiveState extends ConnectiveState {
           Rect.fromLTWH(position.dx, position.dy, 0, 0), Rect.zero),
       items: const [
         PopupMenuItem(value: 'delay', child: Text('Real delay test')),
-        PopupMenuItem(value: 'download', child: Text('Download speed test · 10 MB')),
+        PopupMenuItem(
+            value: 'download', child: Text('Download speed test · 10 MB')),
         PopupMenuItem(value: 'edit', child: Text('Edit server')),
         PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
         PopupMenuItem(value: 'copy', child: Text('Copy share link')),
@@ -578,7 +608,7 @@ class StitchLiveState extends ConnectiveState {
               ),
             ) ??
             false;
-        if (ok) await store.removeServer(v.id);
+        if (ok && ctx.mounted) await removeWithUndo(ctx, store, v.id);
     }
   }
 
@@ -593,7 +623,9 @@ class StitchLiveState extends ConnectiveState {
         const PopupMenuItem(value: 'import', child: Text('Import server link')),
         if (sub != null) ...[
           const PopupMenuItem(value: 'test', child: Text('Real delay test')),
-          const PopupMenuItem(value: 'download', child: Text('Download speed test · 10 MB per server')),
+          const PopupMenuItem(
+              value: 'download',
+              child: Text('Download speed test · 10 MB per server')),
           const PopupMenuItem(value: 'edit', child: Text('Edit subscription')),
           const PopupMenuItem(
               value: 'delete', child: Text('Delete subscription')),

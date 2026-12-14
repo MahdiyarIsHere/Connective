@@ -36,15 +36,11 @@ void main() {
     await store.addSubscription(
         'Germany Servers', 'http://127.0.0.1:${lab.subPort}/sub');
     await store.updateSubscriptions();
-    await store.testServers();
-    for (var i = 0; i < 40 && store.testingServers.isNotEmpty; i++) {
-      await Future.delayed(const Duration(milliseconds: 250));
-    }
-    // Deterministic latencies (see design_system_test): measured
-    // loopback values flip server-row latency labels between runs.
+    // Pin both health and latency. An asynchronous network test can
+    // otherwise change row order, score and progress during capture.
     store.servers = [
       for (final s in store.servers)
-        s.copyWith(latencyMs: s.name == 'T2' ? 45 : 23),
+        s.copyWith(health: 'healthy', latencyMs: s.name == 'T2' ? 45 : 23),
     ];
   });
 

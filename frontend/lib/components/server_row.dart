@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'undo_delete.dart';
 
 import '../models/connection_state.dart';
 import '../models/server.dart';
@@ -384,7 +385,9 @@ class _ServerRowState extends State<ServerRow> {
               ),
             ) ??
             false;
-        if (ok) await store.removeServer(server.id);
+        if (ok && context.mounted) {
+          await removeWithUndo(context, store, server.id);
+        }
         break;
     }
   }

@@ -22,9 +22,11 @@ import (
 // bytes are dropped at a line boundary. All methods are goroutine-safe;
 // the logger sink may be called from any goroutine.
 type daemonLogFile struct {
-	mu     sync.Mutex
-	path   string
-	writes int
+	mu         sync.Mutex
+	path       string
+	writes     int
+	memoryOnly bool
+	small      bool
 }
 
 const (
@@ -38,6 +40,18 @@ func newDaemonLogFile(dataDir string) *daemonLogFile {
 }
 
 // appendEntry is a Logger sink: persist one entry (INFO+ only).
+func (f *daemonLogFile) retention(mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memoryOnly = mode == "session"
+	f.small = mode == "small"
+	if f.memoryOnly {
+		_ = os.Remove(f.path)
+		return
+	}
+	f.rotateLocked()
+}
+
 func (f *daemonLogFile) appendEntry(e logging.Entry) {
 	if e.Level < logging.INFO {
 		return
@@ -48,6 +62,9 @@ func (f *daemonLogFile) appendEntry(e logging.Entry) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.memoryOnly {
+		return
+	}
 	fh, err := os.OpenFile(f.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
@@ -64,14 +81,18 @@ func (f *daemonLogFile) appendEntry(e logging.Entry) {
 // keeping roughly the newest half. Caller holds f.mu.
 func (f *daemonLogFile) rotateLocked() {
 	fi, err := os.Stat(f.path)
-	if err != nil || fi.Size() <= daemonLogMaxBytes {
+	limit := daemonLogMaxBytes
+	if f.small {
+		limit = 128 << 10
+	}
+	if err != nil || fi.Size() <= int64(limit) {
 		return
 	}
 	raw, err := os.ReadFile(f.path)
 	if err != nil {
 		return
 	}
-	keep := daemonLogKeep
+	keep := limit / 2
 	if keep > len(raw) {
 		keep = len(raw)
 	}
@@ -92,6 +113,9 @@ func (f *daemonLogFile) rotateLocked() {
 func (f *daemonLogFile) load() []logging.Entry {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.memoryOnly {
+		return nil
+	}
 	fh, err := os.Open(f.path)
 	if err != nil {
 		return nil

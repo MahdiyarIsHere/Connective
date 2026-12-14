@@ -19,8 +19,12 @@ class DaemonClient extends BackendClient {
   /// 5-minute daemon-side budget. Timing these out at 10s turned every
   /// real-world connect into a false "Backend unavailable".
   static const _timeouts = {
-    'connection.connect': Duration(seconds: 120),
-    'connection.disconnect': Duration(seconds: 60),
+    'connection.connect': Duration(seconds: 190),
+    'keyring.enable': Duration(seconds: 55),
+    'auth.remember': Duration(seconds: 60),
+    'auth.forget': Duration(seconds: 60),
+    'backup.restore': Duration(seconds: 60),
+    'connection.disconnect': Duration(seconds: 190),
     'subscriptions.update': Duration(seconds: 330),
     'subscriptions.add': Duration(seconds: 330),
     'subscriptions.edit': Duration(seconds: 330),
@@ -36,7 +40,8 @@ class DaemonClient extends BackendClient {
 
   /// A peer streaming without newlines must not grow the buffer (and
   /// memory) without bound.
-  static const _maxBuffer = 4 * 1024 * 1024;
+  // Allow a 32 MiB backup snapshot plus the IPC envelope.
+  static const _maxBuffer = 33 * 1024 * 1024;
 
   /// Broadcast stream of daemon events (event.state, event.stats, …).
   @override

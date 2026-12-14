@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'insights.dart';
 
 import 'package:launch_at_startup/launch_at_startup.dart';
 
@@ -21,6 +23,12 @@ import '../services/notifier.dart';
 /// understandable messages; details stay in Logs.
 String friendlyError(Object e) {
   final msg = e.toString();
+  if (msg.contains('elevation password required')) {
+    return 'Restart Connective to update the background service.';
+  }
+  if (msg.contains('elevation prompt') || msg.contains('pkexec')) {
+    return 'Administrator permission was unavailable. Check system authorization and try again.';
+  }
   if (msg.contains('no servers available')) {
     return 'No servers yet. Add a subscription first.';
   }
@@ -147,6 +155,156 @@ class AppStore extends ChangeNotifier {
   StreamSubscription<Map<String, dynamic>>? _events;
   Timer? _uiSaveDebounce;
   bool _disposed = false;
+  final insights = Insights();
+  StreamSubscription<List<ConnectivityResult>>? _networkEvents;
+  Timer? _reminders, _networkDelay;
+  String network = 'unknown';
+  bool get private => insights.flag('privacy');
+  bool protectedRecords = false;
+  bool sudoEnabled = false, sudoStored = false;
+  bool _sudoBusy = false;
+  int _sudoRevision = 0;
+  bool get sudoBusy => _sudoBusy;
+
+  Future<bool> changeSudoPassword(String? password) async {
+    if (_sudoBusy || !Platform.isLinux) return false;
+    _sudoRevision++;
+    _sudoBusy = true;
+    notifyListeners();
+    try {
+      final ok = password == null
+          ? await client.call('auth.forget')
+          : await client.call('auth.remember', {'password': password});
+      if (ok != true) return false;
+      sudoStored = sudoEnabled = password != null;
+      return true;
+    } catch (_) {
+      // Deletion can disable use even if the keyring stays locked.
+      // Only refresh flags. Never send credential errors to logs.
+      await _refreshSudoStatus();
+      return false;
+    } finally {
+      _sudoBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _refreshSudoStatus() async {
+    final revision = _sudoRevision;
+    try {
+      final state = await client.call('state.get');
+      if (revision == _sudoRevision &&
+          state is Map &&
+          state.containsKey('sudoStored')) {
+        sudoStored = state['sudoStored'] == true;
+        sudoEnabled = state['sudoEnabled'] == true;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> enableKeyring() => _guarded(() async {
+        protectedRecords = await client.call('keyring.enable') == true;
+        notifyListeners();
+      });
+  AppSettings get activeSettings => _appliedRouting ?? settings;
+  String get pathSummary =>
+      '$network · ${activeSettings.tunEnabled ? 'TUN' : 'Proxy'} · ${activeSettings.routingMode} · ${activeSettings.dnsMode} DNS';
+  Future<void> startInsights() async {
+    await insights.load();
+    if (_disposed) return;
+    if (ConnectionStates.isConnected(connectionState)) {
+      insights.rememberServer(activeServerId);
+    }
+    _insightsReady = true;
+    serverSort = insights.value('sort', 'original');
+    insights.addListener(notifyListeners);
+    _checkAlerts();
+    _reminders = Timer.periodic(const Duration(hours: 1), (_) {
+      insights.prune();
+      _checkAlerts();
+      if (insights.flag('autoTest') &&
+          ['wifi', 'ethernet'].contains(network) &&
+          testingServers.isEmpty &&
+          !quitInProgress) {
+        final favorites =
+            servers.where((s) => s.favorite).map((s) => s.id).toList();
+        if (favorites.isNotEmpty) testServers(favorites);
+      }
+    });
+    try {
+      _networkEvents = Connectivity()
+          .onConnectivityChanged
+          .listen(_networkChanged, onError: (_) {});
+      _networkChanged(await Connectivity().checkConnectivity());
+    } catch (_) {
+      network = 'unknown';
+    }
+  }
+
+  void _networkChanged(List<ConnectivityResult> links) {
+    final type =
+        links.where((e) => e != ConnectivityResult.vpn).firstOrNull?.name;
+    if (_disposed || type == null) return;
+    _networkDelay?.cancel();
+    if (type == network) return;
+    _networkDelay = Timer(const Duration(seconds: 2), () async {
+      network = type;
+      notifyListeners();
+      if (type != 'none' &&
+          !backendAlive &&
+          !quitInProgress &&
+          !Platform.isAndroid) {
+        await reconnect();
+      }
+      if (_disposed || quitInProgress || network != type || !backendAlive) {
+        return;
+      }
+      final profile = insights.group('profiles')[type];
+      if (profile == null || type == 'none') return;
+      await applyProfile(profile);
+      if (_disposed || network != type || lastError != null || quitInProgress) {
+        return;
+      }
+      if (profile['connect'] == true &&
+          identical(profile, insights.group('profiles')[type]) &&
+          !connectionActionPending &&
+          connectionState == ConnectionStates.disconnected &&
+          hasManualSelection) {
+        await toggleConnection();
+      }
+    });
+  }
+
+  Future<void> applyProfile(Map profile) async {
+    await updateSettings(settings.copyWith(
+        routingMode: profile['routingMode'],
+        dnsMode: profile['dnsMode'],
+        killSwitch: profile['killSwitch'],
+        tunEnabled: profile['tunEnabled'],
+        splitMode: profile['splitMode'],
+        splitApps: List<String>.from(profile['splitApps']),
+        domainRules: List<String>.from(profile['domainRules']),
+        mtu: profile['mtu'] is int ? profile['mtu'] : null));
+    if (lastError == null && !_disposed) setServerSort(profile['sort']);
+  }
+
+  void _checkAlerts() {
+    if (!_insightsReady) return;
+    if (!notificationsEnabled || insights.flag('muteReminders')) return;
+    for (final sub in subscriptions.where((s) => s.enabled)) {
+      final notices = insights.reminders(sub, DateTime.now());
+      if (notices.isNotEmpty) {
+        _notify(
+            private || insights.flag('lock')
+                ? 'Connective'
+                : 'Connective · ${sub.name}',
+            notices.join(' · '));
+      }
+    }
+  }
+
+  bool _insightsReady = false;
   Future<void>? _connectFuture;
 
   @override
@@ -170,17 +328,6 @@ class AppStore extends ChangeNotifier {
   String selectedServerId = '';
   String? lastError;
 
-  /// Session elevation (Linux desktop): the daemon needs a sudo
-  /// password to run privileged helper operations. The app collects it
-  /// once per session in a popup (see [provideAuthPassword]) instead of
-  /// a polkit dialog per action. [authRequired] flips true when a
-  /// privileged operation reports the auth-required marker; the app
-  /// shell shows the popup while it is set.
-  bool authRequired = false;
-
-  /// True once the daemon has validated and cached a session password.
-  bool authCached = false;
-
   /// Routing settings in effect when the running tunnel was built
   /// (captured on every transition into a connected state). Null while
   /// not connected; compared against [settings] by
@@ -199,6 +346,7 @@ class AppStore extends ChangeNotifier {
         s.killSwitch,
         s.splitMode,
         s.splitApps.join('\n'),
+        s.domainRules.join('\n'),
         s.mtu,
       ];
 
@@ -271,13 +419,11 @@ class AppStore extends ChangeNotifier {
 
   /// Dashboard server list controls (UI-local, no backend changes).
   /// Filters: all | healthy | favorites | fastest | recent.
-  /// Sorts: latency | name | load.
+  /// Sorting options are defined in sortLabels.
   String serverFilter = 'all';
   String serverSort = 'latency';
 
-  /// Recently used server ids (most recent first, max 12, in-memory).
-  /// Updated whenever the daemon reports a new active server.
-  List<String> recentServerIds = const [];
+  List<String> get recentServerIds => insights.recentServerIds;
 
   void setServerFilter(String v) {
     serverFilter = v;
@@ -285,23 +431,16 @@ class AppStore extends ChangeNotifier {
   }
 
   void setServerSort(String v) {
+    if (['fastest', 'recent'].contains(serverFilter)) serverFilter = 'all';
     serverSort = v;
+    if (_insightsReady) insights.set('sort', v);
     notifyListeners();
   }
 
-  void _touchRecent(String id) {
-    if (id.isEmpty) return;
-    final next = [
-      id,
-      for (final e in recentServerIds)
-        if (e != id) e
-    ];
-    if (next.length > 12) next.removeRange(12, next.length);
-    recentServerIds = next;
-  }
-
   /// Apply search + filter + sort to a server list (presentation only).
-  List<Server> applyServerView(List<Server> input, {String query = ''}) {
+  List<Server> applyServerView(List<Server> input,
+      {String query = '', String? filter}) {
+    final serverFilter = filter ?? this.serverFilter;
     var out = [...input];
     final q = query.trim().toLowerCase();
     if (q.isNotEmpty) {
@@ -319,14 +458,14 @@ class AppStore extends ChangeNotifier {
     // back the first 20 alphabetically (fastest) or recency in
     // latency order (recent), which is not what the chip promises.
     if (serverFilter == 'fastest') {
-      out = out.where((s) => s.latencyMs >= 0).toList()
+      out = out
+          .where((s) => s.latencyMs >= 0 && s.health != 'unhealthy')
+          .toList()
         ..sort((a, b) => _latencyRank(a).compareTo(_latencyRank(b)));
       return out.length > 20 ? out.sublist(0, 20) : out;
     }
     if (serverFilter == 'recent') {
-      final order = {
-        for (var i = 0; i < recentServerIds.length; i++) recentServerIds[i]: i
-      };
+      final order = {for (final (i, id) in recentServerIds.indexed) id: i};
       final seen = out.where((s) => order.containsKey(s.id)).toList();
       seen.sort((a, b) => order[a.id]!.compareTo(order[b.id]!));
       return seen;
@@ -342,6 +481,23 @@ class AppStore extends ChangeNotifier {
         break;
     }
     switch (serverSort) {
+      case 'original':
+        return out;
+      case 'country':
+        out.sort((a, b) => a.country.compareTo(b.country));
+      case 'favorites':
+        out.sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0));
+      case 'download':
+        out.sort((a, b) => b.downloadBps.compareTo(a.downloadBps));
+      case 'recent':
+        final order = {for (final (i, id) in recentServerIds.indexed) id: i};
+        out.sort(
+            (a, b) => (order[a.id] ?? 9999).compareTo(order[b.id] ?? 9999));
+      case 'balanced' || 'gaming' || 'stable' || 'streaming':
+        final scores = {
+          for (final s in out) s.id: insights.score(s, serverSort) ?? -1
+        };
+        out.sort((a, b) => scores[b.id]!.compareTo(scores[a.id]!));
       case 'name':
         out.sort((a, b) =>
             a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
@@ -512,6 +668,16 @@ class AppStore extends ChangeNotifier {
 
   // --- lifecycle ---
 
+  /// Keep the address for Retry even when startup failed before IPC bound.
+  void backendStartupFailed(String address, String message,
+      {bool retry = false}) {
+    _socketPath = address;
+    lastError = message;
+    _backendAlive = false;
+    if (retry) _scheduleAutoReconnect();
+    notifyListeners();
+  }
+
   /// Connect the socket, attach events, load everything.
   Future<void> boot(String socketPath) async {
     _socketPath = socketPath;
@@ -545,41 +711,6 @@ class AppStore extends ChangeNotifier {
   /// (launcher.ensure). Null in tests / Android, where reconnect simply
   /// re-dials the known socket.
   Future<bool> Function()? ensureBackend;
-
-  /// The operation to retry after a successful elevation unlock.
-  /// [_guarded] failures are generic (any privileged op can prompt);
-  /// retrying toggleConnection unconditionally turned a server switch
-  /// while connected into a disconnect. Set by the connect paths.
-  Future<void> Function()? _pendingAuthRetry;
-
-  /// Generation token for [_pendingAuthRetry]: the retry is armed at
-  /// operation entry and MUST be disarmed when that operation
-  /// completes without needing elevation. Without the token check a
-  /// stale retry survived successful operations and the next
-  /// unrelated unlock replayed it — e.g. toggling (and thus
-  /// disconnecting) a tunnel the user had since connected.
-  Object? _pendingAuthRetryToken;
-
-  Object _armAuthRetry(Future<void> Function() retry) {
-    final token = Object();
-    _pendingAuthRetryToken = token;
-    _pendingAuthRetry = retry;
-    return token;
-  }
-
-  void _clearAuthRetry(Object token) {
-    if (identical(_pendingAuthRetryToken, token)) {
-      _pendingAuthRetryToken = null;
-      _pendingAuthRetry = null;
-    }
-  }
-
-  Future<void> Function()? consumeAuthRetry() {
-    final retry = _pendingAuthRetry;
-    _pendingAuthRetry = null;
-    _pendingAuthRetryToken = null;
-    return retry;
-  }
 
   void attachEvents() {
     // Notification failure/tap surfacing (bug42): failures land in
@@ -637,11 +768,28 @@ class AppStore extends ChangeNotifier {
             _appliedRouting = null;
           }
           final srv = m['server'] as String?;
+          final previousServer = activeServerId;
+          final eventServer = srv?.isNotEmpty == true
+              ? srv!
+              : previousServer.isNotEmpty
+                  ? previousServer
+                  : selectedServerId;
+          insights.transition(
+              prev,
+              connectionState,
+              ConnectionStates.isConnected(prev) && previousServer.isNotEmpty
+                  ? previousServer
+                  : eventServer,
+              path: pathSummary);
           if (ConnectionStates.isConnected(connectionState) ||
               ConnectionStates.isBusy(connectionState)) {
             if (srv != null && srv.isNotEmpty) {
               activeServerId = srv;
-              _touchRecent(srv);
+              if (prev == connectionState &&
+                  ConnectionStates.isConnected(prev) &&
+                  srv != previousServer) {
+                insights.rememberServer(srv);
+              }
             }
           } else {
             // Settled disconnected/error: drop the stale active id
@@ -675,11 +823,13 @@ class AppStore extends ChangeNotifier {
               Subscription.fromJson(Map<String, dynamic>.from(e as Map))
           ];
           updatingSubs.clear();
+          _checkAlerts();
           notifyListeners();
         }
       case 'event.stats':
         if (p is Map) {
           stats = TrafficStats.fromJson(Map<String, dynamic>.from(p));
+          insights.traffic(activeServer, stats);
           notifyListeners();
         }
       case 'event.health':
@@ -688,6 +838,17 @@ class AppStore extends ChangeNotifier {
           // A cancelled or superseded run can still have queued bridge events.
           if (m['runId'] != null && m['runId'] != _testRun) return;
           final id = m['serverId'] as String? ?? '';
+          if (m.containsKey('latencyMs') || m.containsKey('downloadBps')) {
+            final download = testingDownload && m['runId'] != null;
+            final ms = (m['latencyMs'] as num?)?.toInt();
+            final speed = (m['downloadBps'] as num?)?.toInt();
+            insights.sample(id,
+                ok: download
+                    ? (speed ?? 0) > 0
+                    : m['health'] != 'unhealthy' && (ms ?? -1) >= 0,
+                ms: download ? null : ms,
+                speed: download ? speed : null);
+          }
           servers = [
             for (final s in servers)
               if (s.id != id) s else _withHealth(s, m),
@@ -715,14 +876,18 @@ class AppStore extends ChangeNotifier {
   /// state changes notify — never progress noise.
   void _announceTransition(String prev, String next) {
     if (prev == next) return;
-    final name = activeServer?.displayName ?? '';
+    final name =
+        private || insights.flag('lock') ? '' : activeServer?.displayName ?? '';
     if (next == ConnectionStates.connected) {
       _notify('Connective: connected',
           name.isEmpty ? 'VPN is active.' : 'Connected via $name.');
     } else if (next == ConnectionStates.error &&
         prev == ConnectionStates.connected) {
-      _notify('Connective: disconnected unexpectedly',
-          lastError ?? 'The connection dropped.');
+      _notify(
+          'Connective: disconnected unexpectedly',
+          private || insights.flag('lock')
+              ? 'The connection dropped.'
+              : lastError ?? 'The connection dropped.');
     }
   }
 
@@ -732,13 +897,14 @@ class AppStore extends ChangeNotifier {
         health: m['health'] as String?,
       );
 
-  Future<void> _guarded(Future<void> Function() fn) async {
+  Future<void> _guarded(Future<void> Function() fn,
+      {bool clearError = true}) async {
     try {
       await fn();
       // Success clears stale errors (bug47): previously lastError
       // survived until the next connected transition, so the NEXT
       // operation's success path toasted the PREVIOUS failure.
-      if (lastError != null) {
+      if (clearError && lastError != null) {
         lastError = null;
         notifyListeners();
       }
@@ -756,16 +922,6 @@ class AppStore extends ChangeNotifier {
       // backend (§7).
       if (_isTransportError(e)) {
         _backendDied();
-      }
-      // Elevation needed and no session password cached: hand off to
-      // the password popup instead of an error banner. The popup's
-      // success path retries the original action. (The daemon only
-      // emits this marker on the Linux sudo-session flow; Windows
-      // elevation is per-action UAC and never produces it.)
-      if (e.toString().contains('elevation password required')) {
-        authRequired = true;
-        notifyListeners();
-        return;
       }
       final message = friendlyError(e);
       if (_connectCommand) _logConnectFailure(message);
@@ -811,57 +967,11 @@ class AppStore extends ChangeNotifier {
       if (_isTransportError(e)) {
         _backendDied();
       }
-      if (e.toString().contains('elevation password required')) {
-        authRequired = true;
-        notifyListeners();
-        return friendlyError(e);
-      }
       final msg = friendlyError(e);
       lastError = msg;
       notifyListeners();
       return msg;
     }
-  }
-
-  /// Validates and caches the session sudo password in the daemon.
-  /// Returns true on success; false when the password was rejected
-  /// (the dialog asks again). Other failures (no sudo, not a sudoer)
-  /// land in [lastError] and return false as well — the dialog shows
-  /// them as its error text.
-  Future<bool> provideAuthPassword(String password) async {
-    try {
-      await client.call('auth.set', {'password': password});
-      authCached = true;
-      authRequired = false;
-      notifyListeners();
-      return true;
-    } catch (e) {
-      if (e.toString().contains('password rejected')) {
-        return false;
-      }
-      lastError = friendlyError(e);
-      authRequired = false;
-      notifyListeners();
-      rethrow;
-    }
-  }
-
-  /// Cancel the elevation prompt (user dismissed the popup).
-  void dismissAuthPrompt() {
-    _pendingAuthRetry = null;
-    _pendingAuthRetryToken = null;
-    authRequired = false;
-    lastError = 'Administrator permission is required to manage the VPN.';
-    notifyListeners();
-  }
-
-  /// Drop the daemon's cached session password.
-  Future<void> clearAuthPassword() async {
-    try {
-      await client.call('auth.clear');
-    } catch (_) {}
-    authCached = false;
-    notifyListeners();
   }
 
   /// True when [e] signals a broken IPC channel rather than a
@@ -969,18 +1079,27 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> _refreshAllImpl() => _guarded(() async {
+        final revision = _sudoRevision;
         final rawState = await client.call('state.get');
         final state = rawState is Map
             ? Map<String, dynamic>.from(rawState)
             : <String, dynamic>{};
         final prevState = connectionState;
+        protectedRecords = state['protectedRecords'] == true;
+        if (!_sudoBusy && revision == _sudoRevision) {
+          sudoEnabled = state['sudoEnabled'] == true;
+          sudoStored = state['sudoStored'] == true;
+        }
         connectionState = state['state'] as String? ?? connectionState;
         // Stale active id: the daemon reports its last server even
         // while disconnected; mirroring it kept a ghost "active"
         // server (and toggle fallbacks connected to it) forever.
         if (ConnectionStates.isConnected(connectionState)) {
-          activeServerId = state['server'] as String? ?? activeServerId;
-          if (activeServerId.isNotEmpty) _touchRecent(activeServerId);
+          final id = state['server'] as String? ?? activeServerId;
+          if (prevState != connectionState || activeServerId != id) {
+            insights.rememberServer(id);
+          }
+          activeServerId = id;
         } else if (!ConnectionStates.isBusy(connectionState)) {
           activeServerId = '';
         }
@@ -1023,9 +1142,10 @@ class AppStore extends ChangeNotifier {
             for (final e in subs)
               Subscription.fromJson(Map<String, dynamic>.from(e as Map))
           ];
+          _checkAlerts();
         }
         notifyListeners();
-      });
+      }, clearError: false);
 
   Future<void> loadUiState() async {
     try {
@@ -1106,8 +1226,16 @@ class AppStore extends ChangeNotifier {
   /// to a clean Disconnected state instead of staying stuck mid-connect.
   bool _connectCommand = false;
   bool _toggleInFlight = false;
+  bool _cancelInFlight = false;
+  bool _selectingForConnect = false;
+  bool get connectionActionPending =>
+      _selectingForConnect ||
+      _toggleInFlight ||
+      _cancelInFlight ||
+      _reconnectingToApply;
 
   Future<void> toggleConnection() async {
+    if (_selectingForConnect || _reconnectingToApply || _cancelInFlight) return;
     // Single-flight: a second tap (or a server-row connect racing
     // the robot) must not queue a duplicate connect whose busy
     // error then flips the UI to disconnected mid-connect. A tap
@@ -1116,9 +1244,15 @@ class AppStore extends ChangeNotifier {
     // context; mobile queues it behind the connect call) rather
     // than silently ignoring the user.
     if (_toggleInFlight) {
-      await _guarded(() async {
-        await client.call('connection.disconnect');
-      });
+      if (!_connectCommand) return;
+      _cancelInFlight = true;
+      try {
+        await _guarded(() async {
+          await client.call('connection.disconnect');
+        });
+      } finally {
+        _cancelInFlight = false;
+      }
       return;
     }
     _toggleInFlight = true;
@@ -1126,15 +1260,11 @@ class AppStore extends ChangeNotifier {
       await _toggleConnection();
     } finally {
       _toggleInFlight = false;
+      if (sudoEnabled && !_sudoBusy) unawaited(_refreshSudoStatus());
     }
   }
 
   Future<void> _toggleConnection() async {
-    // If elevation interrupts this call, the auth dialog retries this
-    // exact operation (re-evaluated against the state at retry time).
-    // Armed now, disarmed below unless elevation actually fired
-    // (authRequired) — a stale retry must never outlive success.
-    final token = _armAuthRetry(toggleConnection);
     if (ConnectionStates.isConnected(connectionState) ||
         ConnectionStates.isBusy(connectionState)) {
       // Connected: disconnect. Busy (connecting/reconnecting from
@@ -1143,7 +1273,6 @@ class AppStore extends ChangeNotifier {
       await _guarded(() async {
         await client.call('connection.disconnect');
       });
-      if (!authRequired) _clearAuthRetry(token);
       return;
     }
     _connectCommand = true;
@@ -1161,7 +1290,6 @@ class AppStore extends ChangeNotifier {
     } finally {
       _connectCommand = false;
     }
-    if (!authRequired) _clearAuthRetry(token);
   }
 
   /// Mirror a failed connect into the Logs tab and re-sync state
@@ -1206,55 +1334,45 @@ class AppStore extends ChangeNotifier {
   /// [toggleConnection] here would only disconnect, which is exactly
   /// what the server row's Connect/Reconnect button must not do.
   Future<void> connectToServer(String id) async {
-    final token = _armAuthRetry(() => connectToServer(id));
-    await _guarded(() async {
-      // A failed select (unknown server, transport, elevation)
-      // must abort: proceeding connected the PREVIOUS selection.
-      if (!await selectServer(id)) return;
-      if (ConnectionStates.isConnected(connectionState)) {
-        await reconnectToApply();
-      } else {
-        await toggleConnection();
+    if (connectionActionPending || ConnectionStates.isBusy(connectionState)) {
+      return;
+    }
+    _selectingForConnect = true;
+    try {
+      if (!await selectServer(id) || _disposed || selectedServerId != id) {
+        return;
       }
-    });
-    if (!authRequired) _clearAuthRetry(token);
+    } finally {
+      _selectingForConnect = false;
+    }
+    if (ConnectionStates.isConnected(connectionState)) {
+      await reconnectToApply();
+    } else {
+      await toggleConnection();
+    }
   }
 
   Future<void> reconnectToApply() async {
-    final token = _armAuthRetry(reconnectToApply);
-    await _guarded(() async {
-      if (_reconnectingToApply ||
-          !ConnectionStates.isConnected(connectionState)) {
-        return;
-      }
-      _reconnectingToApply = true;
-      _connectCommand = true;
-      try {
-        await client.call('connection.disconnect');
-        final target = selectedServerIdOrActive;
+    if (connectionActionPending ||
+        !ConnectionStates.isConnected(connectionState)) {
+      return;
+    }
+    final target = selectedServerIdOrActive;
+    _reconnectingToApply = true;
+    _connectCommand = true;
+    try {
+      await _guarded(() async {
         if (target.isEmpty) {
           throw Exception('no server selected: pick a server first');
         }
+        await client.call('connection.disconnect');
         await client.call('connection.connect', {'serverId': target});
-      } catch (e) {
-        // Elevation failures must reach the password popup, not the
-        // generic failure log below (which swallowed the marker and
-        // left the user with no way to unlock this operation).
-        if (e.toString().contains('elevation password required')) {
-          authRequired = true;
-          notifyListeners();
-        } else {
-          final message = friendlyError(e);
-          _logConnectFailure(message);
-          lastError = message;
-          notifyListeners();
-        }
-      } finally {
-        _connectCommand = false;
-        _reconnectingToApply = false;
-      }
-    });
-    if (!authRequired) _clearAuthRetry(token);
+      });
+    } finally {
+      _connectCommand = false;
+      _reconnectingToApply = false;
+      if (sudoEnabled && !_sudoBusy) unawaited(_refreshSudoStatus());
+    }
   }
 
   /// Select a server; true only when the backend accepted the
@@ -1305,6 +1423,14 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> _startTests(List<String>? ids, bool download) async {
+    if (download &&
+        (insights.group('profiles')[network]?['blockDownload'] == true ||
+            (insights.flag('wifiTests') &&
+                !['wifi', 'ethernet'].contains(network)))) {
+      lastError = 'Download tests are disabled on this network.';
+      notifyListeners();
+      return;
+    }
     final info = {
       for (final s in servers)
         if (s.isInfoEntry) s.id,
@@ -1389,7 +1515,8 @@ class AppStore extends ChangeNotifier {
         // spinner of a concurrent refresh that had set its own keys.
         final mine = <String>{
           if (id != null) id,
-          if (id == null) for (final s in subscriptions) s.id,
+          if (id == null)
+            for (final s in subscriptions) s.id,
         };
         for (final k in mine) {
           updatingSubs[k] = true;
@@ -1743,8 +1870,8 @@ class AppStore extends ChangeNotifier {
     }
     _pendingSplitOnly = false;
     return _enqueueSettingsWrite(() => _guarded(() async {
-          final out = await client.call('settings.update',
-              settings.copyWith(splitMode: mode).toJson());
+          final out = await client.call(
+              'settings.update', settings.copyWith(splitMode: mode).toJson());
           if (out is Map) {
             settings = AppSettings.fromJson(Map<String, dynamic>.from(out));
             notifyListeners();
@@ -1754,46 +1881,46 @@ class AppStore extends ChangeNotifier {
 
   Future<void> setSplitAppSelected(String id, bool selected) =>
       _enqueueSettingsWrite(() => _guarded(() async {
-        // Match the server's NormalizeAppID/NormalizePackageName
-        // lowercasing so manual adds dedupe against stored ids.
-        final trimmed = id.trim().toLowerCase();
-        final cur = settings.splitApps.toSet();
-        if (selected) {
-          if (!cur.contains(trimmed) && cur.length >= kMaxSplitApps) {
-            // Client-side cap: refuse before the backend rejects the
-            // whole document, so the list state stays consistent.
-            lastError = 'Split tunnel list is full ($kMaxSplitApps apps). '
-                'Remove one first.';
-            notifyListeners();
-            return;
-          }
-          cur.add(trimmed);
-        } else {
-          cur.remove(trimmed);
-        }
-        final next = cur.where((e) => e.trim().isNotEmpty).toList();
-        // Atomic mode+apps send: a held "only" intent fires with the
-        // first pick; removing the last app in only mode downgrades
-        // to off in the same update (only+empty is rejected by the
-        // backend and meaningless to the core).
-        var effectiveMode = settings.splitMode;
-        if (_pendingSplitOnly && next.isNotEmpty) {
-          effectiveMode = 'only';
-        }
-        if (effectiveMode == 'only' && next.isEmpty) {
-          effectiveMode = 'off';
-        }
-        final out = await client.call(
-            'settings.update',
-            settings
-                .copyWith(splitMode: effectiveMode, splitApps: next)
-                .toJson());
-        if (out is Map) {
-          settings = AppSettings.fromJson(Map<String, dynamic>.from(out));
-          if (effectiveMode == 'only') _pendingSplitOnly = false;
-          notifyListeners();
-        }
-      }));
+            // Match the server's NormalizeAppID/NormalizePackageName
+            // lowercasing so manual adds dedupe against stored ids.
+            final trimmed = id.trim().toLowerCase();
+            final cur = settings.splitApps.toSet();
+            if (selected) {
+              if (!cur.contains(trimmed) && cur.length >= kMaxSplitApps) {
+                // Client-side cap: refuse before the backend rejects the
+                // whole document, so the list state stays consistent.
+                lastError = 'Split tunnel list is full ($kMaxSplitApps apps). '
+                    'Remove one first.';
+                notifyListeners();
+                return;
+              }
+              cur.add(trimmed);
+            } else {
+              cur.remove(trimmed);
+            }
+            final next = cur.where((e) => e.trim().isNotEmpty).toList();
+            // Atomic mode+apps send: a held "only" intent fires with the
+            // first pick; removing the last app in only mode downgrades
+            // to off in the same update (only+empty is rejected by the
+            // backend and meaningless to the core).
+            var effectiveMode = settings.splitMode;
+            if (_pendingSplitOnly && next.isNotEmpty) {
+              effectiveMode = 'only';
+            }
+            if (effectiveMode == 'only' && next.isEmpty) {
+              effectiveMode = 'off';
+            }
+            final out = await client.call(
+                'settings.update',
+                settings
+                    .copyWith(splitMode: effectiveMode, splitApps: next)
+                    .toJson());
+            if (out is Map) {
+              settings = AppSettings.fromJson(Map<String, dynamic>.from(out));
+              if (effectiveMode == 'only') _pendingSplitOnly = false;
+              notifyListeners();
+            }
+          }));
 
   Future<void> addSplitApp(String id) => setSplitAppSelected(id.trim(), true);
 
@@ -1831,6 +1958,10 @@ class AppStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _networkDelay?.cancel();
+    _networkEvents?.cancel();
+    _reminders?.cancel();
+    insights.dispose();
     _disposed = true;
     _cancelAutoRetry();
     _events?.cancel();

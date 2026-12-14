@@ -58,8 +58,9 @@ type Options struct {
 	// process_name route rules (see routeConfig). SplitMode is
 	// "off"|"bypass"|"only"; SplitApps are normalized exe basenames.
 	// Applied on next connect; process matching needs the TUN inbound.
-	SplitMode string
-	SplitApps []string
+	SplitMode   string
+	SplitApps   []string
+	DomainRules []string
 	// DNSMode selects DNS posture: "proxy-aware" (default, DoT via the
 	// proxy — anti-leak), "system" (leave lookups to the OS resolver,
 	// no tunnel DNS), "custom" (falls back to proxy-aware until a
@@ -125,7 +126,7 @@ func Generate(s *servers.Server, opts Options) ([]byte, error) {
 	}
 	cfg := baseConfig(opts)
 	cfg["outbounds"] = append([]any{outbound}, systemOutbounds()...)
-	cfg["route"] = routeConfig(opts.Mode, "proxy", opts.SplitMode, opts.SplitApps, opts.RuleSetDir, opts.DNSMode)
+	cfg["route"] = routeConfig(opts.Mode, "proxy", opts.SplitMode, opts.SplitApps, opts.RuleSetDir, opts.DNSMode, opts.DomainRules...)
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
@@ -587,7 +588,17 @@ func defaultDomainResolver(dnsMode string) string {
 	return "bootstrap-dns"
 }
 
-func routeConfig(mode Mode, final string, splitMode string, splitApps []string, ruleSetDir string, dnsMode string) map[string]any {
+func withDomains(rules []any, domains []string) []any {
+	for _, rule := range domains {
+		action, host, ok := strings.Cut(rule, " ")
+		if ok && (action == "direct" || action == "proxy") && host != "" {
+			rules = append(rules, map[string]any{"domain_suffix": []string{host}, "action": "route", "outbound": action})
+		}
+	}
+	return rules
+}
+
+func routeConfig(mode Mode, final string, splitMode string, splitApps []string, ruleSetDir string, dnsMode string, domains ...string) map[string]any {
 	apps := cleanSplitApps(splitApps)
 	rules := []any{}
 	// The proxy outbound tag, kept before split-"only" flips final to
@@ -646,6 +657,7 @@ func routeConfig(mode Mode, final string, splitMode string, splitApps []string, 
 			map[string]any{"protocol": "dns", "action": "hijack-dns"},
 		)
 	}
+	rules = withDomains(rules, domains)
 	// Iran Direct: Iranian destinations bypass the proxy (the v2rayN
 	// guide's Iran ips / Iran domains rules). After sniff so domain
 	// matching works on TUN traffic, after the split rules so

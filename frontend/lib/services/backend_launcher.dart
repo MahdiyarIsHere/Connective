@@ -7,6 +7,7 @@ import 'dart:io';
 /// orphaned. An already-running daemon (second window, manual start) is
 /// attached to, never duplicated.
 class BackendLauncher {
+  String? startupError;
   Process? _child;
 
   /// Socket path the UI will use. Must mirror the daemon's
@@ -332,9 +333,23 @@ class BackendLauncher {
     });
   }
 
+  bool starting = false;
+
   Future<bool> _ensureInner(String? explicitPath) async {
     final sock = socketPath();
-    if (await socketAlive(sock)) return true;
+    startupError = null;
+    if (await socketAlive(sock)) {
+      starting = false;
+      return true;
+    }
+    // Reconciliation runs before IPC binds and may require several system
+    // prompts. Let the UI retry without launching a competing daemon or
+    // removing the pidfile that holds its instance lock.
+    if (starting && _child != null && pidIsConnectived(_child!.pid)) {
+      startupError = 'Waiting for system authorization and VPN cleanup…';
+      return false;
+    }
+    starting = false;
     // Stale endpoint from a crashed daemon: remove it so the fresh spawn
     // can bind, and never spawn a second daemon while one is alive.
     final safeToSpawn = await _cleanupStaleEndpoint(sock);
@@ -351,9 +366,21 @@ class BackendLauncher {
     } catch (_) {
       return false;
     }
-    for (var i = 0; i < 50; i++) {
+    // Secret Service may prompt for up to 45 seconds before IPC binds.
+    final protected = Platform.isLinux &&
+        await File(_join(File(sock).parent.path, 'keyring.id')).exists();
+    final child = _child!;
+    for (var i = 0; i < (protected ? 255 : 50); i++) {
       await Future.delayed(const Duration(milliseconds: 200));
       if (await socketAlive(sock)) return true;
+      if (!Platform.isWindows && !pidAlive(child.pid)) break;
+    }
+    starting = pidIsConnectived(child.pid);
+    if (starting) {
+      startupError = 'Waiting for system authorization and VPN cleanup…';
+    } else if (protected) {
+      startupError =
+          'Could not open protected records. Unlock your desktop keyring, check secret-tool and retry.';
     }
     return await socketAlive(sock);
   }

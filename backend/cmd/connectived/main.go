@@ -3,9 +3,7 @@
 // health monitoring and the IPC endpoint the Flutter UI talks to.
 // There is no AUTO/best-server mode: the user picks a server and the
 // daemon connects to exactly that server, and stays there. The UI and daemon run unprivileged; TUN/firewall syscalls execute
-// in connective-helper, elevated via the session sudo password the UI
-// collects once per session (auth.* IPC methods; UAC per action on
-// Windows).
+// in connective-helper, elevated by polkit, opt-in sudo or Windows UAC.
 package main
 
 import (
@@ -30,6 +28,7 @@ import (
 	"time"
 
 	"connective/backend/internal/apps"
+	"connective/backend/internal/backup"
 	"connective/backend/internal/configgen"
 	"connective/backend/internal/connection"
 	"connective/backend/internal/core"
@@ -68,6 +67,7 @@ type Daemon struct {
 	// log_persist.go). May be nil in tests.
 	logFile *daemonLogFile
 	store   *persistence.Store
+	sudo    *sudoPreference
 	dataDir string
 	machine *connection.Machine
 
@@ -99,7 +99,7 @@ type Daemon struct {
 	// lastCorePid is the most recently stopped core's PID (connMu-held
 	// paths only): disconnect verifies it is really gone instead of
 	// reporting success over a still-running elevated core whose
-	// helper stop failed (e.g. stale session password).
+	// helper stop failed (e.g. authorization declined).
 	lastCorePid int
 	// lastCorePidStart is lastCorePid's start-time identity captured
 	// at stop: a recycled pid (different start time) must not read
@@ -128,12 +128,6 @@ type Daemon struct {
 	// kill-switch re-apply across a same-server reconnect can allow
 	// the dying session's endpoint too.
 	lastTargets []*servers.Server
-
-	// auth is the session-scoped sudo password cache (Linux desktop).
-	// The UI captures the password once per session in its own popup;
-	// every privileged helper call then runs through `sudo -S` without
-	// per-action polkit dialogs. Never persisted; dies with the daemon.
-	auth *platform.SessionAuth
 
 	ipc *ipc.Server
 
@@ -183,7 +177,6 @@ func run() error {
 		machine:     connection.NewMachine(),
 		settings:    settings.Defaults(),
 		sel:         selection{},
-		auth:        &platform.SessionAuth{},
 		sysproxyMgr: sysproxy.NewManagerAt(filepath.Join(dataDir, "sysproxy-state.json")),
 	}
 	// Durable log history: seed the ring with the previous run's INFO+
@@ -192,12 +185,7 @@ func run() error {
 	// is replaced by wireLogSink once the IPC server exists; entries
 	// logged before that are persisted here and reach the UI via its
 	// boot-time logs.get pull.
-	// Sudo ticket dies with the daemon (Clear runs `sudo -k` — bug44:
-	// zeroing memory alone left a valid ticket behind).
-	defer d.auth.Clear()
 	d.logFile = newDaemonLogFile(dataDir)
-	log.Seed(d.logFile.load())
-	log.SetSink(d.logFile.appendEntry)
 	// Single-instance guard FIRST — before loadState/reconcileApplied/
 	// initUpdates: a duplicate daemon used to run the boot reconciler
 	// (killswitch-off, tun-cleanup, stale-core stop) against the LIVE
@@ -232,7 +220,26 @@ func run() error {
 	} else {
 		log.Warn("could not take instance lock (%v); falling back to pidfile/dial checks", lerr)
 	}
-	d.loadState()
+	if err := d.store.RecoverRestore(); err != nil {
+		return err
+	}
+	var logPrefs struct {
+		LogRetention string `json:"logRetention"`
+	}
+	if _, err := d.store.Load(persistence.DocSettings, &logPrefs); err == nil {
+		d.logFile.retention(logPrefs.LogRetention)
+	}
+	log.Seed(d.logFile.load())
+	log.SetSink(d.logFile.appendEntry)
+	if err := d.store.Unlock(false); err != nil {
+		return err
+	}
+	if err := d.loadState(); err != nil {
+		return err
+	}
+	if platform.IsLinux() {
+		d.sudo = loadSudoPreference(store)
+	}
 	// Undo kill switch/TUN state left behind by a crash before anything
 	// can connect (synchronous: no connect may race the cleanup).
 	d.reconcileApplied()
@@ -468,7 +475,7 @@ func (d *Daemon) shutdownTunnel() {
 	}
 }
 
-func (d *Daemon) loadState() {
+func (d *Daemon) loadState() error {
 	if ok, err := d.store.Load(persistence.DocSettings, &d.settings); err != nil {
 		d.log.Warn("settings load failed, using defaults: %v", err)
 		d.settings = settings.Defaults()
@@ -483,11 +490,17 @@ func (d *Daemon) loadState() {
 	}
 	d.settings.Validate()
 	if ok, err := d.store.Load(persistence.DocSubscriptions, &d.subs); err != nil {
+		if d.store.Protected() {
+			return err
+		}
 		d.log.Warn("subscriptions load failed: %v", err)
 	} else if !ok {
 		d.subs = nil
 	}
 	if ok, err := d.store.Load(persistence.DocServers, &d.serverList); err != nil {
+		if d.store.Protected() {
+			return err
+		}
 		d.log.Warn("servers load failed: %v", err)
 	} else if !ok {
 		d.serverList = nil
@@ -504,6 +517,7 @@ func (d *Daemon) loadState() {
 	if d.sel.ServerID == "auto" {
 		d.sel.ServerID = ""
 	}
+	return nil
 }
 
 func (d *Daemon) persistServers() {
@@ -589,11 +603,6 @@ func siblingBinary(exePath, name string) string {
 	}
 	return ""
 }
-
-// Elevation lives in internal/platform (session sudo password on
-// Linux — see SessionAuth, auth.* IPC methods; UAC PowerShell wrapper
-// on Windows); tests override via CONNECTIVE_HELPER_RUNNER. See
-// helperCommand.
 
 // --- connect / disconnect ---
 
@@ -765,6 +774,7 @@ func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st se
 		ExcludeAddrs: excludes,
 		SplitMode:    st.SplitMode,
 		SplitApps:    st.SplitApps,
+		DomainRules:  st.DomainRules,
 		DNSMode:      st.DNSMode,
 		RuleSetDir:   ruleSetDir,
 	}
@@ -860,7 +870,7 @@ func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st 
 		d.log.Info("starting core %s for TUN", via)
 		mgr = core.New(core.Config{
 			Binary: bin, Args: args,
-			StartupTimeout: 20 * time.Second, ShutdownTimeout: 5 * time.Second,
+			StartupTimeout: 90 * time.Second, ShutdownTimeout: 5 * time.Second,
 			Ready: ready, Stdin: stdin,
 			// Windows: the PowerShell UAC wrapper + helper + core
 			// chain must not flash console windows on the desktop.
@@ -969,11 +979,10 @@ func (d *Daemon) stopCore() {
 		d.lastCorePid = corePid
 	}
 	d.lastCorePidStart = platform.ProcessStartTime(d.lastCorePid)
-	// The tracked pid may be only the sudo/PowerShell wrapper (Linux
-	// sudo forks; the helper execs afterwards): the pidfile PID is
+	// The tracked pid may be only an elevation wrapper. The pidfile PID is
 	// the real core. End the REAL core first — its death makes the
 	// wrapper exit on its own. Asking the helper to stop-core the
-	// wrapper PID is refused by its cmdline guard (argv0 is sudo),
+	// wrapper PID is refused by its cmdline guard,
 	// and if the wrapper already died that check mistook "wrapper
 	// gone" for "core gone", orphaning a live root core on the TUN.
 	if corePid > 0 && corePid != pid {
@@ -1156,12 +1165,8 @@ func (d *Daemon) clearApplied(kill, tun bool) {
 // the IPC listener so nothing else exists yet. On cleanup failure the
 // marker stays so the next boot retries.
 func (d *Daemon) reconcileApplied() {
-	// Live-session guard: this also runs (in a goroutine) after every
-	// auth.set. Mid-session the applied markers legitimately describe
-	// the RUNNING session, and reconciling them tore down a live
-	// tunnel/kill switch under a Connected machine (auth retry racing
-	// its own reconnect). Boot reconcile (disconnected, no core) is
-	// the only case that must proceed.
+	// Only reconcile at boot. During a live session these markers
+	// describe the current tunnel and firewall rules.
 	if d.machine.Connected() || d.coreMgr != nil || d.recoveryUnderway() {
 		d.log.Info("reconcile: skipping, live session in progress (state=%s)", d.machine.State())
 		return
@@ -1258,7 +1263,7 @@ func (d *Daemon) disconnect(reason string) error {
 	}
 	if aliveErr := d.disconnectIncompleteErr(cerr); aliveErr != nil {
 		// Never claim "disconnected" over a core that survived both
-		// the unprivileged stop and the helper (stale password), or
+		// the unprivileged stop and the helper (authorization denied), or
 		// over applied state whose teardown failed: the TUN/routes/
 		// firewall may still be live. Park in error instead, so the
 		// UI shows the failure and a retry can finish the job.
@@ -1484,8 +1489,7 @@ func (d *Daemon) sessionTotals(tracker *stats.Tracker, snap stats.Snapshot) (int
 
 // elevatedCoreCommand builds the helper-mediated core launch. When the
 // daemon itself is privileged (tests, netns lab) the helper runs
-// directly; otherwise it goes through helperCommand (session sudo
-// password on Linux, UAC on Windows).
+// directly; otherwise it goes through helperCommand.
 // sb is the already-resolved, already-trusted core path from
 // startCore: re-resolving it here unlocked both raced settings
 // updates and could substitute a different binary between the trust
@@ -1497,8 +1501,7 @@ func (d *Daemon) elevatedCoreCommand(sb, cfgPath string) (bin string, args []str
 	// PID. Windows: the helper stays parent of the core (no Exec
 	// equivalent) and writes the child's PID. Linux: the helper
 	// Execs sing-box, so its own PID becomes the core's — written
-	// pre-exec — because the daemon's tracked child is the sudo
-	// wrapper (sudo forks), whose PID names no core at all.
+	// pre-exec — even when the daemon is tracking a wrapper process.
 	coreArgs = append(coreArgs, "--pidfile", d.corePidPath())
 	coreArgs = append(coreArgs, "--", sb, "run", "-c", cfgPath)
 	bin, full, stdin, err := d.helperCommand(coreArgs)
@@ -1563,7 +1566,7 @@ func (d *Daemon) runHelper(args ...string) error {
 	// before the user could approve (observed live), so the
 	// interactive-elevation path gets a realistic approval window.
 	timeout := 20 * time.Second
-	if platform.IsWindows() && !platform.IsElevated() && len(platform.HelperRunnerOverride()) == 0 {
+	if !platform.IsElevated() && len(platform.HelperRunnerOverride()) == 0 {
 		timeout = 120 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -1580,17 +1583,6 @@ func (d *Daemon) runHelper(args ...string) error {
 		cmd.Stdin = stdin
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		// A cached password rejected mid-session (changed system
-		// password): drop it and report auth-required so the UI pops
-		// the password dialog again instead of surfacing sudo stderr.
-		// Only when this call actually went through sudo (stdin set):
-		// an elevated/override helper can print the same words for an
-		// unrelated failure, and clearing + claiming "auth required"
-		// there would be false.
-		if stdin != nil && platform.BadPasswordOutput(string(out)) {
-			d.auth.Clear()
-			return platform.ErrAuthRequired
-		}
 		if strings.TrimSpace(string(out)) == "" {
 			// No output at all usually means the elevation layer
 			// itself failed (UAC prompt declined / never approved),
@@ -1606,11 +1598,7 @@ func (d *Daemon) runHelper(args ...string) error {
 // helperCommand builds the command for one privileged helper
 // invocation: direct when already privileged (tests, netns lab), the
 // CONNECTIVE_HELPER_RUNNER override when set (tests/CI), per-action
-// UAC on Windows, and `sudo -S` with the session password on Linux.
-// With no cached password on Linux it fails with
-// platform.ErrAuthRequired — the UI maps that to its password popup
-// and retries, so the user sees ONE prompt per session instead of a
-// polkit dialog per action.
+// UAC on Windows and polkit or explicitly remembered sudo on Linux.
 func (d *Daemon) helperCommand(args []string) (bin string, full []string, stdin io.Reader, err error) {
 	helper, err := d.helperPath()
 	if err != nil {
@@ -1624,29 +1612,18 @@ func (d *Daemon) helperCommand(args []string) (bin string, full []string, stdin 
 		out = append(out, helper)
 		return r[0], append(out, args...), nil, nil
 	}
-	if platform.IsWindows() {
-		b, f := platform.ElevatedCommand(helper, args)
-		return b, f, nil, nil
+	if d.sudo != nil && bundledCommand(helper, args) {
+		if input := d.sudo.input(); input != nil {
+			return sudoBin, append([]string{"-S", "-k", "-p", "", "--", helper}, args...), input, nil
+		}
 	}
-	// Linux desktop: the session password is the elevation mechanism.
-	if !d.auth.Has() {
-		return "", nil, nil, platform.ErrAuthRequired
-	}
-	// Re-validate before every use: a password that went stale
-	// mid-session (changed system password) must surface as
-	// auth-required (the UI asks again), never as a cryptic
-	// helper failure.
-	vctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	verr := d.auth.Validate(vctx)
-	cancel()
-	if verr != nil {
-		return "", nil, nil, verr
-	}
-	return platform.SudoBin(), platform.SudoArgs(helper, args), d.auth.Stdin(), nil
+	b, f := platform.ElevatedCommand(helper, args)
+	return b, f, nil, nil
 }
 
 // monSet is one generation of monitor loops.
 type monSet struct {
+	settings  settings.Settings
 	ctx       context.Context
 	cancel    context.CancelFunc
 	core      *core.Manager
@@ -1665,7 +1642,7 @@ func (d *Daemon) monActive(m *monSet) bool {
 func (d *Daemon) startMonitors(st settings.Settings) {
 	d.monMu.Lock()
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &monSet{ctx: ctx, cancel: cancel, core: d.coreMgr, tracker: d.tracker, connectAt: d.connectAt}
+	m := &monSet{settings: st, ctx: ctx, cancel: cancel, core: d.coreMgr, tracker: d.tracker, connectAt: d.connectAt}
 	d.mons = m
 	d.monMu.Unlock()
 	go d.statsLoop(m)
@@ -2145,7 +2122,11 @@ func (d *Daemon) onNetworkChange(m *monSet, st settings.Settings) {
 
 func (d *Daemon) refreshSubscriptions(onlyID string) (int, error) {
 	d.mu.Lock()
-	subs := d.subs
+	subs := make([]*subscriptions.Subscription, len(d.subs))
+	for i, s := range d.subs {
+		cp := *s
+		subs[i] = &cp
+	}
 	proxy := ""
 	if d.machine.Connected() && d.settings.MixedPort > 0 {
 		proxy = fmt.Sprintf("http://127.0.0.1:%d", d.settings.MixedPort)
@@ -2257,10 +2238,54 @@ func (d *Daemon) broadcastSubs() {
 // --- IPC handlers ---
 
 func (d *Daemon) registerHandlers() {
+	d.ipc.Handle("connection.probe", func(json.RawMessage) (any, error) {
+		d.monMu.Lock()
+		m := d.mons
+		d.monMu.Unlock()
+		if m == nil || !d.machine.Connected() {
+			return false, nil
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 7*time.Second)
+		defer cancel()
+		return d.probePaths(ctx, m.settings) == nil && d.monActive(m), nil
+	})
+	d.ipc.Handle("backup.snapshot", func(json.RawMessage) (any, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		raw, err := json.Marshal(backup.Records{Servers: d.serverList, Subs: d.subs, Selected: d.sel.ServerID, Settings: d.settings})
+		return json.RawMessage(raw), err
+	})
+	d.ipc.Handle("backup.restore", func(p json.RawMessage) (any, error) {
+		if !d.connMu.TryLock() {
+			return nil, errors.New("connection change in progress")
+		}
+		defer d.connMu.Unlock()
+		d.settingsWriteMu.Lock()
+		defer d.settingsWriteMu.Unlock()
+		d.mu.Lock()
+		current := backup.Records{Servers: d.serverList, Subs: d.subs, Selected: d.sel.ServerID, Settings: d.settings}
+		next, err := backup.Restore(d.store, current, p, false)
+		if err == nil {
+			d.serverList, d.subs, d.sel.ServerID, d.settings = next.Servers, next.Subs, next.Selected, next.Settings
+		}
+		d.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		d.broadcastServers()
+		d.broadcastSubs()
+		return true, nil
+	})
 	d.ipc.Handle(ipc.MethodPing, d.hPing)
 	d.ipc.Handle(ipc.MethodGetState, d.hGetState)
 	d.ipc.Handle(ipc.MethodGetSettings, d.hGetSettings)
 	d.ipc.Handle(ipc.MethodUpdateSettings, d.hUpdateSettings)
+	d.ipc.Handle("keyring.enable", func(p json.RawMessage) (any, error) {
+		if err := d.store.Unlock(true); err != nil {
+			return nil, err
+		}
+		return true, nil
+	})
 	d.ipc.Handle(ipc.MethodGetLogs, d.hGetLogs)
 	d.ipc.Handle(ipc.MethodClearLogs, d.hClearLogs)
 	d.ipc.Handle(ipc.MethodConnect, d.hConnect)
@@ -2295,6 +2320,10 @@ func (d *Daemon) registerHandlers() {
 	d.ipc.Handle(ipc.MethodAuthStatus, d.hAuthStatus)
 	d.ipc.Handle(ipc.MethodAuthSet, d.hAuthSet)
 	d.ipc.Handle(ipc.MethodAuthClear, d.hAuthClear)
+	if d.sudo != nil {
+		d.ipc.Handle("auth.remember", d.sudo.remember)
+		d.ipc.Handle("auth.forget", d.sudo.forget)
+	}
 	d.ipc.Handle(ipc.MethodShutdown, d.hShutdown)
 }
 
@@ -2307,7 +2336,7 @@ func (d *Daemon) hShutdown(json.RawMessage) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
-// --- session elevation (auth.*) ---
+// --- elevation (auth.*) ---
 
 func (d *Daemon) hAuthStatus(p json.RawMessage) (any, error) {
 	mech := "none"
@@ -2318,55 +2347,23 @@ func (d *Daemon) hAuthStatus(p json.RawMessage) (any, error) {
 		mech = "override"
 	case platform.IsWindows():
 		mech = "uac"
-	default:
+	case d.sudo != nil && d.sudo.enabled.Load():
 		mech = "sudo"
+	default:
+		mech = "polkit"
 	}
 	return map[string]any{
-		// needed: a password prompt stands between the user and any
-		// privileged operation. False when privileged already, when a
-		// test override is set, or on Windows (UAC prompts per action).
-		"needed":    !platform.IsElevated() && platform.HelperRunnerOverride() == nil && !platform.IsWindows(),
-		"cached":    d.auth.Has(),
+		"needed":    false,
+		"cached":    false,
 		"mechanism": mech,
 	}, nil
 }
 
 func (d *Daemon) hAuthSet(p json.RawMessage) (any, error) {
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := json.Unmarshal(p, &req); err != nil {
-		return nil, fmt.Errorf("bad auth request: %w", err)
-	}
-	if platform.IsWindows() {
-		return nil, fmt.Errorf("auth: session passwords are not used on Windows (UAC elevates per action)")
-	}
-	// The password itself is never logged; only the outcome is.
-	if err := d.auth.Set(req.Password); err != nil {
-		// Never log the password or raw sudo diagnostics that could
-		// embed it; distinguish "wrong password" from "cannot sudo".
-		if errors.Is(err, platform.ErrBadPassword) {
-			d.log.Warn("auth: password rejected")
-		} else {
-			d.log.Warn("auth: password validation failed: %v", err)
-		}
-		return nil, err
-	}
-	d.log.Info("auth: session password cached (sudo elevation unlocked for this session)")
-	// Boot-time stale-state reconciliation cannot succeed before a
-	// password exists (helperCommand hard-fails unauthenticated), so a
-	// daemon that restarted over a crashed run's applied kill switch /
-	// TUN marker retries the cleanup now that elevation is available.
-	// reconcileApplied serializes on connMu and only fires when a
-	// marker actually exists.
-	if !platform.IsWindows() {
-		go d.reconcileApplied()
-	}
-	return map[string]bool{"ok": true}, nil
+	return nil, errors.New("authorization is handled by the operating system")
 }
 
 func (d *Daemon) hAuthClear(p json.RawMessage) (any, error) {
-	d.auth.Clear()
 	return map[string]bool{"cleared": true}, nil
 }
 
@@ -2383,9 +2380,12 @@ func (d *Daemon) hGetState(p json.RawMessage) (any, error) {
 		// Manual selection, distinct from the connected server above.
 		// Lets the Dashboard show "connected X" vs "selected Y".
 		// Additive: older UIs ignore it.
-		"selectedServer": d.sel.ServerID,
-		"settings":       d.settings,
-		"foreignTun":     platform.OtherTunInterfaces(),
+		"selectedServer":   d.sel.ServerID,
+		"settings":         d.settings,
+		"protectedRecords": d.store.Protected(),
+		"sudoEnabled":      d.sudo != nil && d.sudo.enabled.Load(),
+		"sudoStored":       d.sudo != nil && d.sudo.stored.Load(),
+		"foreignTun":       platform.OtherTunInterfaces(),
 	}, nil
 }
 
@@ -2407,6 +2407,8 @@ func (d *Daemon) hUpdateSettings(p json.RawMessage) (any, error) {
 	d.mu.Lock()
 	s := d.settings
 	d.mu.Unlock()
+	s.DomainRules = append([]string(nil), s.DomainRules...)
+	s.SplitApps = append([]string(nil), s.SplitApps...)
 	if err := json.Unmarshal(p, &s); err != nil {
 		return nil, fmt.Errorf("bad settings: %w", err)
 	}
@@ -2446,16 +2448,10 @@ func (d *Daemon) hUpdateSettings(p json.RawMessage) (any, error) {
 		return nil, err
 	}
 	d.mu.Lock()
-	oldCore, oldHelper := d.settings.CorePath, d.settings.HelperPath
 	d.settings = s
 	d.mu.Unlock()
-	// The cached session password is a deputy for whatever binary the
-	// settings name: changing corePath/helperPath (from any IPC client)
-	// must drop it, forcing a fresh user unlock before any elevated
-	// launch of a differently-named binary.
-	if (s.CorePath != oldCore || s.HelperPath != oldHelper) && d.auth.Has() {
-		d.auth.Clear()
-		d.log.Warn("core/helper binary paths changed; session elevation cleared (re-authentication required)")
+	if d.logFile != nil {
+		d.logFile.retention(s.LogRetention)
 	}
 	return s, nil
 }

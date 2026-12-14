@@ -13,8 +13,10 @@ import 'package:connective/services/debug_log_store.dart';
 import 'package:connective/state/app_store.dart';
 import 'package:connective/theme/connective_theme.dart';
 import 'package:connective/widgets/app_identity.dart';
+import 'package:connective/widgets/app_preferences.dart';
 import 'package:connective/main.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -40,8 +42,7 @@ class _FakeClient extends BackendClient {
   Map<String, dynamic>? testRequest;
 
   @override
-  Future<dynamic> call(String method,
-      [Map<String, dynamic>? payload]) async {
+  Future<dynamic> call(String method, [Map<String, dynamic>? payload]) async {
     methods.add(method);
     if (method == 'servers.test') testRequest = payload;
     if (method == 'settings.update' && payload != null) return payload;
@@ -75,7 +76,11 @@ class _FakeBridge extends AndroidBridge {
       };
   @override
   Future<List<Map<String, dynamic>>> installedApps() async => [
-        {'packageName': 'org.mozilla.firefox', 'label': 'Firefox', 'icon': 'AQI='},
+        {
+          'packageName': 'org.mozilla.firefox',
+          'label': 'Firefox',
+          'icon': 'AQI='
+        },
         {'packageName': 'com.google.android.youtube', 'label': 'YouTube'},
       ];
   @override
@@ -88,8 +93,8 @@ class _FakeUpdateService extends AndroidUpdateService {
   var installCalls = 0;
 
   void offer(String version) {
-    available = AndroidRelease(
-        version: version, name: version, body: '', htmlUrl: '');
+    available =
+        AndroidRelease(version: version, name: version, body: '', htmlUrl: '');
     notifyListeners();
   }
 
@@ -248,6 +253,35 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
+  testWidgets('Shared configuration waits for unlock and explicit import',
+      (tester) async {
+    final store = _seededStore();
+    addTearDown(store.dispose);
+    final bridge = _FakeBridge();
+    const channel = MethodChannel('connective/actions');
+    var requests = 0;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'take') return null;
+      requests++;
+      return 'share:https://example.invalid/test';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Widget page(bool locked) => _pageWrap(AppLockScope(
+        locked: locked, child: DashboardScreen(store: store, bridge: bridge)));
+    await tester.pumpWidget(page(true));
+    await _settle(tester);
+    expect(requests, 0);
+    await tester.pumpWidget(page(false));
+    await _settle(tester);
+    expect(requests, 1);
+    expect(find.text('Import shared configuration'), findsOneWidget);
+    expect(find.text('https://example.invalid/test'), findsOneWidget);
+    expect((store.client as _FakeClient).methods,
+        isNot(contains('subscriptions.add')));
+    await _stopTimers(tester);
+  });
+
   testWidgets('Dashboard headline, empty state and dial tap', (tester) async {
     final bridge = _FakeBridge();
     final store = _seededStore();
@@ -288,7 +322,8 @@ void main() {
     store.dispose();
   });
 
-  testWidgets('Server tests target one row or the batch and ignore late results',
+  testWidgets(
+      'Server tests target one row or the batch and ignore late results',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 800);
@@ -550,7 +585,8 @@ void main() {
     await _settle(tester);
     expect(store.settings.splitMode, 'bypass');
     expect(find.text('Firefox'), findsOneWidget);
-    expect(tester.widgetList<AppLogo>(find.byType(AppLogo)).first.bytes, [1, 2]);
+    expect(
+        tester.widgetList<AppLogo>(find.byType(AppLogo)).first.bytes, [1, 2]);
     final search = find.widgetWithText(TextField, 'Search installed apps');
     await tester.enterText(search, 'org.mozilla');
     await tester.pump();
@@ -574,8 +610,8 @@ void main() {
     await tester.enterText(addField, 'not a package');
     await tester.tap(find.text('Add'));
     await _settle(tester);
-    expect(find.textContaining('Enter an Android package name'),
-        findsOneWidget);
+    expect(
+        find.textContaining('Enter an Android package name'), findsOneWidget);
     await tester.enterText(addField, 'com.example.app');
     await tester.tap(find.text('Add'));
     await _settle(tester);
@@ -587,8 +623,7 @@ void main() {
   });
 
   for (final dark in [false, true]) {
-    testWidgets('Android goldens ${dark ? 'dark' : 'light'}',
-        (tester) async {
+    testWidgets('Android goldens ${dark ? 'dark' : 'light'}', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(390, 844);
       tester.binding.platformDispatcher.platformBrightnessTestValue =

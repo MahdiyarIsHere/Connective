@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n_ext.dart';
+import '../../l10n/labels.dart';
 import '../theme/app_tokens.dart';
 
 /// Keep the stationary blur transparent to taps on the modal barrier.
@@ -384,7 +385,7 @@ class SectionHeading extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: paddingHorizontal),
       child: Text(
-        text.toUpperCase(),
+        localized(context, text).toUpperCase(),
         style: AppText.labelSm(AppColors.onSurfaceVariant)
             .copyWith(letterSpacing: 0.6),
       ),
@@ -571,9 +572,10 @@ class RadioRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: AppText.titleMd(AppColors.onSurface)),
+                    Text(localized(context, title),
+                        style: AppText.titleMd(AppColors.onSurface)),
                     Text(
-                      subtitle,
+                      localized(context, subtitle),
                       style: AppText.bodySm(AppColors.onSurfaceVariant),
                     ),
                   ],
