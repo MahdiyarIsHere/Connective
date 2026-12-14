@@ -333,7 +333,7 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
       _syncTicker();
       setState(() {});
     });
-    _autoTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+    _autoTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       if (_appVisible) triggerEscape();
     });
   }

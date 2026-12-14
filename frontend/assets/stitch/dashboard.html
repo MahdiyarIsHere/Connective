@@ -2191,7 +2191,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       window.triggerRobotEscape = triggerEscape;
       setInterval(function () {
         if (mode === 'idle' && !document.hidden) triggerEscape();
-      }, 300000);
+      }, 30 * 60 * 1000);
     })();
   </script>
 
