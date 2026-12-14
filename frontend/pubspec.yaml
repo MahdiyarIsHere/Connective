@@ -1,7 +1,7 @@
 name: connective
 description: Connective desktop VPN client — Flutter UI over the Go backend daemon.
 publish_to: "none"
-version: 6.1.0+1
+version: 6.1.2+1
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

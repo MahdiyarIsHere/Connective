@@ -178,10 +178,10 @@ flutter build apk --release --no-pub --split-per-abi \
 # Release builds require key.properties or CONNECTIVE_UPLOAD_* settings.
 ```
 
-The 6.1.0 APKs use compressed JNI libraries (`jniLibs.useLegacyPackaging = true`).
-For the universal APK, omit `--split-per-abi`, set `ndk.abiFilters` to
-`arm64-v8a` and `x86_64` in `defaultConfig`, and set the Gradle property
-`disable-abi-filtering=true` so Flutter respects that list. Check the
+Release APKs use compressed JNI libraries (`jniLibs.useLegacyPackaging = true`).
+For the universal APK, omit `--split-per-abi` and set the Gradle property
+`disable-abi-filtering=true` to select the two ABIs provided by the AAR.
+Check each
 package with `apksigner verify --print-certs` and `aapt dump badging`.
 
 ## Debug diagnostics (debug prototype only)

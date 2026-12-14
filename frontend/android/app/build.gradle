@@ -9,7 +9,7 @@ plugins {
 // pubspec 6.0.4). versionCode stays an explicit per-release integer:
 // it must exceed every previously shipped code, which the pubspec
 // build number (+1) does not guarantee.
-def pubspecVersionName = "6.1.0"
+def pubspecVersionName = "6.1.2"
 try {
     def pubspecFile = file("${rootDir}/../pubspec.yaml")
     def matcher = pubspecFile.text =~ /(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9]+)?\s*$/
@@ -47,18 +47,19 @@ android {
         // (arm64 = 2000 + this, x86_64 = 4000 + this; pubspec build
         // number is ignored for splits). Bump this integer per
         // release so over-installs never hit version downgrades.
-        versionCode 13
+        versionCode 14
         // Real app identity (launcher label "Connective", logo icon).
         // The build is still the debuggable prototype build type; the
         // full build id is in the in-app Debug Logs header.
         // Parsed from pubspec.yaml above — never hardcode this again.
         versionName pubspecVersionName
 
-        // No ndk.abiFilters: ABIs come from the combined AAR
-        // (arm64-v8a + x86_64) and, for split builds, from AGP abi
-        // splits. Hardcoding abiFilters here conflicts with
-        // --split-per-abi ("Conflicting configuration ... abiFilters
-        // cannot be present when splits abi filters are set").
+        // Universal release builds must contain only ABIs provided by libbox.
+        // Split builds use Flutter's per-ABI filters instead.
+        if (project.findProperty('disable-abi-filtering') == 'true' &&
+                project.findProperty('split-per-abi') != 'true') {
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        }
         // Pinned to the NDK available to the build (r26c). Without this
         // the Flutter Gradle plugin tries to sdkmanager-install its own
         // default NDK, which fails on networks without Google access.
@@ -87,6 +88,10 @@ android {
         }
     }
     hasUploadKey = uploadStore != null
+
+    packagingOptions {
+        jniLibs.useLegacyPackaging = true
+    }
 
     buildTypes {
         release {
