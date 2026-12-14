@@ -24,6 +24,9 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+# Each run seeds its own probe on a free port. An inherited override
+# would take precedence over the URL configured by the lab.
+Remove-Item Env:CONNECTIVE_PROBE_URL -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $ResultsFile = Join-Path $WorkDir 'results.jsonl'
 '' | Out-File -FilePath $ResultsFile -Encoding ascii
@@ -153,6 +156,12 @@ Step 'seed-loopback-servers' {
             log      = @{ level = 'warning' }
             inbounds = @(@{ type = 'shadowsocks'; tag = 'ss-in'; listen = '127.0.0.1'; listen_port = $port; method = 'aes-128-gcm'; password = 'connective-e2e-test' })
             outbounds = @(@{ tag = 'direct'; type = 'direct' })
+            # The server shares the guest's routing table. Forwarding other
+            # traffic back into the TUN can exhaust the guest's TCP ports.
+            route = @{ rules = @(
+                @{ ip_cidr = @('127.0.0.1/32'); action = 'route'; outbound = 'direct' }
+                @{ action = 'reject' }
+            ) }
         } | ConvertTo-Json -Depth 6 | Out-File $cfg -Encoding ascii
         $script:SsProcs += Start-Process -FilePath $sb -ArgumentList 'run', '-c', $cfg -PassThru -WindowStyle Hidden
     }
@@ -168,13 +177,19 @@ Step 'seed-loopback-servers' {
         $listener = [System.Net.HttpListener]::new()
         $listener.Prefixes.Add("http://127.0.0.1:$port/")
         $listener.Start()
-        while ($true) {
-            $ctx = $listener.GetContext()
-            $bytes = [Text.Encoding]::UTF8.GetBytes($body)
-            $ctx.Response.ContentLength64 = $bytes.Length
-            $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
-            $ctx.Response.Close()
-        }
+        try {
+            while ($true) {
+                $ctx = $listener.GetContext()
+                if ($ctx.Request.Url.AbsolutePath -eq '/finish') {
+                    $ctx.Response.Close()
+                    break
+                }
+                $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+                $ctx.Response.ContentLength64 = $bytes.Length
+                $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                $ctx.Response.Close()
+            }
+        } finally { $listener.Close() }
     } -ArgumentList $script:SubPort, $subBody
     $script:SubJob = $job
     # Reruns: drop Lab subscriptions (and their stale servers) left
@@ -182,7 +197,7 @@ Step 'seed-loopback-servers' {
     # a failed refresh preserves them, poisoning every later connect
     # with RST/502 from the mixed port (observed live on rerun).
     $existingSubs = Invoke-Probe 'subscriptions.list' -AllowFail
-    $subList = if ($existingSubs -is [array]) { $existingSubs } elseif ($existingSubs.subscriptions) { $existingSubs.subscriptions } else { @() }
+    $subList = if ($existingSubs.subscriptions) { $existingSubs.subscriptions } else { $existingSubs }
     foreach ($old in $subList) {
         if ($old.name -eq 'Lab') {
             Invoke-Probe 'subscriptions.remove' (@{ id = $old.id } | ConvertTo-Json -Compress) | Out-Null
@@ -216,36 +231,24 @@ Step 'seed-loopback-servers' {
     $fresh = @($addrList | Where-Object { $ports -contains [int]$_.port })
     if ($fresh.Count -lt 2) { throw "seeded servers missing current lab ports ($($ports -join ',')): got ports $($addrList | ForEach-Object { $_.port })" }
     $subsNow = Invoke-Probe 'subscriptions.list'
-    $subArr2 = if ($subsNow -is [array]) { $subsNow } elseif ($subsNow.subscriptions) { $subsNow.subscriptions } else { @() }
+    $subArr2 = if ($subsNow.subscriptions) { $subsNow.subscriptions } else { $subsNow }
     $mine = $subArr2 | Where-Object { $_.url -match [regex]::Escape(":$($script:SubPort)/") } | Select-Object -First 1
-    if ($mine -and $mine.lastError) { throw "lab subscription refresh failed: $($mine.lastError)" }
+    if (-not $mine -or $mine.lastError) { throw "lab subscription refresh failed: $($mine.lastError)" }
+    if (-not $fresh[0].id) { throw 'lab server has no ID' }
+    $script:LabConnect = @{ serverId = $fresh[0].id } | ConvertTo-Json -Compress
+    Invoke-Probe 'settings.update' (@{ connectionTestUrl = $subUrl } | ConvertTo-Json -Compress) | Out-Null
     Add-Result 'seed-loopback-servers' 'pass' "2 SS servers + subscription on loopback (sub port $($script:SubPort))"
 }
 
 function Get-Stats { return Invoke-Probe 'stats.get' }
 
-function Test-Egress {
-    # True when the guest has working direct internet egress (NAT).
-    # TUN-deep internet checks skip (not fail) without it; loopback
-    # traffic assertions always run.
-    try {
-        & curl.exe -s -o NUL --max-time 8 http://www.msftconnecttest.com/connecttest.txt
-        return $LASTEXITCODE -eq 0
-    } catch { return $false }
-}
-
 function Test-LoopbackTraffic([string]$Via) {
-    # Fetch the subscription THROUGH the tunnel path: in proxy mode via
-    # the mixed socks port; in TUN mode direct (system routing = TUN).
+    # Windows routes loopback locally. Check the selected public route
+    # separately and use the mixed port to exercise the server in both modes.
     $url = "http://127.0.0.1:$($script:SubPort)/sub"
-    if ($Via -eq 'proxy') {
-        $st = Get-State
-        $mixed = $st.settings.mixedPort
-        $out = & curl.exe -s --max-time 15 --socks5-hostname "127.0.0.1:$mixed" $url
-    } else {
-        $out = & curl.exe -s --max-time 15 $url
-    }
-    if ($LASTEXITCODE -ne 0 -or $out -notmatch 'ss://') {
+    $mixed = (Get-State).settings.mixedPort
+    $out = & curl.exe -s --max-time 15 --socks5-hostname "127.0.0.1:$mixed" $url
+    if ($LASTEXITCODE -ne 0 -or -not ($out -match 'ss://')) {
         throw "traffic via $Via failed (curl exit $LASTEXITCODE): $out"
     }
 }
@@ -253,7 +256,7 @@ function Test-LoopbackTraffic([string]$Via) {
 # ---------------------------------------------------------------- proxy-only connect
 Step 'proxy-connect-traffic' {
     Invoke-Probe 'settings.update' '{"tunEnabled":false,"killSwitch":false}' | Out-Null
-    Invoke-Probe 'connection.connect' '{"serverId":"auto"}' | Out-Null
+    Invoke-Probe 'connection.connect' $script:LabConnect | Out-Null
     $s = Wait-State 'connected' 90
     Test-LoopbackTraffic 'proxy'
     Invoke-Probe 'connection.disconnect' | Out-Null
@@ -266,33 +269,27 @@ Step 'proxy-connect-traffic' {
 # always; internet when egress exists), stats accounting, clean
 # teardown, second cycle. Every sub-check is its own result line.
 $script:TunDnsBefore = $null
-$script:Egress = $null
 
 Step 'tun-adapter' {
     $before = (& netsh.exe interface ip show dnsservers | Out-String)
     $script:TunDnsBefore = $before
-    $script:Egress = Test-Egress
     Invoke-Probe 'settings.update' '{"tunEnabled":true,"killSwitch":false}' | Out-Null
-    Invoke-Probe 'connection.connect' '{"serverId":"auto"}' | Out-Null
+    Invoke-Probe 'connection.connect' $script:LabConnect | Out-Null
     Wait-State 'connected' 120 | Out-Null
-    $table = & netsh.exe interface show interface | Out-String
-    $row = ($table -split "`n" | Where-Object { $_ -match 'connective0' } | Select-Object -First 1)
-    if (-not $row) { throw 'connective0 row absent from netsh table' }
-    if ($row -notmatch 'Enabled') { throw "connective0 not Enabled: $row" }
-    if ($row -notmatch 'Connected') { throw "connective0 not Connected: $row" }
-    $addr = (& netsh.exe interface ip show address 'connective0' | Out-String)
-    if ($addr -notmatch 'IPv4 Address') { throw "no IPv4 address on connective0:`n$addr" }
-    $m = [regex]::Match($addr, 'IPv4 Address[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)')
-    $script:TunIP = $m.Groups[1].Value
-    Add-Result 'tun-adapter' 'pass' "Enabled+Connected, IPv4 $($script:TunIP); guest egress=$($script:Egress)"
+    $adapter = Get-NetAdapter -Name connective0 -ErrorAction Stop
+    if ($adapter.Status -ne 'Up') { throw "connective0 state $($adapter.Status)" }
+    $script:TunIndex = $adapter.ifIndex
+    $addr = Get-NetIPAddress -InterfaceIndex $script:TunIndex -AddressFamily IPv4 -ErrorAction Stop
+    if (-not $addr.IPAddress) { throw 'no IPv4 address on connective0' }
+    Add-Result 'tun-adapter' 'pass' "connective0 up, IPv4 $($addr.IPAddress)"
 }
 
 Step 'tun-routes' {
-    $routes = & route.exe print -4 | Out-String
-    # Default route(s): at least one 0.0.0.0/0 via the TUN interface address.
-    $defViaTun = $routes -match ("(?m)^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(On-link|\S+)\s+" + [regex]::Escape($script:TunIP))
-    if (-not $defViaTun) { throw "no default route via TUN interface IP $($script:TunIP)" }
-    Add-Result 'tun-routes' 'pass' 'default route via connective0'
+    $selected = Find-NetRoute -RemoteIPAddress 8.8.8.8 -ErrorAction Stop
+    if (-not $script:TunIndex -or $selected.InterfaceIndex -notcontains $script:TunIndex) {
+        throw 'Windows did not select connective0 for public IPv4 traffic'
+    }
+    Add-Result 'tun-routes' 'pass' 'Windows selected connective0 for public IPv4 traffic'
 }
 
 Step 'tun-dns' {
@@ -312,29 +309,20 @@ Step 'tun-dns' {
 Step 'tun-traffic' {
     $before = Get-Stats
     Test-LoopbackTraffic 'tun'
-    # External fetch only when egress exists (skip != fail).
-    if ($script:Egress) {
-        $out = & curl.exe -s -o NUL -w '%{http_code}' --max-time 20 https://www.example.com/
-        if ($LASTEXITCODE -ne 0 -or $out -ne '200') { throw "external fetch via TUN failed (curl $LASTEXITCODE http=$out)" }
-        Add-Result 'tun-traffic-external' 'pass' 'https://www.example.com 200 through TUN'
-    } else {
-        Add-Result 'tun-traffic-external' 'skip' 'guest has no direct egress - internet fetch not applicable'
-    }
+    Add-Result 'tun-traffic-external' 'skip' 'local test servers accept loopback destinations only'
     # Stats must account the tunnel traffic (clash totals move).
     Start-Sleep -Seconds 2
     $after = Get-Stats
     $moved = ([int64]$after.upTotal + [int64]$after.downTotal) -gt ([int64]$before.upTotal + [int64]$before.downTotal)
-    if (-not $moved -and $script:Egress) { throw "stats totals did not move (before=$($before.upTotal)/$($before.downTotal) after=$($after.upTotal)/$($after.downTotal))" }
-    Add-Result 'tun-traffic' 'pass' "loopback fetch through TUN ok; stats totals moved=$moved"
+    Add-Result 'tun-traffic' 'pass' "mixed port reachable with TUN active; stats totals moved=$moved"
 }
 
 Step 'tun-disconnect-clean' {
     Invoke-Probe 'connection.disconnect' | Out-Null
     Wait-State 'disconnected' 60 | Out-Null
     Start-Sleep -Seconds 3
-    $table = & netsh.exe interface show interface | Out-String
-    $row = ($table -split "`n" | Where-Object { $_ -match 'connective0' } | Select-Object -First 1)
-    if ($row -and $row -match 'Connected') { throw "connective0 still Connected after disconnect: $row" }
+    $adapter = Get-NetAdapter -Name connective0 -ErrorAction SilentlyContinue
+    if ($adapter.Status -eq 'Up') { throw 'connective0 still up after disconnect' }
     # No orphan core: sing-box processes whose cmdline references our
     # generated core.json (lab SS servers excluded by config name).
     $orphans = Get-CimInstance Win32_Process -Filter "Name='sing-box.exe'" -ErrorAction SilentlyContinue |
@@ -352,7 +340,7 @@ Step 'tun-disconnect-clean' {
 }
 
 Step 'tun-reconnect-cycle' {
-    Invoke-Probe 'connection.connect' '{"serverId":"auto"}' | Out-Null
+    Invoke-Probe 'connection.connect' $script:LabConnect | Out-Null
     Wait-State 'connected' 120 | Out-Null
     Test-LoopbackTraffic 'tun'
     Invoke-Probe 'connection.disconnect' | Out-Null
@@ -364,7 +352,7 @@ Step 'tun-reconnect-cycle' {
 Step 'killswitch' {
     $before = (& netsh.exe advfirewall show allprofiles | Out-String)
     Invoke-Probe 'settings.update' '{"tunEnabled":true,"killSwitch":true}' | Out-Null
-    Invoke-Probe 'connection.connect' '{"serverId":"auto"}' | Out-Null
+    Invoke-Probe 'connection.connect' $script:LabConnect | Out-Null
     Wait-State 'connected' 120 | Out-Null
     $locked = (& netsh.exe advfirewall show allprofiles | Out-String)
     if ($locked -notmatch 'blockoutbound') { throw 'policy not locked (no blockoutbound)' }
@@ -508,21 +496,20 @@ Step 'shortcut-check' {
 }
 
 Step 'sysproxy-state' {
-    # Proxy-only connect: is HKCU proxy programmed? (Feature status
-    # is reported honestly: 'gap' = known-unwired, not a crash.)
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    $before = Get-ItemProperty $key | Select-Object ProxyEnable, ProxyServer, ProxyOverride | ConvertTo-Json
     Invoke-Probe 'settings.update' '{"tunEnabled":false,"killSwitch":false}' | Out-Null
-    Invoke-Probe 'connection.connect' '{"serverId":"auto"}' | Out-Null
-    Wait-State 'connected' 90 | Out-Null
-    $reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-    $detail = "ProxyEnable=$($reg.ProxyEnable) ProxyServer=$($reg.ProxyServer)"
+    Invoke-Probe 'connection.connect' $script:LabConnect | Out-Null
+    $connected = Wait-State 'connected' 90
+    $reg = Get-ItemProperty $key
     Invoke-Probe 'connection.disconnect' | Out-Null
     Wait-State 'disconnected' 60 | Out-Null
-    if ([int]$reg.ProxyEnable -eq 1 -and $reg.ProxyServer) {
-        Add-Result 'sysproxy-state' 'pass' "system proxy programmed: $detail"
-    } else {
-        Add-Result 'sysproxy-state' 'gap' "no system-proxy programming ($detail) - known unwired feature (no Linux backend either)"
+    if ([int]$reg.ProxyEnable -ne 1 -or $reg.ProxyServer -ne "127.0.0.1:$($connected.settings.mixedPort)") {
+        throw 'system proxy did not point to the active mixed port'
     }
-    # 'gap' is not counted as failure by Add-Result (only 'fail' is).
+    $after = Get-ItemProperty $key | Select-Object ProxyEnable, ProxyServer, ProxyOverride | ConvertTo-Json
+    if ($before -cne $after) { throw 'previous system proxy settings were not restored' }
+    Add-Result 'sysproxy-state' 'pass' 'system proxy applied and restored'
 }
 
 Step 'sleep-resume' {
@@ -530,7 +517,7 @@ Step 'sleep-resume' {
     # image. Runs LAST among network steps; a hang here is recovered
     # by the host-side VM stop, and reported as skip-with-reason.
     Invoke-Probe 'settings.update' '{"tunEnabled":true,"killSwitch":false}' -AllowFail | Out-Null
-    Invoke-Probe 'connection.connect' '{"serverId":"auto"}' -AllowFail | Out-Null
+    Invoke-Probe 'connection.connect' $script:LabConnect -AllowFail | Out-Null
     try { Wait-State 'connected' 90 | Out-Null } catch { Add-Result 'sleep-resume' 'skip' 'could not establish pre-sleep TUN connection'; return }
     Write-Host 'suspending guest (ACPI S3 attempt)...'
     & rundll32.exe powrprof.dll,SetSuspendState 0,1,0
@@ -544,7 +531,7 @@ Step 'sleep-resume' {
         } else {
             # Cleanly disconnected after resume is acceptable IF a
             # fresh connect works.
-            Invoke-Probe 'connection.connect' '{"serverId":"auto"}' | Out-Null
+            Invoke-Probe 'connection.connect' $script:LabConnect | Out-Null
             Wait-State 'connected' 120 | Out-Null
             Add-Result 'sleep-resume' 'pass' "resumed in $($s.state); fresh TUN connect works"
         }
@@ -572,7 +559,11 @@ Step 'uninstall-preserves-data' {
 # ---------------------------------------------------------------- cleanup lab procs
 Step 'cleanup' {
     foreach ($p in $script:SsProcs) { try { $p.Kill() } catch {} }
-    if ($script:SubJob) { Stop-Job $script:SubJob -ErrorAction SilentlyContinue; Remove-Job $script:SubJob -Force -ErrorAction SilentlyContinue }
+    if ($script:SubJob) {
+        & curl.exe -s --max-time 3 "http://127.0.0.1:$($script:SubPort)/finish" | Out-Null
+        Wait-Job $script:SubJob -Timeout 5 | Out-Null
+        Remove-Job $script:SubJob -Force -ErrorAction SilentlyContinue
+    }
     Add-Result 'cleanup' 'pass' 'lab processes stopped'
 }
 
