@@ -141,11 +141,6 @@ type Daemon struct {
 	hadClient    bool
 	graceTimer   *time.Timer
 
-	// instanceLock is the held flock/LockFileEx on the pidfile: the
-	// atomic single-instance guard (the pidfile+dial probe remains
-	// as the fallback for daemons started before locking existed).
-	instanceLock *os.File
-
 	// settingsWriteMu serializes settings read-modify-write cycles
 	// (see hUpdateSettings).
 	settingsWriteMu sync.Mutex
@@ -189,11 +184,8 @@ func run() error {
 	// Single-instance guard FIRST — before loadState/reconcileApplied/
 	// initUpdates: a duplicate daemon used to run the boot reconciler
 	// (killswitch-off, tun-cleanup, stale-core stop) against the LIVE
-	// daemon's session before being refused at Listen. The pidfile
-	// check comes first (a bare dial registers a client and arms the
-	// last-client self-shutdown); the flock closes the simultaneous-
-	// starter window. A lock-infra failure other than "running" falls
-	// back to the probes rather than refusing to start at all.
+	// daemon's session before being refused at Listen. The PID and
+	// socket probes also cover older daemons without the lock.
 	sockPath, err := platform.SocketPath()
 	if err != nil {
 		return err
@@ -204,6 +196,17 @@ func run() error {
 	if len(sockPath) > 100 {
 		return fmt.Errorf("socket path too long for this platform (%d bytes): %s — set CONNECTIVE_DATA_DIR to a shorter path", len(sockPath), sockPath)
 	}
+	// Windows byte-range locks prevent other handles (including the
+	// UI) from reading the PID. Keep a stable, separate lock file and
+	// acquire it before dialing: a duplicate's probe can otherwise arm
+	// last-client shutdown on the running daemon.
+	if lockFile, lerr := platform.AcquireInstanceLock(sockPath + ".lock"); lerr == nil {
+		defer lockFile.Close()
+	} else if errors.Is(lerr, platform.ErrInstanceRunning) {
+		return fmt.Errorf("connectived already running (instance lock held); refusing to start a second instance")
+	} else {
+		log.Warn("could not take instance lock (%v); falling back to pidfile/dial checks", lerr)
+	}
 	if pid := liveDaemonPid(sockPath); pid > 0 {
 		return fmt.Errorf("connectived already running (pid %d); refusing to start a second instance", pid)
 	}
@@ -212,14 +215,6 @@ func run() error {
 		return fmt.Errorf("connectived already running (socket %s answers); refusing to start a second instance", sockPath)
 	}
 	pidPath := sockPath + ".pid"
-	if lockFile, lerr := platform.AcquireInstanceLock(pidPath); lerr == nil {
-		d.instanceLock = lockFile
-		defer lockFile.Close()
-	} else if errors.Is(lerr, platform.ErrInstanceRunning) {
-		return fmt.Errorf("connectived already running (instance lock held); refusing to start a second instance")
-	} else {
-		log.Warn("could not take instance lock (%v); falling back to pidfile/dial checks", lerr)
-	}
 	if err := d.store.RecoverRestore(); err != nil {
 		return err
 	}
@@ -265,13 +260,7 @@ func run() error {
 	os.Chmod(sockPath, 0o600)
 	// A pid file next to the socket lets the UI force-stop an adopted
 	// daemon (one it did not spawn) if the graceful IPC shutdown stalls.
-	// Written through the locked handle when we hold the lock.
-	if d.instanceLock != nil {
-		if _, werr := d.instanceLock.Seek(0, 0); werr == nil {
-			_ = d.instanceLock.Truncate(0)
-			_, _ = d.instanceLock.WriteString(strconv.Itoa(os.Getpid()))
-		}
-	} else if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		log.Warn("could not write pid file %s: %v", pidPath, err)
 	}
 	go d.ipc.Serve(l)

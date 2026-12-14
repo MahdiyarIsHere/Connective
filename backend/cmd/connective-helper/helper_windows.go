@@ -78,6 +78,9 @@ func runCore(args []string) error {
 	// it opens a visible terminal for the whole session (observed
 	// live in the VM after update). Stdio still pipes to ours.
 	platform.ApplyHideWindow(cmd)
+	// Give this core a private process group. A targeted Ctrl+Break lets
+	// sing-box close its Wintun adapter before another session starts.
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -85,9 +88,10 @@ func runCore(args []string) error {
 	}
 	if pidfile != "" {
 		if err := os.WriteFile(pidfile, []byte(fmt.Sprint(cmd.Process.Pid)), 0o600); err != nil {
-			// Non-fatal to the session, but the daemon then cannot
-			// stop-core precisely; say so loudly.
-			fmt.Fprintf(os.Stderr, "run-core: write pidfile %s: %v\n", pidfile, err)
+			// A wrapper PID alone cannot stop an elevated child.
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("run-core: write pidfile %s: %w", pidfile, err)
 		}
 	}
 	if err := cmd.Wait(); err != nil {
@@ -360,6 +364,11 @@ func stopCore(args []string) error {
 		}
 		return fmt.Errorf("stop-core: pid %d does not look like a connective core, refusing", pid)
 	}
+	if interruptCore(pid) {
+		if state, err := syscall.WaitForSingleObject(h, 5000); err == nil && state == syscall.WAIT_OBJECT_0 {
+			return nil
+		}
+	}
 	killErr := syscall.TerminateProcess(h, 1)
 	state, err := syscall.WaitForSingleObject(h, 3000)
 	if err != nil {
@@ -372,6 +381,21 @@ func stopCore(args []string) error {
 		return fmt.Errorf("stop-core: terminate pid %d: %w", pid, killErr)
 	}
 	return fmt.Errorf("stop-core: pid %d would not die", pid)
+}
+
+// stop-core runs in its own short-lived helper process. Attach only to
+// the verified core's console and signal its group, never broadcast to
+// the caller's console. Older cores may require the termination fallback.
+func interruptCore(pid int) bool {
+	kernel := syscall.NewLazyDLL("kernel32.dll")
+	free := kernel.NewProc("FreeConsole")
+	free.Call()
+	if ok, _, _ := kernel.NewProc("AttachConsole").Call(uintptr(pid)); ok == 0 {
+		return false
+	}
+	defer free.Call()
+	ok, _, _ := kernel.NewProc("GenerateConsoleCtrlEvent").Call(syscall.CTRL_BREAK_EVENT, uintptr(pid))
+	return ok != 0
 }
 
 // Match the exact argv shape produced by elevatedCoreCommand, including
