@@ -1,42 +1,88 @@
 package platform
 
 import (
-	"context"
+	"fmt"
 	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// OtherTunInterfaces lists up network interfaces that look like someone
-// else's tunnel on Windows. Enumeration uses `netsh interface show
-// interface` (present on every supported Windows, no extra tools):
-// only Connected tunnel-like adapters count. Our own device
-// (OwnTunName) is excluded; loopback and well-known virtual noise
-// (Hyper-V switches, container vNICs) never block a connect.
-//
-// A second layer consults the wintun driver bindings via
-// `wintun list` when the helper ships it; absence of that tool is not
-// an error — the name heuristic plus admin-state check is the gate,
-// exactly like the sysfs tun_flags layer on Linux.
-func OtherTunInterfaces() []string {
-	out, err := DefaultRunner.Run(context.Background(),
-		"netsh", "interface", "show", "interface")
-	if err != nil {
-		return nil
+type windowsAdapter struct {
+	index             uint32
+	name, description string
+}
+
+// IP Helper returns numeric state and UTF-16 names in every Windows locale.
+// Copy the fields we need before releasing the native table.
+func activeWindowsAdapters() ([]windowsAdapter, error) {
+	var table *windows.MibIfTable2
+	if err := windows.GetIfTable2Ex(windows.MibIfTableNormal, &table); err != nil {
+		return nil, fmt.Errorf("GetIfTable2Ex: %w", err)
 	}
+	defer windows.FreeMibTable(unsafe.Pointer(table))
+	return activeAdapters(unsafe.Slice(&table.Table[0], table.NumEntries)), nil
+}
+
+func activeAdapters(rows []windows.MibIfRow2) []windowsAdapter {
+	const adminUp = 1 // NET_IF_ADMIN_STATUS_UP
+	var adapters []windowsAdapter
+	for i := range rows {
+		r := &rows[i]
+		if r.AdminStatus != adminUp || r.OperStatus != windows.IfOperStatusUp || r.Type == windows.IF_TYPE_SOFTWARE_LOOPBACK {
+			continue
+		}
+		name := windows.UTF16ToString(r.Alias[:])
+		if name != "" && r.InterfaceIndex != 0 {
+			adapters = append(adapters, windowsAdapter{r.InterfaceIndex, name, windows.UTF16ToString(r.Description[:])})
+		}
+	}
+	return adapters
+}
+
+// TunExists requires the exact adapter to be enabled and operational.
+func TunExists(name string) (bool, error) {
+	index, err := ActiveTunIndex(name)
+	return index != 0, err
+}
+
+// ActiveTunIndex returns zero if the exact adapter is absent or down.
+func ActiveTunIndex(name string) (uint32, error) {
+	adapters, err := activeWindowsAdapters()
+	if err != nil {
+		return 0, err
+	}
+	return adapterIndex(adapters, name), nil
+}
+
+func adapterIndex(adapters []windowsAdapter, name string) uint32 {
+	for _, a := range adapters {
+		if strings.EqualFold(a.name, name) {
+			return a.index
+		}
+	}
+	return 0
+}
+
+// OtherTunInterfaces is advisory. An enumeration failure gives no warning.
+func OtherTunInterfaces() []string {
+	adapters, _ := activeWindowsAdapters()
+	return foreignTunNames(adapters)
+}
+
+func foreignTunNames(adapters []windowsAdapter) []string {
 	var found []string
-	for _, line := range strings.Split(out, "\n") {
-		state, name := parseNetshInterfaceLine(line)
-		if name == "" || state != "connected" {
+	for _, a := range adapters {
+		name, desc := strings.ToLower(a.name), strings.ToLower(a.description)
+		if strings.EqualFold(a.name, OwnTunName) || isWindowsVirtualNoise(name) || isWindowsVirtualNoise(desc) {
 			continue
 		}
-		if strings.EqualFold(name, OwnTunName) {
-			continue
-		}
-		lower := strings.ToLower(name)
-		if isWindowsVirtualNoise(lower) {
-			continue
-		}
-		if looksLikeTunnelName(lower) || isWintunBound(name) {
-			found = append(found, name)
+		// Wintun aliases are user-defined. The driver description still
+		// identifies the device when the alias is just a profile name.
+		if looksLikeTunnelName(name) || strings.Contains(name, "wireguard") ||
+			strings.Contains(desc, "wintun") || strings.Contains(desc, "wireguard") ||
+			strings.Contains(desc, "sing-tun") || strings.Contains(desc, "tap-windows") {
+			found = append(found, a.name)
 		}
 	}
 	return found
@@ -50,24 +96,6 @@ func isWindowsVirtualNoise(lower string) bool {
 		"container", "br-", "npcap",
 	} {
 		if strings.Contains(lower, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// isWintunBound reports whether name has a wintun driver binding. It
-// shells to the bundled wintun helper when present; any failure or
-// absence means "unknown", never "foreign" — the name heuristic above
-// remains the deciding layer.
-func isWintunBound(name string) bool {
-	out, err := DefaultRunner.Run(context.Background(),
-		"wintun", "list")
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(out, "\n") {
-		if strings.EqualFold(strings.TrimSpace(line), name) {
 			return true
 		}
 	}

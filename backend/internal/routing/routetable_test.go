@@ -115,20 +115,6 @@ func TestParseIPv4TableLocalizedDE(t *testing.T) {
 	}
 }
 
-func TestFirstIPv4InTextLocalized(t *testing.T) {
-	out := `
-Konfiguration für Schnittstelle "connective0"
-    DHCP aktiviert:          Nein
-    IP-Adresse:              172.19.0.1
-    Teilnetzpräfix:          172.19.0.0/30 (Maske 255.255.255.252)
-    Standardgateway:         0.0.0.0
-`
-	ip, ok := firstIPv4InText(out)
-	if !ok || ip != "172.19.0.1" {
-		t.Fatalf("firstIPv4 = %q %v, want 172.19.0.1", ip, ok)
-	}
-}
-
 func TestParseEmptyTable(t *testing.T) {
 	if _, err := parseIPv4Table("nothing here"); err == nil {
 		t.Fatal("empty table must fail")

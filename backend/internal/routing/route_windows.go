@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"connective/backend/internal/platform"
+	"golang.org/x/sys/windows"
 )
 
 // runner executes OS tools; tests override it with fixtures.
@@ -52,12 +53,16 @@ func DefaultRoute() (iface, gateway string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	best, ok := longestMatch(entries, net.ParseIP("8.8.8.8"))
-	if !ok {
+	var best *routeEntry
+	for i := range entries {
+		r := &entries[i]
+		if r.Dest == 0 && r.Mask == 0 && (best == nil || r.Metric < best.Metric) {
+			best = r
+		}
+	}
+	if best == nil {
 		return "", "", fmt.Errorf("routing: no default route found")
 	}
-	// Interface is reported as its IP; resolve a friendly name when
-	// possible, but the IP itself is the truthful identifier.
 	return best.Iface.String(), best.Gateway.String(), nil
 }
 
@@ -80,52 +85,75 @@ func EgressIface(ip string) (string, error) {
 	return best.Iface.String(), nil
 }
 
-// VerifyTUNDefault confirms effective egress: via the TUN device when
-// expectTUN, anywhere else otherwise. Same call shape as unix (takes
-// the TUN name); the name resolves to its interface address first,
-// because Windows wintun adapters have no stable short ifname for the
-// route table. An literal IP passes through untouched (tests).
+// VerifyTUNDefault checks the stack's choice for a public IPv4 destination.
+// Compare interface indices because multiple VPNs can use the same address
+// and an adapter can have multiple addresses during startup.
 func VerifyTUNDefault(tun string, expectTUN bool) error {
-	addr := tun
-	if net.ParseIP(tun) == nil {
-		var err error
-		addr, err = TunAddress(tun)
+	if addr := net.ParseIP(tun); addr != nil {
+		// Preserve support for callers supplying an interface IP directly.
+		iface, err := EgressIface("8.8.8.8")
 		if err != nil {
-			// No such interface: in proxy mode (expectTUN=false)
-			// egress trivially cannot go through it — pass. In
-			// TUN mode the missing device is a hard failure.
-			if !expectTUN {
-				return nil
-			}
 			return err
 		}
+		if (iface == addr.String()) != expectTUN {
+			return fmt.Errorf("routing: egress via %q, TUN %q expected=%t", iface, tun, expectTUN)
+		}
+		return nil
 	}
-	iface, err := EgressIface("8.8.8.8")
+	return verifyNamedTUN(tun, expectTUN, platform.ActiveTunIndex, bestInterface)
+}
+
+func bestInterface() (uint32, error) {
+	var index uint32
+	err := windows.GetBestInterfaceEx(&windows.SockaddrInet4{Addr: [4]byte{8, 8, 8, 8}}, &index)
+	return index, err
+}
+
+func verifyNamedTUN(tun string, expectTUN bool, lookup func(string) (uint32, error), best func() (uint32, error)) error {
+	idx, err := lookup(tun)
 	if err != nil {
-		return err
+		return fmt.Errorf("routing: lookup %q: %w", tun, err)
 	}
-	isTUN := iface == addr
-	if expectTUN && !isTUN {
-		return fmt.Errorf("routing: egress via %q, expected TUN %q", iface, addr)
+	if idx == 0 {
+		if expectTUN {
+			return fmt.Errorf("routing: TUN %q missing or down", tun)
+		}
+		return nil
 	}
-	if !expectTUN && isTUN {
-		return fmt.Errorf("routing: egress unexpectedly via TUN %q", addr)
+	egress, err := best()
+	if err != nil {
+		return fmt.Errorf("routing: GetBestInterfaceEx: %w", err)
+	}
+	if expectTUN && egress != idx {
+		return fmt.Errorf("routing: egress via interface %d, expected TUN %q (%d)", egress, tun, idx)
+	}
+	if !expectTUN && egress == idx {
+		return fmt.Errorf("routing: egress unexpectedly via TUN %q", tun)
 	}
 	return nil
 }
 
-// TunAddress resolves a TUN interface name to its IPv4 address via
-// `netsh interface ip show addresses`.
+// TunAddress returns the first IPv4 unicast address of the active adapter.
 func TunAddress(name string) (string, error) {
-	out, err := runner.Run(context.Background(),
-		"netsh", "interface", "ip", "show", "addresses", "name="+name)
+	idx, err := platform.ActiveTunIndex(name)
 	if err != nil {
-		return "", fmt.Errorf("routing: tun address: %w", err)
+		return "", err
 	}
-	// The "IP Address:" label is localized; the interface address
-	// is the first IPv4 token netsh prints. Parse it structurally.
-	if ip, ok := firstIPv4InText(out); ok {
-		return ip, nil
+	if idx == 0 {
+		return "", fmt.Errorf("routing: TUN %q missing or down", name)
+	}
+	iface, err := net.InterfaceByIndex(int(idx))
+	if err != nil {
+		return "", err
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return "", err
+	}
+	for _, addr := range addrs {
+		if ip, ok := addr.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsUnspecified() {
+			return ip.IP.String(), nil
+		}
 	}
 	return "", fmt.Errorf("routing: no address on %q", name)
 }

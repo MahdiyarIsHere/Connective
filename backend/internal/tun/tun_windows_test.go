@@ -5,50 +5,30 @@ package tun
 import (
 	"errors"
 	"testing"
-
-	"connective/backend/internal/platform"
 )
 
-func TestWindowsExistsParsing(t *testing.T) {
-	mgr := NewWindowsManager("connective0")
-	fake := &platform.FakeRunner{}
-	mgr.runner = fake
-
-	// Exists reads the full interface table and requires the row to
-	// be admin-Enabled: a present-but-Disabled leftover must not
-	// verify as a working tunnel.
-	const table = "Admin State  State          Type             Interface Name\n" +
-		"Enabled        Connected      Dedicated        Ethernet\n"
-	fake.On("netsh interface show interface",
-		table+"Enabled        Connected      Dedicated        connective0\n", nil)
-	present, err := mgr.Exists()
-	if err != nil || !present {
-		t.Fatalf("enabled row must report present: %v %v", present, err)
+func TestWindowsManagerVerifiesAdapterState(t *testing.T) {
+	mgr := NewWindowsManager("隧道  1")
+	var index uint32 = 23
+	var lookupErr error
+	mgr.index = func(name string) (uint32, error) {
+		if name != "隧道  1" {
+			t.Fatalf("wrong alias %q", name)
+		}
+		return index, lookupErr
 	}
-
-	fake.On("netsh interface show interface",
-		table+"Disabled       Disconnected   Dedicated        connective0\n", nil)
-	present, err = mgr.Exists()
-	if err != nil || present {
-		t.Fatalf("disabled row must not verify: %v %v", present, err)
+	if err := mgr.Up(Config{}); err != nil {
+		t.Fatal(err)
 	}
-
-	fake.On("netsh interface show interface", table, nil)
-	present, err = mgr.Exists()
-	if err != nil || present {
-		t.Fatalf("absent row must report cleanly: %v %v", present, err)
+	if mgr.Down() == nil {
+		t.Fatal("active adapter must fail teardown verification")
 	}
-
-	fake.On("netsh interface show interface", "", errors.New("exit status 1"))
-	present, err = mgr.Exists()
-	if err != nil || present {
-		t.Fatalf("netsh error must report absent cleanly: %v %v", present, err)
+	index = 0
+	if err := mgr.Down(); err != nil {
+		t.Fatal(err)
 	}
-
-	if mgr.Name() != "connective0" {
-		t.Fatalf("name %q", mgr.Name())
-	}
-	if NewManager("connective0") == nil {
-		t.Fatal("NewManager must return the platform manager")
+	lookupErr = errors.New("adapter enumeration failed")
+	if err := mgr.Down(); !errors.Is(err, lookupErr) {
+		t.Fatalf("failed lookup must not verify teardown: %v", err)
 	}
 }

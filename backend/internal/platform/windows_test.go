@@ -3,11 +3,13 @@
 package platform
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // These tests run on Windows CI (and compile-check everywhere via
@@ -27,20 +29,34 @@ func TestWindowsVirtualNoise(t *testing.T) {
 }
 
 func TestOtherTunInterfacesWindows(t *testing.T) {
-	old := DefaultRunner
-	defer func() { DefaultRunner = old }()
-	fake := &FakeRunner{}
-	// own device excluded; foreign up tunnel reported; down ignored.
-	fake.On("netsh interface show interface", "Admin State  State          Type             Interface Name\n"+
-		"Enabled        Connected      Dedicated        connective0\n"+
-		"Enabled        Connected      Dedicated        ProtonVPN Tunnel\n"+
-		"Enabled        Disconnected   Dedicated        NordLynx\n"+
-		"Enabled        Connected      Dedicated        Ethernet\n", nil)
-	fake.On("wintun list", "", errors.New("no wintun tool"))
-	DefaultRunner = fake
-	found := OtherTunInterfaces()
-	if len(found) != 1 || found[0] != "ProtonVPN Tunnel" {
-		t.Fatalf("got %v", found)
+	var rows []windows.MibIfRow2
+	add := func(name, desc string, admin, oper uint32) {
+		r := windows.MibIfRow2{InterfaceIndex: uint32(len(rows) + 1), AdminStatus: admin, OperStatus: oper}
+		copy(r.Alias[:], windows.StringToUTF16(name))
+		copy(r.Description[:], windows.StringToUTF16(desc))
+		rows = append(rows, r)
+	}
+	add("Backup connective0", "Ethernet", 1, 1)
+	add("CONNECTIVE0", "sing-tun Tunnel", 1, 1)
+	add("ProtonVPN Tunnel", "", 1, 1)
+	add("NordLynx", "", 1, 2)
+	add("隧道  東京", "Wintun Userspace Tunnel", 1, 1)
+	add("WireGuard", "", 2, 1)
+	add("vEthernet (Tunnel)", "", 1, 1)
+	add("Сеть", "Hyper-V Virtual Ethernet Adapter", 1, 1)
+	add("TUN локальный", "", 1, 1)
+	rows[len(rows)-1].Type = windows.IF_TYPE_SOFTWARE_LOOPBACK
+	adapters := activeAdapters(rows)
+	if got := adapterIndex(adapters, OwnTunName); got != 2 {
+		t.Fatalf("exact, case-insensitive match returned index %d", got)
+	}
+	for _, alias := range []string{"NordLynx", "WireGuard", "隧道 東京", "absent"} {
+		if idx := adapterIndex(adapters, alias); idx != 0 {
+			t.Errorf("unexpected active adapter %q at index %d", alias, idx)
+		}
+	}
+	if got := foreignTunNames(adapters); !slices.Equal(got, []string{"ProtonVPN Tunnel", "隧道  東京"}) {
+		t.Fatalf("foreign tunnels %v", got)
 	}
 }
 

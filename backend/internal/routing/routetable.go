@@ -67,26 +67,6 @@ func parseIPv4Table(out string) ([]routeEntry, error) {
 	return entries, nil
 }
 
-// firstIPv4InText returns the first dotted-quad IPv4 token in text.
-// Used for `netsh interface ip show addresses`, whose "IP Address:"
-// label is localized but whose output order (interface address
-// first) and IP tokens are not. CIDR tokens ("10.0.0.0/30") do not
-// parse as IPs and are skipped.
-func firstIPv4InText(out string) (string, bool) {
-	for _, tok := range strings.FieldsFunc(out, func(r rune) bool {
-		switch r {
-		case ' ', '\t', '\r', '\n', ':', ',', ';':
-			return true
-		}
-		return false
-	}) {
-		if ip := parseIPv4(tok); ip != nil {
-			return ip.String(), true
-		}
-	}
-	return "", false
-}
-
 // longestMatch implements longest-prefix match with metric tie-break
 // (lowest metric wins), mirroring the stack's selection.
 func longestMatch(entries []routeEntry, dst net.IP) (routeEntry, bool) {
