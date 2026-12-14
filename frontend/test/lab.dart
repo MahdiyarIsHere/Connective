@@ -88,11 +88,11 @@ class Lab {
   }
 
   // Pinned sing-box artifacts (keep in sync with .github/versions.env).
-  static const _sbVersion = '1.14.1';
+  static const _sbVersion = '1.14.9';
   static const _sbLinuxSha =
-      '12cb2816b52febb356f6a885b740cc8758c3f30b8ae0ca8edba80f0d2d35343f';
+      '24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33';
   static const _sbWindowsSha =
-      '5197f16d492d93202dc623622149a6ed040f8eca263128f91d603f2b901baa89';
+      '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1';
 
   /// Self-contain the harness: build connectived from ../backend and
   /// download+hash-verify sing-box when the lab-bin staging is

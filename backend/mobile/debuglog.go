@@ -32,7 +32,7 @@ var (
 	DebugFlavor      = "android"
 	DebugGitCommit   = "unknown"
 	DebugBuildTime   = "unknown"
-	DebugSingBox     = "1.14.1"
+	DebugSingBox     = "1.14.9"
 	DebugMinSdk      = 26
 	DebugTargetSdk   = 34
 	DebugFlutter     = "unknown"

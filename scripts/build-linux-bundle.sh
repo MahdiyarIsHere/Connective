@@ -24,12 +24,12 @@ BACKEND="$ROOT/backend"
 BUNDLE="$FRONTEND/build/linux/x64/release/bundle"
 
 # Pins from the single source of truth (.github/versions.env).
-SINGBOX_VERSION="1.14.1"
+SINGBOX_VERSION="1.14.9"
 SINGBOX_SHA256=""
 # shellcheck disable=SC1091
 if [ -f "$ROOT/.github/versions.env" ]; then
   . "$ROOT/.github/versions.env"
-  SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.1}"
+  SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.9}"
   SINGBOX_SHA256="${SINGBOX_LINUX_SHA256:-}"
 fi
 SINGBOX_ARCH="linux-amd64"

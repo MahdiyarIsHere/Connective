@@ -28,7 +28,8 @@
 # for the exact upstream mechanism and verification trail.
 set -eu
 
-SINGBOX_VERSION="${SINGBOX_VERSION:-v1.14.1}"
+SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.9}"
+SINGBOX_VERSION="v${SINGBOX_VERSION#v}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIBS="$REPO_ROOT/frontend/android/app/libs"
 BIND="$REPO_ROOT/android-bind"

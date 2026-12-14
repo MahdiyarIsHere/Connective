@@ -780,8 +780,6 @@ class ConnectiveVpnService :
         return pfd.fd
     }
 
-    override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-
     override fun findConnectionOwner(
         ipProtocol: Int,
         sourceAddress: String?,
@@ -870,6 +868,7 @@ class ConnectiveVpnService :
     }
 
     override fun underNetworkExtension(): Boolean = false
+    override fun underAppStore(): Boolean = false
 
     override fun includeAllNetworks(): Boolean = false
 

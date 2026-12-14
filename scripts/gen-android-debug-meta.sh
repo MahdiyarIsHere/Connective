@@ -40,7 +40,7 @@ object DebugMeta {
     const val FLAVOR = "android"
     const val GIT_COMMIT = "$COMMIT"
     const val BUILD_TIME = "$TIME"
-    const val SINGBOX = "1.14.1"
+    const val SINGBOX = "1.14.9"
     const val FLUTTER = "$FLUTTER_V"
     const val AGP = "$AGP_V"
     const val MIN_SDK = 26

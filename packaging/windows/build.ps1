@@ -16,7 +16,7 @@
     <folder>\Connective-<ver>-windows-x64-setup.exe  (when Inno found)
 
   Pinned downloads (host-verified):
-    sing-box 1.14.1 windows-amd64 sha256 5197f16d...baa89
+    sing-box 1.14.9 windows-amd64 sha256 51fe912f...c76f1
     wintun 0.14.1                  sha256 07c25618...4ef51
 #>
 [CmdletBinding()]
@@ -240,11 +240,13 @@ Write-Host "MSVC: $vcvars"
 Say 'fetching sing-box + wintun (pinned, hash-verified)'
 $Dist = Join-Path $Tools 'dist'
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-$sbZip = Join-Path $Tools 'sing-box.zip'
-Download 'https://github.com/SagerNet/sing-box/releases/download/v1.14.1/sing-box-1.14.1-windows-amd64.zip' $sbZip 0 '5197f16d492d93202dc623622149a6ed040f8eca263128f91d603f2b901baa89'
+$sbVersion = '1.14.9'
+$sbSha = '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1'
+$sbZip = Join-Path $Tools "sing-box-$sbVersion.zip"
+Download "https://github.com/SagerNet/sing-box/releases/download/v$sbVersion/sing-box-$sbVersion-windows-amd64.zip" $sbZip 0 $sbSha
 $h = (Get-FileHash $sbZip -Algorithm SHA256).Hash.ToLower()
-if ($h -ne '5197f16d492d93202dc623622149a6ed040f8eca263128f91d603f2b901baa89') { Fail "sing-box sha256 mismatch: $h" }
-$sbDir = Join-Path $Tools 'sb'
+if ($h -ne $sbSha) { Fail "sing-box sha256 mismatch: $h" }
+$sbDir = Join-Path $Tools "sb-$sbVersion"
 if (-not (Test-Path (Join-Path $sbDir 'sing-box.exe'))) {
     New-Item -ItemType Directory -Force -Path $sbDir | Out-Null
     tar -xf $sbZip -C $sbDir

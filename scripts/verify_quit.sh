@@ -188,7 +188,7 @@ fi
 
 LABBIN="$HOME/.local/share/connective/lab-bin"
 HELPER="$LABBIN/connective-helper"
-SINGBOX="$LABBIN/sing-box-1.14.1-linux-amd64/sing-box"
+SINGBOX="$LABBIN/sing-box-1.14.9-linux-amd64/sing-box"
 [ -x "$SINGBOX" ] || SINGBOX="$(command -v sing-box || true)"
 [ -x "$HELPER" ]  || HELPER="$BUNDLE/connective-helper"
 

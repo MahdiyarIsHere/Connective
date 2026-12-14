@@ -61,7 +61,7 @@ func newOutbound(ctx context.Context, s *servers.Server, control Control) (adapt
 		return &uplink{outbound.NewAdapter("uplink", tag, []string{"tcp"}, nil), net.Dialer{Control: control}, probe}, nil
 	})
 	logger := log.NewNOPFactory().Logger()
-	manager := outbound.NewManager(logger, registry, endpoint.NewManager(logger, nil), "uplink")
+	manager := outbound.NewManager(registry, endpoint.NewManager(nil), "uplink")
 	ctx = service.ContextWithRegistry(ctx, service.NewRegistry())
 	ctx = service.ContextWith[adapter.OutboundManager](ctx, manager)
 	ctx = service.ContextWith[option.OutboundOptionsRegistry](ctx, registry)
