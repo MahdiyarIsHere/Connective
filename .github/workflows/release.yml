@@ -7,7 +7,8 @@ name: release
 # publishes the draft only after checking the uploaded assets.
 on:
   push:
-    tags: ['v*', '!v*-android*']
+    # The Windows-only tray fix is published by windows.yml.
+    tags: ['v*', '!v*-android*', '!v6.1.1']
 
 permissions:
   contents: write # create releases + upload assets

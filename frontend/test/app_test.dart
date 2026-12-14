@@ -259,17 +259,6 @@ void main() {
     await flushTimers(tester);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('window close hides to tray except on Windows, where it exits',
-      () {
-    // Minimize-to-tray ON: Linux/macOS close hides (tunnel stays up);
-    // Windows close always quits (tray catches minimize instead).
-    expect(shouldHideToTrayOnClose(isWindows: false, trayMode: true), isTrue);
-    expect(shouldHideToTrayOnClose(isWindows: true, trayMode: true), isFalse);
-    // Tray mode OFF: close quits everywhere.
-    expect(shouldHideToTrayOnClose(isWindows: false, trayMode: false), isFalse);
-    expect(shouldHideToTrayOnClose(isWindows: true, trayMode: false), isFalse);
-  });
-
   testWidgets('large subscription stays usable', (tester) async {
     await wide(tester);
     await tester.runAsync(() => store.addSubscription(

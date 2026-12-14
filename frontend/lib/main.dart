@@ -125,9 +125,7 @@ Future<void> _initDesktop(AppStore store) async {
     store.lastError = 'Window setup failed: $e';
   }
   try {
-    // Own the close gesture so closing the window (X button, Alt+F4 or
-    // the taskbar entry's Close) runs the real shutdown path instead of
-    // destroying the window and orphaning the daemon.
+    // Route X, Alt+F4 and taskbar Close through our tray or shutdown path.
     await windowManager.setPreventClose(true);
   } catch (e) {
     debugPrint('setPreventClose failed: $e');
@@ -157,14 +155,13 @@ Future<void> _initDesktop(AppStore store) async {
   store.notifyListeners();
 }
 
-/// Whether a window-close gesture should hide to the tray instead of
-/// quitting. Minimize-to-tray does that on Linux/macOS; on Windows
-/// close always exits (the tray, when enabled, catches minimize —
-/// see onWindowClose). Pure so the platform matrix is unit-testable
-/// on any host.
-bool shouldHideToTrayOnClose(
-        {required bool isWindows, required bool trayMode}) =>
-    !isWindows && trayMode;
+/// Only hide a window the user can restore through the tray menu.
+bool canHideToTray({
+  required bool trayMode,
+  required bool trayActive,
+  required bool menuReady,
+}) =>
+    trayMode && trayActive && menuReady;
 
 /// The tray context-menu items: Show app / Connect|Disconnect /
 /// Exit, always all present. Pure builder (callbacks injected) so
@@ -207,11 +204,11 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   late final StitchLiveState _stitchState = StitchLiveState(widget.store);
 
   bool _trayActive = false;
+  bool _trayMenuReady = false;
+  late Future<void> _traySetup;
   String _trayMenuState = '';
 
-  /// True once the single quit routine started. Every close gesture (X,
-  /// Alt+F4, Ctrl+Q, SIGTERM/INT/HUP) funnels into [_quit], which runs
-  /// exactly once and exits the process.
+  /// Tray Exit, Ctrl+Q, updates and system signals always request a full quit.
   bool _closing = false;
 
   /// OS signal subscriptions (logout / kill / session teardown). They
@@ -240,12 +237,16 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     // Shell-owned preferences surfaced through the live adapter:
     // launch-on-login lives in the store/notifier, minimize-to-tray
     // is a window behavior persisted locally.
-    _stitchState.onTrayModeChanged = _setTrayMode;
+    // Serialize startup and toggles so Close can wait for the icon and menu.
+    _traySetup = _loadTrayPref();
+    _stitchState.onTrayModeChanged = (enabled) {
+      _stitchState.trayMode = enabled;
+      _traySetup = _traySetup.then((_) => _setTrayMode(enabled));
+    };
     _stitchState.onLaunchOnLoginChanged =
         (v) => widget.store.setLaunchOnLogin(v);
     _stitchState.onSidebarExpandedChanged = _setSidebarExpanded;
     unawaited(_loadSidebarPref());
-    unawaited(_loadTrayPref());
     unawaited(widget.store.refreshLoginState());
     // A logout, `kill` or session teardown must take the tunnel down
     // with the UI, not leave connectived orphaned.
@@ -254,9 +255,8 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     // listening for SIGTERM/SIGHUP there — and asynchronously, so a
     // try/catch around listen() does NOT contain it (it escapes into
     // the zone and crashes every widget test pumping this app; this
-    // was the dominant Windows CI failure). Graceful quit on Windows
-    // comes from the window-close path (_quit via windowManager),
-    // and a GUI app receives no console-control signals anyway.
+    // was the dominant Windows CI failure). A Windows GUI app receives
+    // no console-control signals anyway.
     if (!Platform.isWindows) {
       for (final sig in const [
         ProcessSignal.sigterm,
@@ -280,10 +280,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     widget.store.quitApp = null;
     widget.store.removeListener(_onStoreChanged);
     windowManager.removeListener(this);
-    if (_trayActive) {
-      trayManager.removeListener(this);
-      unawaited(_destroyTray());
-    }
+    unawaited(_destroyTray());
     _stitchState.dispose();
     _index.dispose();
     // NOTE: the store is injected (owned by main/test), never disposed here.
@@ -399,39 +396,30 @@ class _ConnectiveAppState extends State<ConnectiveApp>
     exit(0);
   }
 
+  bool get _canHideToTray => canHideToTray(
+        trayMode: _stitchState.trayMode == true,
+        trayActive: _trayActive,
+        menuReady: _trayMenuReady,
+      );
+
   @override
   void onWindowClose() async {
-    // Minimize-to-tray (Settings): closing hides to the tray and the
-    // tunnel/app process stay alive in the background. Otherwise
-    // closing (X, Alt+F4, taskbar Close) quits fully: tunnel and
-    // daemon go down with it.
-    //
-    // Windows exception: closing the window always quits. Windows
-    // users expect X / taskbar Close to exit; there the tray (when
-    // enabled) catches *minimize* instead, and the tray menu's Exit
-    // is the explicit quit path from the background.
-    // _trayActive+_trayMenuReady guard: trayMode is the persisted
-    // preference, but tray INIT can fail (headless/no panel) leaving
-    // no tray icon to restore from — or an icon with NO working menu
-    // (setContextMenu failed) — hiding then strands the window
-    // invisibly with no way back.
-    if (_trayActive &&
-        _trayMenuReady &&
-        shouldHideToTrayOnClose(
-            isWindows: Platform.isWindows,
-            trayMode: _stitchState.trayMode == true)) {
+    final trayRequested = _stitchState.trayMode == true;
+    await _traySetup;
+    if (!mounted || _closing) return;
+    if (_canHideToTray) {
       await _hideToTray();
       return;
     }
+    // Setup can fail and clear the preference while Close is waiting.
+    // Keep the window visible so the error can be read without disconnecting.
+    if (trayRequested || _stitchState.trayMode == true) return;
     await _quit();
   }
 
   @override
   void onWindowMinimize() async {
-    if (!_restoring &&
-        _trayActive &&
-        _trayMenuReady &&
-        _stitchState.trayMode == true) {
+    if (!_restoring && !_closing && _canHideToTray) {
       await _hideToTray();
     }
   }
@@ -461,6 +449,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   Future<void> _loadTrayPref() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (!mounted || _stitchState.trayMode != null) return;
       final v = prefs.getBool('minimizeToTray') ?? false;
       _stitchState.trayMode = v;
       if (v) await _initTray();
@@ -471,38 +460,22 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   }
 
   Future<void> _setTrayMode(bool v) async {
-    _stitchState.trayMode = v;
+    if (!mounted || _stitchState.trayMode != v) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('minimizeToTray', v);
     } catch (_) {}
+    if (!mounted || _stitchState.trayMode != v) return;
     if (v) {
       await _initTray();
     } else {
       await _destroyTray();
     }
-    _stitchState.poke();
+    if (mounted) _stitchState.poke();
   }
 
-  bool _trayMenuReady = false;
-  Future<void>? _trayInitInFlight;
-
-  /// Single-flight tray init: _loadTrayPref (unawaited at boot) and
-  /// _setTrayMode (user toggle) raced here with only _trayActive as
-  /// a guard — neither was set until init completed, so both ran
-  /// setIcon/addListener concurrently.
-  Future<void> _initTray() {
-    if (_trayActive) return Future<void>.value();
-    final inFlight = _trayInitInFlight;
-    if (inFlight != null) return inFlight;
-    final f = _initTrayImpl();
-    _trayInitInFlight = f;
-    return f.whenComplete(() {
-      if (identical(_trayInitInFlight, f)) _trayInitInFlight = null;
-    });
-  }
-
-  Future<void> _initTrayImpl() async {
+  Future<void> _initTray() async {
+    if (_trayActive) return;
     var iconSet = false;
     var listenerAdded = false;
     try {
@@ -513,11 +486,16 @@ class _ConnectiveAppState extends State<ConnectiveApp>
       iconSet = true;
       // AppIndicator has no tooltip method in tray_manager 0.5.x.
       if (!Platform.isLinux) await trayManager.setToolTip('Connective');
+      if (!mounted) {
+        await trayManager.destroy();
+        return;
+      }
       trayManager.addListener(this);
       listenerAdded = true;
       _trayActive = true;
       _trayMenuState = widget.store.connectionState;
       await _refreshTrayMenu();
+      if (!mounted) return;
       if (!_trayMenuReady) {
         throw StateError('tray menu failed to install');
       }
@@ -539,6 +517,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
           await trayManager.destroy();
         } catch (_) {}
       }
+      if (!mounted) return;
       _stitchState.trayMode = false;
       widget.store.lastError =
           'System tray unavailable ($e) — minimize-to-tray turned off.';
@@ -572,8 +551,9 @@ class _ConnectiveAppState extends State<ConnectiveApp>
         onToggleConnection: () => widget.store.toggleConnection(),
         onExit: _quit,
       )));
-      _trayMenuReady = true;
+      if (_trayActive) _trayMenuReady = true;
     } catch (e) {
+      if (!mounted || !_trayActive) return;
       // Menu-less tray must never count as hideable: _trayMenuReady
       // gates every hide path, and init treats this as init failure.
       _trayMenuReady = false;
