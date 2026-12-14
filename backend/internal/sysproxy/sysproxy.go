@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 )
 
 // ErrNotImplemented is returned by backends this platform lacks.
@@ -73,7 +74,18 @@ func saveSnapshot(path string, values map[string]string, complete bool) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o600)
+	// A reconnect or partial restore may replace the only copy of the
+	// originals. Keep that file intact until its replacement is ready.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".sysproxy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(raw)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func loadSnapshot(path string) (map[string]string, bool) {
@@ -82,23 +94,40 @@ func loadSnapshot(path string) (map[string]string, bool) {
 }
 
 func loadSnapshotState(path string) (values map[string]string, complete bool, ok bool) {
-	if path == "" {
-		return nil, false, false
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false, false
-	}
-	var f snapshotFile
-	if err := json.Unmarshal(raw, &f); err != nil || len(f.Values) == 0 {
+	f, err := readSnapshot(path)
+	if err != nil || len(f.Values) == 0 {
 		return nil, false, false
 	}
 	return f.Values, f.Complete, true
 }
 
-func clearSnapshot(path string) {
+func readSnapshot(path string) (snapshotFile, error) {
+	var f snapshotFile
 	if path == "" {
-		return
+		return f, nil
 	}
-	_ = os.Remove(path)
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return f, err
+	}
+	if f.Values == nil {
+		return f, errors.New("snapshot has no values map")
+	}
+	return f, nil
+}
+
+func clearSnapshot(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

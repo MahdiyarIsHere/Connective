@@ -4,8 +4,12 @@ package sysproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"connective/backend/internal/platform"
 )
@@ -67,19 +71,97 @@ func (m *WindowsManager) run(args ...string) (string, error) {
 	return r.Run(context.Background(), "reg", args...)
 }
 
-func (m *WindowsManager) query(name string) (string, bool) {
+func regType(name string) string {
+	if name == valEnable {
+		return "REG_DWORD"
+	}
+	return "REG_SZ"
+}
+
+func (m *WindowsManager) query(name string) (string, error) {
 	out, err := m.run("query", regKey, "/v", name)
 	if err != nil {
-		return "", false
+		// reg.exe uses exit code 1 for both missing values and access
+		// failures. On localized systems confirm absence via the parent.
+		if strings.TrimSpace(out) == "ERROR: The system was unable to find the specified registry key or value." {
+			return valMissing, nil
+		}
+		listing, listErr := m.run("query", regKey)
+		header := `HKEY_CURRENT_USER` + strings.TrimPrefix(regKey, "HKCU")
+		first, _, _ := strings.Cut(strings.TrimSpace(listing), "\n")
+		if listErr != nil || !strings.EqualFold(strings.TrimSpace(first), header) {
+			return "", err
+		}
+		out = listing
 	}
-	// "    ProxyEnable    REG_DWORD    0x1"
+	// reg.exe separates columns with four spaces. Preserve empty strings
+	// and whitespace in the data itself (including leading spaces).
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 3 && strings.EqualFold(f[0], name) {
-			return strings.Join(f[2:], " "), true
+		line = strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
+		key, rest, _ := strings.Cut(line, " ")
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		typ := regType(name)
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == typ && name != valEnable {
+			return "", nil
+		}
+		data, ok := strings.CutPrefix(rest, typ+"    ")
+		if !ok || !utf8.ValidString(data) {
+			return "", fmt.Errorf("unexpected registry data for %s", name)
+		}
+		if name == valEnable {
+			if _, err := strconv.ParseUint(data, 0, 32); err != nil {
+				return "", err
+			}
+		}
+		return data, nil
+	}
+	if err != nil { // successful parent query with no matching value
+		return valMissing, nil
+	}
+	return "", fmt.Errorf("missing %s in successful query", name)
+}
+
+// pending returns a copy so a failed read or write during Apply cannot
+// change the set of values that a subsequent Restore must touch.
+func (m *WindowsManager) pending() (map[string]string, error) {
+	var f snapshotFile
+	if m.active || len(m.prev) != 0 {
+		f = snapshotFile{Values: maps.Clone(m.prev), Complete: m.prevComplete}
+	} else {
+		var err error
+		f, err = readSnapshot(m.StatePath)
+		if err != nil {
+			return nil, fmt.Errorf("sysproxy: read snapshot: %w", err)
 		}
 	}
-	return "", false
+	for key := range f.Values {
+		switch key {
+		case valEnable, valServer, valOverride:
+		default:
+			return nil, fmt.Errorf("sysproxy: unknown snapshot key %q", key)
+		}
+	}
+	// Legacy snapshots omitted absent values, even when all three were
+	// absent. Expand those entries before considering any live reads.
+	if f.Values != nil && !f.Complete {
+		for _, name := range []string{valEnable, valServer, valOverride} {
+			if _, ok := f.Values[name]; !ok {
+				f.Values[name] = valMissing
+			}
+		}
+	}
+	return f.Values, nil
+}
+
+func (m *WindowsManager) storePending(values map[string]string) error {
+	m.prev, m.prevComplete = values, true
+	if len(values) == 0 {
+		return clearSnapshot(m.StatePath)
+	}
+	return saveSnapshot(m.StatePath, values, true)
 }
 
 // Apply implements Manager: snapshots current values, then enables the
@@ -88,88 +170,50 @@ func (m *WindowsManager) Apply(c Config) error {
 	if !c.Enabled {
 		return m.Restore()
 	}
-	if m.prev == nil {
-		m.prev = map[string]string{}
+	prior, err := m.pending()
+	if err != nil {
+		return err
 	}
-	wasActive := m.active
-	hadPrev := len(m.prev) > 0
-	persistedVals, persistedComplete, persisted := loadSnapshotState(m.StatePath)
-	// A persisted snapshot while inactive is crash recovery pending:
-	// it holds the true originals, while the live registry values
-	// are our own stranded applied values. Adopt it before reading
-	// anything, or Restore would "restore" the applied values and
-	// strand the proxy on disconnect.
-	adopted := false
-	if !wasActive && persisted {
-		m.prev = persistedVals
-		m.prevComplete = persistedComplete
-		adopted = true
-	}
-	// Fill unseen values from the registry only for a fresh snapshot
-	// or a complete pending-restore set (absent values there were
-	// already restored, so live == original). An incomplete legacy
-	// snapshot must keep absent = delete-on-restore: live values may
-	// be our applied ones.
-	if (!adopted && (!hadPrev || m.prevComplete)) || (adopted && persistedComplete) {
-		for _, v := range []string{valEnable, valServer, valOverride} {
-			if _, seen := m.prev[v]; seen {
-				continue
-			}
-			if val, ok := m.query(v); ok {
-				m.prev[v] = val
-			} else {
-				m.prev[v] = valMissing
-			}
+	// Only read values that have no pending restore. Other live values
+	// may be our own stranded settings from a previous session.
+	next := make(map[string]string, 3)
+	maps.Copy(next, prior)
+	for _, name := range []string{valEnable, valServer, valOverride} {
+		if _, ok := next[name]; ok {
+			continue
 		}
-		m.prevComplete = true
-	}
-	// Persist BEFORE touching the registry: a crash between the
-	// first reg add and process exit must still be recoverable.
-	// A previously persisted snapshot (crash recovery pending) is
-	// kept as-is: it must keep representing the true originals.
-	// An adopted complete pending set was just expanded with the
-	// live (already-restored) values of its absent keys, so the
-	// file must be rewritten to match before we re-apply over them.
-	if !persisted || (adopted && persistedComplete) {
-		if err := saveSnapshot(m.StatePath, m.prev, m.prevComplete); err != nil {
-			return fmt.Errorf("sysproxy: persist snapshot: %w", err)
+		val, err := m.query(name)
+		if err != nil {
+			return fmt.Errorf("sysproxy: snapshot %s: %w", name, err)
 		}
+		next[name] = val
+	}
+	// Persist the expanded set even on same-process reconnects.
+	if err := saveSnapshot(m.StatePath, next, true); err != nil {
+		return fmt.Errorf("sysproxy: persist snapshot: %w", err)
 	}
 	bypass := "<local>"
 	if len(c.Bypass) > 0 {
 		bypass = "<local>;" + strings.Join(c.Bypass, ";")
 	}
 	server := fmt.Sprintf("%s:%d", c.Host, c.Port)
-	steps := []struct {
-		what string
-		args []string
-	}{
-		{"set server", []string{"add", regKey, "/v", valServer, "/t", "REG_SZ", "/d", server, "/f"}},
-		{"set bypass", []string{"add", regKey, "/v", valOverride, "/t", "REG_SZ", "/d", bypass, "/f"}},
-		{"enable", []string{"add", regKey, "/v", valEnable, "/t", "REG_DWORD", "/d", "1", "/f"}},
+	steps := []struct{ what, name, data string }{
+		{"set server", valServer, server},
+		{"set bypass", valOverride, bypass},
+		{"enable", valEnable, "1"},
 	}
-	applied := 0
-	for _, s := range steps {
-		if _, err := m.run(s.args...); err != nil {
-			if applied == 0 && !wasActive && !hadPrev {
-				// Dead backend, nothing changed by this Apply:
-				// no fresh snapshot may survive, or Restore
-				// would write/delete through the same dead
-				// backend and fail disconnect cleanup. A
-				// pre-existing persisted snapshot is crash
-				// recovery for a session that really did
-				// change the proxy — keep the file and let
-				// Restore adopt it.
-				m.prev = map[string]string{}
-				m.prevComplete = false
-				if !persisted {
-					clearSnapshot(m.StatePath)
+	for i, s := range steps {
+		if _, err := m.run("add", regKey, "/v", s.name, "/t", regType(s.name), "/d", s.data, "/f"); err != nil {
+			// Keep earlier pending entries and the writes that succeeded.
+			for _, skipped := range steps[i:] {
+				if _, pending := prior[skipped.name]; !pending {
+					delete(next, skipped.name)
 				}
 			}
-			return fmt.Errorf("sysproxy: %s: %w", s.what, err)
+			return fmt.Errorf("sysproxy: %s: %w", s.what, errors.Join(err, m.storePending(next)))
 		}
-		applied++
 	}
+	m.prev, m.prevComplete = next, true
 	m.active = true
 	return nil
 }
@@ -181,33 +225,15 @@ func (m *WindowsManager) Apply(c Config) error {
 // first error, making retry a silent no-op over a half-restored
 // registry.
 func (m *WindowsManager) Restore() error {
-	// Crash recovery: adopt the persisted snapshot when this
-	// process never applied (daemon restarted after a kill).
-	if !m.active && len(m.prev) == 0 {
-		if vals, complete, ok := loadSnapshotState(m.StatePath); ok {
-			m.prev = vals
-			m.prevComplete = complete
-			m.active = true
-		}
-	}
-	// Never-applied (or already restored): touching the registry
-	// would DELETE the user's own proxy values (empty snapshot) or
-	// resurrect a stale snapshot over changes made after our
-	// restore. Both happened on disconnect-after-disconnect paths.
-	if !m.active && len(m.prev) == 0 {
-		return nil
-	}
-	if m.prev == nil {
-		m.prev = map[string]string{}
+	prior, err := m.pending()
+	if err != nil || prior == nil {
+		return err
 	}
 	var firstErr error
 	for _, v := range []string{valEnable, valServer, valOverride} {
-		prev, had := m.prev[v]
+		prev, had := prior[v]
 		if !had {
-			if m.prevComplete {
-				continue // already restored / never pending
-			}
-			prev = valMissing
+			continue
 		}
 		if prev == valMissing {
 			if _, err := m.run("delete", regKey, "/v", v, "/f"); err != nil {
@@ -215,44 +241,26 @@ func (m *WindowsManager) Restore() error {
 				// real cleanup failure to retain for retry —
 				// silently ignoring it claimed a clean
 				// disconnect over a value we created.
-				if _, exists := m.query(v); exists {
+				if value, queryErr := m.query(v); queryErr != nil || value != valMissing {
 					if firstErr == nil {
-						firstErr = fmt.Errorf("sysproxy: restore %s: %w", v, err)
+						firstErr = fmt.Errorf("sysproxy: restore %s: %w", v, errors.Join(err, queryErr))
 					}
-					m.prev[v] = valMissing
 					continue
 				}
 			}
-			delete(m.prev, v)
+			delete(prior, v)
 			continue
 		}
-		typ := "REG_SZ"
-		if v == valEnable {
-			typ = "REG_DWORD"
-		}
-		if _, err := m.run("add", regKey, "/v", v, "/t", typ, "/d", prev, "/f"); err != nil {
+		if _, err := m.run("add", regKey, "/v", v, "/t", regType(v), "/d", prev, "/f"); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("sysproxy: restore %s: %w", v, err)
 			}
-			continue // retain m.prev[v] for retry
+			continue
 		}
-		delete(m.prev, v)
+		delete(prior, v)
 	}
-	if firstErr != nil {
-		// Still active-ish: remaining values unrestored. Persist
-		// exactly that pending set (Complete) so a retry — in this
-		// process or after a crash — never deletes/resets a value
-		// this attempt already restored.
-		m.active = len(m.prev) > 0
-		m.prevComplete = true
-		_ = saveSnapshot(m.StatePath, m.prev, true)
-		return firstErr
-	}
-	m.active = false
-	m.prev = map[string]string{}
-	m.prevComplete = false
-	clearSnapshot(m.StatePath)
-	return nil
+	m.active = len(prior) > 0
+	return errors.Join(firstErr, m.storePending(prior))
 }
 
 // Active implements Manager.
