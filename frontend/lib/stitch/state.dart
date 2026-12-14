@@ -219,9 +219,9 @@ class ConnectiveState extends ChangeNotifier {
   void Function()? onSyncSubscription;
 
   /// Per-subscription actions for the merged Servers panel section
-  /// headers (beside each sub name): refresh its servers, latency-
-  /// test only its servers, delete it (with confirm). Null = demo.
+  /// headers. Null = demo.
   void Function(String subId)? onSubscriptionUpdate;
+  void Function(BuildContext context, String subId)? onSubscriptionEdit;
   void Function(BuildContext context, String subId)? onSubscriptionDelete;
   void Function(BuildContext context)? onAddSubscription;
   void Function(BuildContext context, Offset position)? onSubscriptionMenu;

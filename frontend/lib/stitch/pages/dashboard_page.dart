@@ -1298,6 +1298,15 @@ class _DashboardPageState extends State<DashboardPage> {
                   const SizedBox(width: C.xs),
                   _testMenu(sec.servers, key: Key('dash-sub-test-${sec.id}')),
                   const SizedBox(width: C.xs),
+                  if (s.onSubscriptionEdit != null) ...[
+                    _subAction(
+                      key: Key('dash-sub-edit-${sec.id}'),
+                      icon: Icons.edit_outlined,
+                      tip: 'Edit subscription',
+                      onTap: () => s.onSubscriptionEdit?.call(context, sec.id),
+                    ),
+                    const SizedBox(width: C.xs),
+                  ],
                   _subAction(
                     key: Key('dash-sub-delete-${sec.id}'),
                     icon: Icons.delete_outline,

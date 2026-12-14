@@ -48,16 +48,8 @@ class StitchLiveState extends ConnectiveState {
     onCancelTests = store.cancelTests;
     onSyncSubscription = () => store.updateSubscriptions(_liveSub()?.id);
     onSubscriptionUpdate = (id) => store.updateSubscriptions(id);
-    onSubscriptionDelete = (ctx, id) {
-      Subscription? sub;
-      for (final s2 in store.subscriptions) {
-        if (s2.id == id) {
-          sub = s2;
-          break;
-        }
-      }
-      if (sub != null) subscriptionMenu(ctx, store, sub, 'delete');
-    };
+    onSubscriptionEdit = (ctx, id) => _manageSubscription(ctx, id, 'edit');
+    onSubscriptionDelete = (ctx, id) => _manageSubscription(ctx, id, 'delete');
     onAddSubscription = (ctx) => showSubscriptionDialog(ctx, store, null);
     onSubscriptionMenu = _subscriptionMenu;
     onServerMenu = _serverMenu;
@@ -610,6 +602,11 @@ class StitchLiveState extends ConnectiveState {
             false;
         if (ok && ctx.mounted) await removeWithUndo(ctx, store, v.id);
     }
+  }
+
+  void _manageSubscription(BuildContext ctx, String id, String action) {
+    final sub = store.subscriptions.where((s) => s.id == id).firstOrNull;
+    if (sub != null) subscriptionMenu(ctx, store, sub, action);
   }
 
   Future<void> _subscriptionMenu(BuildContext ctx, Offset position) async {

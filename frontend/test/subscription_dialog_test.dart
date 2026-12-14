@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:connective/main.dart';
+import 'package:connective/models/subscription.dart';
 import 'package:connective/services/backend_client.dart';
 import 'package:connective/state/app_store.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 class _FailingAddClient extends BackendClient {
   final _events = StreamController<Map<String, dynamic>>.broadcast();
   int addCalls = 0;
+  Map<String, dynamic>? edit;
 
   @override
   Stream<Map<String, dynamic>> get events => _events.stream;
@@ -36,11 +38,46 @@ class _FailingAddClient extends BackendClient {
       throw Exception('daemon said no');
     }
     if (method == 'subscriptions.list') return const <dynamic>[];
+    if (method == 'subscriptions.edit') edit = payload;
+    if (method == 'servers.list') return const <dynamic>[];
     return null;
   }
 }
 
 void main() {
+  testWidgets('edit on a subscription header saves that subscription',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _FailingAddClient();
+    final store = AppStore()
+      ..client = client
+      ..subscriptions = const [
+        Subscription(id: 'a', name: 'First', url: 'https://example.com/a'),
+        Subscription(id: 'b', name: 'Second', url: 'https://example.com/b'),
+      ];
+    addTearDown(store.dispose);
+    await tester.pumpWidget(ConnectiveApp(store: store));
+    await tester.pump(const Duration(seconds: 1));
+    final edit = find.byKey(const Key('dash-sub-edit-b'));
+    await tester.ensureVisible(edit);
+    await tester.tap(edit);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Edit subscription'), findsOneWidget);
+    expect(find.text('https://example.com/b'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'New name');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pump();
+    expect(client.edit, {
+      'id': 'b',
+      'name': 'New name',
+      'url': 'https://example.com/b',
+      'enabled': true,
+    });
+    expect(client.addCalls, 0);
+  });
+
   testWidgets('failed add keeps the dialog open and shows the error',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(1200, 1600));
