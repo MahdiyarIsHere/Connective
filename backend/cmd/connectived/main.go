@@ -1603,9 +1603,9 @@ func (d *Daemon) helperCommand(args []string) (bin string, full []string, stdin 
 		out = append(out, helper)
 		return r[0], append(out, args...), nil, nil
 	}
-	if d.sudo != nil && bundledCommand(helper, args) {
-		if input := d.sudo.input(); input != nil {
-			return sudoBin, append([]string{"-S", "-k", "-p", "", "--", helper}, args...), input, nil
+	if d.sudo != nil {
+		if command, input := d.sudo.command(helper, args); input != nil {
+			return sudoBin, command, input, nil
 		}
 	}
 	b, f := platform.ElevatedCommand(helper, args)

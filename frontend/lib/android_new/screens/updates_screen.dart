@@ -45,7 +45,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
   AndroidUpdateService get svc => widget.updateService;
 
   bool _autoSync = true;
-  String _currentVersion = '6.0.4';
+  String _currentVersion = '6.1.3';
   String _libboxVersion = '1.14.9';
   String _singboxVersion = '1.14.9';
   String _flushLabel = 'Flush DNS';

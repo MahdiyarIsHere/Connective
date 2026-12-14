@@ -122,21 +122,51 @@ func TestRememberSudoLifecycle(t *testing.T) {
 }
 
 func TestRememberedSudoOnlyForBundle(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
+	root := t.TempDir()
+	dir := filepath.Join(root, "versions", "6.1.2")
+	other := filepath.Join(root, "versions", "other")
+	for _, version := range []string{dir, other} {
+		if err := os.MkdirAll(version, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"connective-helper", "sing-box"} {
+			if err := os.WriteFile(filepath.Join(version, name), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, target := range map[string]string{
+		"current":           "versions/6.1.2",
+		"connective-helper": "current/connective-helper",
+		"sing-box":          "current/sing-box",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	helper := filepath.Join(dir, "connective-helper")
+	linkedHelper := filepath.Join(root, "connective-helper")
+	args := []string{"run-core", "--pidfile", "core.pid", "--", filepath.Join(root, "sing-box"), "run", "-c", "config.json"}
+	want := []string{helper, "run-core", "--pidfile", "core.pid", "--", filepath.Join(dir, "sing-box"), "run", "-c", "config.json"}
+	for _, h := range []string{helper, linkedHelper} {
+		if got := bundledCommand(dir, h, args); !slices.Equal(got, want) {
+			t.Fatalf("expected versioned launch paths, got %v", got)
+		}
+	}
+	if got := bundledCommand(dir, linkedHelper, []string{"tun-cleanup"}); !slices.Equal(got, []string{helper, "tun-cleanup"}) {
+		t.Fatalf("unexpected cleanup command: %v", got)
+	}
+	if bundledCommand(dir, helper, []string{"other"}) != nil || bundledCommand(dir, helper, args[:4]) != nil {
+		t.Fatal("unknown or incomplete command accepted")
+	}
+	current := filepath.Join(root, "current")
+	if err := os.Remove(current); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Dir(exe)
-	helper := filepath.Join(dir, "connective-helper")
-	args := []string{"run-core", "--pidfile", "core.pid", "--", filepath.Join(dir, "sing-box"), "run", "-c", "config.json"}
-	if !bundledCommand(helper, args) || !bundledCommand(helper, []string{"tun-cleanup"}) {
-		t.Fatal("bundled command rejected")
+	if err := os.Symlink(other, current); err != nil {
+		t.Fatal(err)
 	}
-	if bundledCommand("/other/connective-helper", args) || bundledCommand(helper, []string{"other"}) {
-		t.Fatal("non-bundle command accepted")
-	}
-	args[4] = "/other/sing-box"
-	if bundledCommand(helper, args) {
-		t.Fatal("non-bundle core accepted")
+	if bundledCommand(dir, helper, args) != nil || bundledCommand(dir, linkedHelper, []string{"tun-cleanup"}) != nil {
+		t.Fatal("accepted a core or helper from another version")
 	}
 }

@@ -153,23 +153,46 @@ func (a *sudoPreference) forget(json.RawMessage) (any, error) {
 	return true, nil
 }
 
-// Don't reuse saved authorization for custom helper or core paths.
-func bundledCommand(helper string, args []string) bool {
+func (a *sudoPreference) command(helper string, args []string) ([]string, io.Reader) {
+	if !a.enabled.Load() {
+		return nil, nil
+	}
 	exe, err := os.Executable()
-	if err != nil || len(args) == 0 {
-		return false
+	if err != nil {
+		return nil, nil
 	}
-	dir := filepath.Dir(exe)
-	if helper != filepath.Join(dir, platform.HelperExeName()) {
-		return false
+	cmd := bundledCommand(filepath.Dir(exe), helper, args)
+	if cmd == nil {
+		return nil, nil
 	}
+	return append([]string{"-S", "-k", "-p", "", "--"}, cmd...), a.input()
+}
+
+// The installer links /opt/connective/<binary> through current to a version
+// directory. Only use saved authorization for the running daemon's bundle.
+// Pass the checked targets to sudo so a later switch of current cannot
+// redirect the launch while the keyring is being unlocked.
+func bundledCommand(dir, helper string, args []string) []string {
+	resolved, err := filepath.EvalSymlinks(helper)
+	if err != nil || resolved != filepath.Join(dir, platform.HelperExeName()) || len(args) == 0 {
+		return nil
+	}
+	cmd := append([]string{resolved}, args...)
 	switch args[0] {
 	case "run-core":
-		return len(args) > 4 && args[3] == "--" && args[4] == filepath.Join(dir, platform.CoreExeName())
+		if len(args) < 5 || args[1] != "--pidfile" || args[3] != "--" {
+			return nil
+		}
+		core, err := filepath.EvalSymlinks(args[4])
+		if err != nil || core != filepath.Join(dir, platform.CoreExeName()) {
+			return nil
+		}
+		cmd[5] = core
 	case "stop-core", "tun-cleanup", "killswitch-on", "killswitch-off":
-		return true
+	default:
+		return nil
 	}
-	return false
+	return cmd
 }
 
 // Wipe the single-use input as exec copies it to the pipe. The manager

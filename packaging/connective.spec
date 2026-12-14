@@ -1,5 +1,5 @@
 Name:           connective
-Version:        6.1.2
+Version:        6.1.3
 # treever is the versions/<treever> directory + the version %post
 # compares against: release.yml templates it (and Release:) per tag
 # so a prerelease (6.0.5-beta.1) gets its OWN tree and NEVRA

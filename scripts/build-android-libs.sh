@@ -72,16 +72,20 @@ fi
 # used to be trusted, so stale/drifted installs silently bound AARs.
 GOMOBILE_PIN="v0.0.0-20260908204917-8b95e45f8d3e"
 export PATH="$PATH:$(go env GOPATH)/bin"
-_gomobile_ver() {
-  gomobile version 2>/dev/null | grep -oE 'v0\.0\.0-[0-9a-f]+' | head -1 || true
+_mobile_tool_ver() {
+  # `gomobile version` probes the current module and can report
+  # "unknown" outside it. Read the installed binary's build info.
+  tool_path="$(command -v "$1")" || return 0
+  go version -m "$tool_path" | awk '$1 == "mod" && $2 == "golang.org/x/mobile" { print $3 }'
 }
-if ! command -v gomobile >/dev/null 2>&1 || [ "$(_gomobile_ver)" != "$GOMOBILE_PIN" ]; then
-  echo "installing gomobile $GOMOBILE_PIN (cached version mismatch or missing)..."
-  go install "golang.org/x/mobile/cmd/gomobile@$GOMOBILE_PIN"
-  gomobile init
-  [ "$(_gomobile_ver)" = "$GOMOBILE_PIN" ] \
-    || { echo "gomobile pin verification failed after install" >&2; exit 1; }
-fi
+for tool in gomobile gobind; do
+  if [ "$(_mobile_tool_ver "$tool")" != "$GOMOBILE_PIN" ]; then
+    echo "installing $tool $GOMOBILE_PIN (cached version mismatch or missing)..."
+    go install "golang.org/x/mobile/cmd/$tool@$GOMOBILE_PIN"
+    [ "$(_mobile_tool_ver "$tool")" = "$GOMOBILE_PIN" ] \
+      || { echo "$tool pin verification failed after install" >&2; exit 1; }
+  fi
+done
 
 # --- combined.aar (ONE bind: engine + libbox, ONE Go runtime) ---
 # -javapkg=connective keeps the engine at its existing Java package
