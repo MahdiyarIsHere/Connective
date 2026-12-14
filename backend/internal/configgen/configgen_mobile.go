@@ -22,7 +22,7 @@
 //
 // The TUN inbound below keeps "type: tun" (libbox needs a tun inbound
 // to trigger openTun), carries auto_route/include_package/
-// exclude_package/route_exclude_address (all honored by the
+// exclude_package (all honored by the
 // Android/libbox path, see androidInbounds), but omits interface_name
 // and strict_route: the interface is owned by
 // VpnService.Builder.establish(), not by the core.
@@ -31,7 +31,6 @@ package configgen
 import (
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"strings"
 
 	"connective/backend/internal/rulesets"
@@ -62,11 +61,6 @@ type AndroidOptions struct {
 	ClashSecret string
 	// MTU for the TUN inbound (0 = 1500; see settings.DefaultMTU).
 	MTU int
-	// ExcludeAddrs are IPs kept out of the VPN (route_exclude_address).
-	// The engine fills this with the VPN server endpoints: without it
-	// the core's own server-bound sockets re-enter the TUN and loop
-	// forever (same rationale as desktop Options.ExcludeAddrs).
-	ExcludeAddrs []string
 	// ServerPins maps a server hostname to a pre-resolved IP that
 	// replaces the outbound "server" field (TLS/Reality server_name
 	// still carries the hostname). The engine fills this from its
@@ -207,9 +201,8 @@ func androidInbounds(opts AndroidOptions) []any {
 		"address":    []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
 		"auto_route": true,
 	}
-	if excl := cleanAndroidExcludeAddrs(opts.ExcludeAddrs); len(excl) > 0 {
-		tun["route_exclude_address"] = excl
-	}
+	// Android protects the core's outbound sockets individually. Excluding
+	// a server IP here would also bypass the VPN for every app sharing it.
 	pkgs := cleanAndroidPackages(opts.Split.Packages)
 	switch opts.Split.Mode {
 	case "bypass":
@@ -222,37 +215,6 @@ func androidInbounds(opts AndroidOptions) []any {
 		}
 	}
 	return []any{tun}
-}
-
-// cleanAndroidExcludeAddrs drops route_exclude_address entries the
-// Android VpnService.Builder cannot accept. Builder.addRoute /
-// excludeRoute (via its private addRoute(IpPrefix, type)) calls
-// check(address, prefixLength), which throws
-// IllegalArgumentException("Bad address") whenever the prefix address
-// isLoopbackAddress() — any 127.0.0.0/8 host/network address or ::1.
-// Through gomobile that bare message is exactly what libbox surfaces
-// as "start inbound/tun[tun-in]: configure tun interface: Bad
-// address", killing the whole connect before establish() is reached
-// (sing-box issue #2030; on-device 2026-12-09 with a loopback server
-// endpoint in the exclusion list). Excluding loopback is meaningless
-// on Android anyway: loopback traffic never enters the TUN and the
-// route rules already send 127.0.0.0/8 + ::1/128 direct. Unparsable
-// entries are dropped too — sing-box would reject the whole config
-// at decode with them (see tunExcludeAddrs in backend/mobile, which
-// guarantees valid prefixes upstream; this is defense in depth).
-func cleanAndroidExcludeAddrs(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		p, err := netip.ParsePrefix(strings.TrimSpace(s))
-		if err != nil {
-			continue
-		}
-		if p.Addr().IsLoopback() {
-			continue
-		}
-		out = append(out, p.String())
-	}
-	return out
 }
 
 // cleanAndroidPackages normalizes package names for the tun inbound:

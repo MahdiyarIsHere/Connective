@@ -181,7 +181,9 @@ func TestLossDuringVerificationWaitsForReplacement(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("handover stuck in %q", e.State())
 	}
-	if c.starts != 2 || c.stops != 1 || e.machine.ServerID() != id {
+	// A separate StopCore would drop Android's default VPN routes before
+	// the replacement can take over, exposing apps during the handover.
+	if c.starts != 2 || c.stops != 0 || e.machine.ServerID() != id {
 		t.Fatalf("handover starts=%d stops=%d server=%s", c.starts, c.stops, e.machine.ServerID())
 	}
 	e.OnNetworkChanged(false)
@@ -190,8 +192,63 @@ func TestLossDuringVerificationWaitsForReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.OnNetworkChanged(true)
-	if e.State() != "disconnected" || c.starts != 2 || e.session.Err() == nil {
+	if e.State() != "disconnected" || c.starts != 2 || c.stops != 1 || e.session.Err() == nil {
 		t.Fatalf("disconnect did not retire pending handover: %s", e.State())
+	}
+}
+
+func TestReconnectOnDropKeepsTunThroughFailedReload(t *testing.T) {
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer probe.Close()
+	c := &fakeController{}
+	e := openTestEngine(t, c)
+	defer e.Disconnect()
+	pointProbeAt(t, e, probe.URL)
+	if _, err := e.updateSettings(`{"killSwitch":true}`); err != nil {
+		t.Fatal(err)
+	}
+	id := addServer(t, e, "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local")
+	if _, err := e.Connect(id); err != nil {
+		t.Fatal(err)
+	}
+	c.startErr = errors.New("link unavailable")
+	if !e.applyHealthFailures(e.session, 3) {
+		t.Fatal("old health loop still owns session")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		e.connMu.Lock()
+		attempted := c.starts == 2
+		e.connMu.Unlock()
+		if attempted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("health failure did not trigger reload")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if e.State() != "reconnecting" || c.stops != 0 || !e.tunEstablished || e.activeCfg == "" {
+		t.Fatalf("lost VPN after failed reload: state=%s stops=%d", e.State(), c.stops)
+	}
+	c.startErr = nil
+	recovered := make(chan struct{}, 1)
+	e.machine.Subscribe(func(ev connection.Event) {
+		if ev.To == connection.StConnected {
+			recovered <- struct{}{}
+		}
+	})
+	// A new link supersedes the delayed retry immediately.
+	e.OnNetworkChanged(true)
+	select {
+	case <-recovered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement link did not recover")
+	}
+	if c.starts != 3 || c.stops != 0 || e.machine.ServerID() != id {
+		t.Fatalf("unexpected recovery: starts=%d stops=%d server=%s", c.starts, c.stops, e.machine.ServerID())
 	}
 }
 
@@ -237,7 +294,7 @@ func TestConnectDisconnectLifecycle(t *testing.T) {
 		t.Fatalf("want exactly one core start, got %d", c.starts)
 	}
 	// The config handed to libbox must be Android-shaped.
-	for _, banned := range []string{"process_name", "connective0", "interface_name", "strict_route"} {
+	for _, banned := range []string{"process_name", "connective0", "interface_name", "strict_route", "route_exclude_address"} {
 		if strings.Contains(c.lastCfg, banned) {
 			t.Fatalf("android config must not contain %q", banned)
 		}
@@ -258,6 +315,18 @@ func TestConnectDisconnectLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(statsRaw, "durationMs") {
 		t.Fatalf("stats.get missing duration: %s", statsRaw)
+	}
+
+	// A refresh must follow the VPN even when the session is already up.
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=none#refresh"))
+	}))
+	defer sub.Close()
+	if _, err := e.addSub("refresh", sub.URL); err != nil {
+		t.Fatal(err)
+	}
+	if c.protects != 0 {
+		t.Fatal("subscription refresh requested VPN bypass")
 	}
 
 	if _, err := e.Handle("connection.disconnect", ""); err != nil {

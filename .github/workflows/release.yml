@@ -153,7 +153,12 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           mkdir -p /tmp/upd/versions
           cp -a frontend/build/linux/x64/release/bundle "/tmp/upd/versions/$VER"
-          (cd /tmp/upd/versions && zip -qr "/tmp/upd/full-$VER.zip" "$VER")
+          # Older Linux updaters compare ZIP paths verbatim after extraction.
+          # Keep executables at the archive root so those clients can upgrade.
+          FULL="/tmp/upd/full-$VER.zip"
+          rm -f "$FULL"
+          (cd "/tmp/upd/versions/$VER" && zip -qr "$FULL" .)
+          unzip -tq "$FULL" connective connectived connective-helper connective-updater sing-box
 
       - name: delta artifact (prereleases against latest stable)
         if: contains(github.ref_name, '-')
@@ -178,8 +183,10 @@ jobs:
           STABLE_ZIP="/tmp/upd/base-dl/full-$STABLE_VER.zip"
           test -f "$STABLE_ZIP" || { echo "missing base asset: $STABLE_ZIP"; exit 1; }
           (cd /tmp/upd/base && unzip -qo "$STABLE_ZIP")
-          BASEDIR="$(echo /tmp/upd/base/*/ | head -n1)"
-          test -d "$BASEDIR" || { echo "base tree not found after unzip"; exit 1; }
+          BASEDIR=/tmp/upd/base
+          # Stable ZIPs through 6.1.0 wrapped the tree in a version directory.
+          if [ -d "$BASEDIR/$STABLE_VER" ]; then BASEDIR="$BASEDIR/$STABLE_VER"; fi
+          test -f "$BASEDIR/connectived" || { echo "base tree not found after unzip"; exit 1; }
           (cd backend && go run ./cmd/update-tool delta \
             --from "$BASEDIR" --to "/tmp/upd/versions/$VER" \
             --out "/tmp/upd/delta-$VER.zip")

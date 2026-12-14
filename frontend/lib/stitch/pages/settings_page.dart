@@ -169,9 +169,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   SettingRow(
                                     title: 'Minimize to system tray',
-                                    subtitle: Platform.isWindows
-                                        ? 'Minimize to keep running. Close exits Connective.'
-                                        : 'Keep running when minimized or closed. Use the tray menu to restore or exit.',
+                                    subtitle:
+                                        'Keep running when minimized or closed. Use the tray menu to restore or exit.',
                                     trailing: _sw(_minTrayNow, () {
                                       final v = !_minTrayNow;
                                       setState(() => _minTray = v);

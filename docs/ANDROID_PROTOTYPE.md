@@ -77,12 +77,18 @@ state machine in Kotlin/Dart), `tester` (TCP + bounded concurrency),
   `firewall`, desktop `tun/routing/dns`, elevation, updater). JSON
   `Handle(method, payload)` mirrors the IPC vocabulary minus
   desktop-only methods (`update.*`, `apps.list`, `ui.*`, sysproxy).
-- `backend/internal/configgen` (+`_mobile` file): `GenerateAndroid/
-  GenerateAndroidGroup` — tun inbound without `interface_name`/
-  `strict_route`, `auto_route:true` (reported to openTun, intercepted
-  by libbox — no host route manipulation), `route_exclude_address`
-  with server endpoints (anti-loop), `include/exclude_package` instead
-  of `process_name` (never emitted on Android).
+- `GenerateAndroid` sets `auto_route:true`. `openTun` requires IPv4 and
+  IPv6 addresses, installs both default routes and registers the TUN DNS
+  gateways on API 26+. `protect(fd)` keeps the core's outbound sockets
+  from looping back. Other apps still use the VPN when they contact an
+  IP shared with the proxy. Subscription refreshes follow VPN routing.
+  Before sending a connection check, the service waits for Android to
+  report an active VPN with both default routes and DNS. This avoids
+  sending the check directly while Android is still applying the routes.
+- During a network change the engine reloads libbox while the service
+  holds the old TUN descriptor. libbox owns a duplicate. The service
+  closes its previous descriptor after `establish()` succeeds. Traffic
+  may pause while the replacement starts.
 - `backend/internal/apps` (+`_packages` file): package-name identity
   (`NormalizePackageName`) replacing exe basenames.
 - `backend/internal/platform` (+`android.go`, `DataDirFor`,
@@ -111,15 +117,20 @@ state machine in Kotlin/Dart), `tester` (TCP + bounded concurrency),
 
 ## Honest limitations (prototype)
 
-- **Lockdown**: `setAllowBypass` is never enabled (no bypass while
-  connected) + reconnect-on-drop when armed; true device lockdown
-  ("Block connections without VPN") is OS-controlled — the UI opens
-  system VPN settings instead of faking a toggle
-  (`android.lockdown` reports `systemLockdown: os-controlled`).
+- **Lockdown**: For full coverage choose Global, Proxy-aware DNS and
+  Split tunneling Off. Remove any explicit direct rules and reconnect.
+  Turn on **Reconnect on drop** to retain the VPN routes and retry the
+  selected server after three failed health checks or a failed handover.
+  While retrying, apps can lose internet access until recovery or manual
+  disconnect. With retries off, a failed recovery can remove the VPN.
+  VPN revocation or process exit can also remove it.
+  In Android VPN settings enable Always-on VPN and **Block connections
+  without VPN** for Connective to block traffic while disconnected.
+  You may need to reconnect manually to restore internet access.
 - **Split tunneling**: only launchable apps listed (no
   `QUERY_ALL_PACKAGES`); any package addable by name. Enforced by the
   VPN builder, not the core.
-- **DNS**: real core behavior (DoT-via-proxy / system resolver via
+- **DNS**: real core behavior (DoH-via-proxy / system resolver via
   AndroidLocalDNS on the underlying network). No "leak verified" badge
   beyond real state; API 26–28 lacks raw DNS messages (Lookup path).
 - **Stats/health**: foreground UI polls `stats.get` (2 s, real clash

@@ -280,7 +280,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               RadioRow(
                                 title: 'Global',
                                 subtitle:
-                                    'Almost everything goes through the proxy',
+                                    'Route IPv4 and IPv6 through the VPN by default',
                                 selected: _routing == 'Global',
                                 onTap: () => store.updateSettings(store.settings
                                     .copyWith(routingMode: 'global')),
@@ -392,7 +392,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ),
                                         ),
                                         Text(
-                                          'Never leave the tunnel silently down after an unexpected drop',
+                                          localized(context,
+                                              'Keep VPN routes active and retry the same server if the connection drops. Internet access may pause until you reconnect or disconnect.'),
                                           style: AppText.bodySm(
                                             AppColors.onSurfaceVariant,
                                           ),

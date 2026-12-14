@@ -350,12 +350,16 @@ jobs:
           if ($p.ExitCode -ne 0) { Write-Host \"::error::smoke: "installer exit code $($p.ExitCode)"\"; throw "installer exit code $($p.ExitCode)" }
           Write-Host "installed."
           $tree = "$dir\versions\${{ env.VER }}"
-          foreach ($f in 'connective.exe','connectived.exe','connective-helper.exe','sing-box.exe','wintun.dll') {
+          foreach ($f in 'connective.exe','connectived.exe','connective-helper.exe','sing-box.exe','wintun.dll','data\flutter_assets\assets\tray.ico') {
             if (-not (Test-Path "$tree\$f")) { Write-Host \"::error::smoke: "installed file missing: $f"\"; throw "installed file missing: $f" }
           }
           if (-not (Test-Path "$dir\updater\connective-updater.exe")) { Write-Host \"::error::smoke: 'installed updater missing'\"; throw 'installed updater missing' }
           $cur = (Get-Content "$dir\current.txt" -Raw).Trim()
           if ($cur -ne "${{ env.VER }}") { Write-Host \"::error::smoke: "current.txt=$cur expected ${{ env.VER }}"\"; throw "current.txt=$cur expected ${{ env.VER }}" }
+          # shared_preferences_windows uses the company and product from Runner.rc.
+          $prefsDir = Join-Path $env:APPDATA 'Connective\Connective'
+          New-Item -ItemType Directory -Force -Path $prefsDir | Out-Null
+          '{"flutter.minimizeToTray":true}' | Set-Content (Join-Path $prefsDir 'shared_preferences.json') -Encoding utf8NoBOM
           Write-Host "launching $tree\connective.exe ..."
           $launched = Start-Process -FilePath "$tree\connective.exe" -PassThru
           Start-Sleep -Seconds 15
@@ -368,6 +372,24 @@ jobs:
           if (-not (Test-Path $sock)) { Write-Host \"::error::smoke: "daemon socket missing: $sock"\"; throw "daemon socket missing: $sock" }
           Write-Host "daemon alive, socket present: $sock"
           Get-Process -Name "connective*" | Select-Object Name, Id | Format-Table | Out-String | Write-Host
+          # CloseMainWindow sends WM_CLOSE. A hidden window drops out of
+          # MainWindowHandle until the single-instance launcher shows it again.
+          $daemon = Get-Process -Name connectived
+          $launched.Refresh()
+          $window = $launched.MainWindowHandle
+          if ($window -eq [IntPtr]::Zero -or !$launched.CloseMainWindow()) { throw 'Could not close the Connective window' }
+          for ($i = 0; $i -lt 50; $i++) {
+            Start-Sleep -Milliseconds 200
+            $launched.Refresh()
+            if ($launched.HasExited -or $launched.MainWindowHandle -eq [IntPtr]::Zero) { break }
+          }
+          if ($launched.HasExited -or $launched.MainWindowHandle -ne [IntPtr]::Zero) { throw 'Close did not hide Connective to tray' }
+          $reopen = Start-Process -FilePath "$tree\connective.exe" -PassThru
+          if (!$reopen.WaitForExit(10000) -or $reopen.ExitCode -ne 0) { throw 'Second launch did not return cleanly' }
+          $launched.Refresh()
+          if ($launched.HasExited -or $launched.MainWindowHandle -ne $window) { throw 'Second launch did not restore the hidden window' }
+          if ($daemon.HasExited -or !(Test-Path $sock)) { throw 'Tray close interrupted the backend' }
+          Write-Host 'Tray close and relaunch preserved the window and daemon.'
           # Sentinel user data must survive a default uninstall.
           $dataDir = Join-Path $env:LOCALAPPDATA 'Connective'
           New-Item -ItemType Directory -Force -Path $dataDir | Out-Null

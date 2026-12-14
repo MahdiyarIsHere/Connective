@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"connective/backend/internal/update"
@@ -244,10 +243,24 @@ func verifyStagedTree(stagedDir, artifactPath, wantSHA, kind string) error {
 		return fmt.Errorf("open artifact: %w", err)
 	}
 	defer zr.Close()
+	var strip string
+	if kind == update.ArtifactFull {
+		strip = update.FullZipPrefix(zr.File)
+	}
 	zipFiles := map[string]bool{}
 	for _, f := range zr.File {
-		rel := filepath.Clean(f.Name)
-		if rel == "." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		if kind == update.ArtifactDelta && f.Name == update.DeltaListingName {
+			continue // The applier consumes this metadata without extracting it.
+		}
+		name, err := update.StagedZipName(f.Name, strip)
+		if err != nil {
+			return err
+		}
+		if name == "" && f.FileInfo().IsDir() {
+			continue
+		}
+		rel := filepath.Clean(name)
+		if rel == "." || !filepath.IsLocal(rel) {
 			return fmt.Errorf("unsafe artifact entry %q", f.Name)
 		}
 		if f.FileInfo().IsDir() {

@@ -11,8 +11,8 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
-import androidx.annotation.RequiresApi
 import connective.libbox.BridgeOptions
 import connective.libbox.BridgeSession
 import connective.libbox.CommandServer
@@ -344,9 +344,17 @@ class ConnectiveVpnService :
             DebugLog.i("Kotlin", "startCore split packages include=none exclude=${exclude?.size ?: 0}")
         }
         val t0 = System.currentTimeMillis()
+        val previousTun = tunFd
         try {
             coreNeedsClose = true
             server.startOrReloadService(configJSON, override)
+            // libbox can return normally after an interrupted start. Require
+            // a fresh interface before the engine can run its traffic probe.
+            val currentTun = tunFd
+            check(currentTun != null && currentTun !== previousTun && currentTun.fileDescriptor.valid()) {
+                "android: VPN interface was not established"
+            }
+            awaitVpnRoutes(currentTun)
         } catch (e: Exception) {
             activeConfig = null
             DebugLog.e(
@@ -359,6 +367,31 @@ class ConnectiveVpnService :
         }
         DebugLog.i("Kotlin", "startOrReloadService ok in ${System.currentTimeMillis() - t0}ms (TUN established via openTun below, if logged)")
         goForeground("Connective VPN is active")
+    }
+
+    // establish() can return before ConnectivityService routes our UID to
+    // the VPN. A probe sent in that window can succeed on the physical link.
+    // This runs on the engine thread, before Go starts traffic verification.
+    private fun awaitVpnRoutes(tun: ParcelFileDescriptor) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        while (tunFd === tun && tun.fileDescriptor.valid()) {
+            val network = cm.activeNetwork
+            if (network != null && cm.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                val link = cm.getLinkProperties(network)
+                if (link != null && link.dnsServers.isNotEmpty()) {
+                    val defaults = link.routes.filter { it.isDefaultRoute }
+                    if (defaults.any { it.destination.address is java.net.Inet4Address } &&
+                        defaults.any { it.destination.address is java.net.Inet6Address }) {
+                        return
+                    }
+                }
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            Thread.sleep(50)
+        }
+        error("android: VPN routes did not become active")
     }
 
     /** One safe line about the config: outbound types, TUN/DNS/route
@@ -610,9 +643,8 @@ class ConnectiveVpnService :
     /**
      * Builds the VPN interface from TunOptions and hands the raw fd to
      * libbox — the verified upstream mechanism. Adds 0.0.0.0/0 + ::/0
-     * (or explicit ranges), the core's DNS, and per-app
-     * allow/disallow lists. Never enables bypass: while connected no
-     * app may route around the TUN. Throws loudly on any failure.
+     * on every Android version, the core's DNS, and per-app lists.
+     * Destination rules apply inside sing-box after capture.
      */
     override fun openTun(options: TunOptions): Int {
         DebugLog.i("Kotlin", "openTun begin (libbox requests TUN fd)")
@@ -660,227 +692,65 @@ class ConnectiveVpnService :
             builder.setMetered(metered)
         }
 
-        // Builder.addAddress shares the same check() as the route
-        // methods ("Bad address" for loopback/any-local). Our TUN
-        // addresses (172.19.0.1/30, fdfe:dcba:9876::1/126) are safe;
-        // guard per-address anyway so a future config change degrades
-        // one family loudly instead of aborting establish() entirely
-        // (with zero valid addresses establish() still fails below).
-        val addrs4 = mutableListOf<String>()
-        val v4 = options.inet4Address
-        while (v4.hasNext()) {
-            val a = v4.next()
-            try {
-                builder.addAddress(a.address(), a.prefix().toInt())
-                addrs4.add("${a.address()}/${a.prefix()}")
-            } catch (e: IllegalArgumentException) {
-                DebugLog.w("Kotlin", "openTun: skipping inet4 address ${a.address()}/${a.prefix()} (${e.message})")
+        check(options.autoRoute) { "android: VPN requires automatic routing" }
+        fun addAddresses(addresses: connective.libbox.RoutePrefixIterator, family: String) {
+            check(addresses.hasNext()) { "android: TUN missing $family address" }
+            while (addresses.hasNext()) {
+                val address = addresses.next()
+                builder.addAddress(address.address(), address.prefix().toInt())
             }
         }
-        val addrs6 = mutableListOf<String>()
-        val v6 = options.inet6Address
-        while (v6.hasNext()) {
-            val a = v6.next()
-            try {
-                builder.addAddress(a.address(), a.prefix().toInt())
-                addrs6.add("${a.address()}/${a.prefix()}")
-            } catch (e: IllegalArgumentException) {
-                DebugLog.w("Kotlin", "openTun: skipping inet6 address ${a.address()}/${a.prefix()} (${e.message})")
-            }
-        }
+        addAddresses(options.inet4Address, "IPv4")
+        addAddresses(options.inet6Address, "IPv6")
+        // Always capture both families. Only protect(fd) exempts the
+        // core's transport sockets, even when the proxy uses a shared CDN.
+        builder.addRoute("0.0.0.0", 0)
+        builder.addRoute("::", 0)
 
+        // Even System mode uses the TUN gateway. The core selects the resolver.
+        check(options.dnsMode?.value != Libbox.DNSModeDisabled) { "android: TUN DNS disabled" }
+        val dns = options.dnsServerAddress
+        check(dns.hasNext()) { "android: TUN has no DNS servers" }
         val dnsServers = mutableListOf<String>()
-        var routes4 = 0
-        var routes6 = 0
-        val allowed = mutableListOf<String>()
-        var includeRequested = false
-        val disallowed = mutableListOf<String>()
-        if (options.autoRoute) {
-            if (options.dnsMode?.value != Libbox.DNSModeDisabled) {
-                val dns = options.dnsServerAddress
-                while (dns.hasNext()) {
-                    val d = dns.next()
-                    try {
-                        // Builder.addDnsServer throws
-                        // IllegalArgumentException("Bad address") for
-                        // loopback/any-local servers; one bad DNS entry
-                        // must not abort the whole TUN establishment.
-                        builder.addDnsServer(d)
-                        dnsServers.add(d)
-                    } catch (e: IllegalArgumentException) {
-                        DebugLog.w("Kotlin", "openTun: skipping DNS server $d (${e.message})")
-                    }
-                }
-            }
-            if (Build.VERSION.SDK_INT >= 33) {
-                // VpnService.Builder routes through check(), which
-                // throws IllegalArgumentException("Bad address") for
-                // any loopback prefix address (127.0.0.0/8, ::1) —
-                // surfaced by gomobile/libbox bare as "configure
-                // tun interface: Bad address" (2026-12-09 on-device).
-                // Loopback never enters the TUN (and the core's route
-                // rules already send it direct), so skip loopback
-                // routes/exclusions per-item instead of aborting
-                // establish(). The Go layers filter these too; this
-                // is defense in depth for anything they miss.
-                fun routePrefixOrNull(pfx: connective.libbox.RoutePrefix, what: String): android.net.IpPrefix? {
-                    val ip = toIpPrefix(pfx)
-                    if (ip.address.isLoopbackAddress) {
-                        DebugLog.w("Kotlin", "openTun: skipping loopback $what route ${pfx.address()}/${pfx.prefix()}")
-                        return null
-                    }
-                    return ip
-                }
-                val r4 = options.inet4RouteAddress
-                if (r4.hasNext()) {
-                    while (r4.hasNext()) {
-                        val pfx = r4.next()
-                        val p = routePrefixOrNull(pfx, "inet4") ?: continue
-                        try {
-                            builder.addRoute(p)
-                            routes4++
-                        } catch (e: IllegalArgumentException) {
-                            DebugLog.w("Kotlin", "openTun: skipping inet4 route ${pfx.address()}/${pfx.prefix()} (${e.message})")
-                        }
-                    }
-                } else if (addrs4.isNotEmpty()) {
-                    routes4++
-                    builder.addRoute("0.0.0.0", 0)
-                }
-                val r6 = options.inet6RouteAddress
-                if (r6.hasNext()) {
-                    while (r6.hasNext()) {
-                        val pfx = r6.next()
-                        val p = routePrefixOrNull(pfx, "inet6") ?: continue
-                        try {
-                            builder.addRoute(p)
-                            routes6++
-                        } catch (e: IllegalArgumentException) {
-                            DebugLog.w("Kotlin", "openTun: skipping inet6 route ${pfx.address()}/${pfx.prefix()} (${e.message})")
-                        }
-                    }
-                } else if (addrs6.isNotEmpty()) {
-                    routes6++
-                    builder.addRoute("::", 0)
-                }
-                val e4 = options.inet4RouteExcludeAddress
-                while (e4.hasNext()) {
-                    val pfx = e4.next()
-                    val p = routePrefixOrNull(pfx, "inet4 exclude") ?: continue
-                    try {
-                        builder.excludeRoute(p)
-                    } catch (e: IllegalArgumentException) {
-                        DebugLog.w("Kotlin", "openTun: skipping inet4 exclude ${pfx.address()}/${pfx.prefix()} (${e.message})")
-                    }
-                }
-                val e6 = options.inet6RouteExcludeAddress
-                while (e6.hasNext()) {
-                    val pfx = e6.next()
-                    val p = routePrefixOrNull(pfx, "inet6 exclude") ?: continue
-                    try {
-                        builder.excludeRoute(p)
-                    } catch (e: IllegalArgumentException) {
-                        DebugLog.w("Kotlin", "openTun: skipping inet6 exclude ${pfx.address()}/${pfx.prefix()} (${e.message})")
-                    }
-                }
-            } else {
-                // API 26-32 has no Builder.excludeRoute: route exclusions
-                // cannot be expressed. Documented, not hidden — the real
-                // anti-loop mechanism is socket-level protect() via
-                // autoDetectInterfaceControl, which works on all APIs.
-                DebugLog.d("Kotlin", "openTun: route exclusions unsupported below API 33 (relying on socket protect)")
-                // Route ranges are the auto-route CIDR decomposition
-                // with exclusions subtracted; a piece can still start
-                // on a loopback address (e.g. excluding a 127/8 server
-                // leaves 127.0.0.2/31), which Builder.addRoute rejects
-                // with "Bad address". Skip such pieces per-item:
-                // loopback space stays local by design.
-                val r4 = options.inet4RouteRange
-                if (r4.hasNext()) {
-                    while (r4.hasNext()) {
-                        val a = r4.next()
-                        try {
-                            builder.addRoute(a.address(), a.prefix().toInt())
-                            routes4++
-                        } catch (e: IllegalArgumentException) {
-                            DebugLog.w("Kotlin", "openTun: skipping inet4 range route ${a.address()}/${a.prefix()} (${e.message})")
-                        }
-                    }
-                }
-                val r6 = options.inet6RouteRange
-                if (r6.hasNext()) {
-                    while (r6.hasNext()) {
-                        val a = r6.next()
-                        try {
-                            builder.addRoute(a.address(), a.prefix().toInt())
-                            routes6++
-                        } catch (e: IllegalArgumentException) {
-                            DebugLog.w("Kotlin", "openTun: skipping inet6 range route ${a.address()}/${a.prefix()} (${e.message})")
-                        }
-                    }
-                }
-            }
+        while (dns.hasNext()) {
+            val server = dns.next()
+            builder.addDnsServer(server)
+            dnsServers.add(server)
+        }
 
-            if (routes4 == 0 && addrs4.isNotEmpty()) {
-                DebugLog.w("Kotlin", "openTun: no inet4 routes, adding default route")
-                builder.addRoute("0.0.0.0", 0)
-                routes4++
+        val include = options.includePackage
+        val includeRequested = include.hasNext()
+        val allowed = mutableSetOf<String>()
+        while (include.hasNext()) {
+            val pkg = include.next()
+            if (pkg in allowed) continue
+            try {
+                builder.addAllowedApplication(pkg)
+                allowed.add(pkg)
+            } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+                DebugLog.w("Kotlin", "addAllowedApplication($pkg) FAILED err=${e.message}")
             }
-            if (routes6 == 0 && addrs6.isNotEmpty()) {
-                DebugLog.w("Kotlin", "openTun: no inet6 routes, adding default route")
-                builder.addRoute("::", 0)
-                routes6++
-            }
-
-            val include = options.includePackage
-            if (include.hasNext()) {
-                includeRequested = true
-                while (include.hasNext()) {
-                    val pkg = include.next()
-                    try {
-                        builder.addAllowedApplication(pkg)
-                        allowed.add(pkg)
-                    } catch (e: Exception) {
-                        DebugLog.w("Kotlin", "addAllowedApplication($pkg) FAILED err=${e.message}")
-                        Log.w(TAG, "addAllowedApplication($pkg): ${e.message}")
-                    }
-                }
-            }
-            val exclude = options.excludePackage
-            if (exclude.hasNext()) {
-                while (exclude.hasNext()) {
-                    val pkg = exclude.next()
-                    // Own package must always ride the VPN (probes).
-                    if (pkg == packageName) continue
-                    try {
-                        builder.addDisallowedApplication(pkg)
-                        disallowed.add(pkg)
-                    } catch (e: Exception) {
-                        DebugLog.w("Kotlin", "addDisallowedApplication($pkg) FAILED err=${e.message}")
-                        Log.w(TAG, "addDisallowedApplication($pkg): ${e.message}")
-                    }
-                }
+        }
+        val exclude = options.excludePackage
+        var disallowed = 0
+        while (exclude.hasNext()) {
+            val pkg = exclude.next()
+            if (pkg == packageName) continue
+            try {
+                builder.addDisallowedApplication(pkg)
+                disallowed++
+            } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+                DebugLog.w("Kotlin", "addDisallowedApplication($pkg) FAILED err=${e.message}")
             }
         }
         DebugLog.i(
             "Kotlin",
-            "openTun builder mtu=$effectiveMtu addrs4=$addrs4 addrs6=$addrs6 " +
-                "dns=$dnsServers routes=${routes4 + routes6} routes4=$routes4 routes6=$routes6 allowed=${allowed.size} disallowed=${disallowed.size}",
+            "openTun builder mtu=$effectiveMtu routes=0.0.0.0/0,::/0 " +
+                "dns=$dnsServers allowed=${allowed.size} disallowed=$disallowed",
         )
 
-        if (addrs4.isEmpty() && addrs6.isEmpty()) {
-            error("android: TUN has no addresses")
-        }
-        if (options.autoRoute && routes4 + routes6 == 0) {
-            error("android: TUN has no routes")
-        }
-        // A TUN with no DNS servers (empty list, DNS mode disabled is
-        // the only legitimate absence, or every entry filtered as
-        // loopback above) leaves every app on the VPN resolving via
-        // fallbacks that may loop or fail silently. Refuse to
-        // establish instead of reporting a DNS-broken tunnel as up.
-        if (options.autoRoute && options.dnsMode?.value != Libbox.DNSModeDisabled && dnsServers.isEmpty()) {
-            error("android: TUN has no DNS servers")
+        if (includeRequested && packageName !in allowed) {
+            error("android: connection probes must use the VPN")
         }
         // Include mode where every selected package failed (uninstalled
         // or invalid) would silently capture only ourselves while the
@@ -898,20 +768,16 @@ class ConnectiveVpnService :
             error("android: the application is not prepared or is revoked")
         }
         synchronized(tunLock) {
-            tunFd?.close()
+            val previous = tunFd
             tunFd = pfd
+            try {
+                previous?.close()
+            } catch (e: java.io.IOException) {
+                DebugLog.w("Kotlin", "old TUN close failed: ${e.message}")
+            }
         }
         DebugLog.i("Kotlin", "openTun establish() SUCCEEDED fd=${pfd.fd} in ${System.currentTimeMillis() - t0}ms (fd handed to libbox)")
         return pfd.fd
-    }
-
-    // IpPrefix ctor is API 21+; only *called* on the API 33+ path.
-    @RequiresApi(33)
-    private fun toIpPrefix(p: connective.libbox.RoutePrefix): android.net.IpPrefix {
-        return android.net.IpPrefix(
-            java.net.InetAddress.getByName(p.address()),
-            p.prefix().toInt(),
-        )
     }
 
     override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q

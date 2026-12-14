@@ -32,7 +32,7 @@ func zipTreeFiles(t *testing.T, dir string) (string, string) {
 		if err != nil {
 			return err
 		}
-		w, err := zw.Create(rel)
+		w, err := zw.Create(filepath.ToSlash(rel))
 		if err != nil {
 			return err
 		}
@@ -159,6 +159,64 @@ func TestApplyPromotesStaged(t *testing.T) {
 	}
 	if !r.OK || r.Version != "9.9.9" {
 		t.Fatalf("result = %s", string(raw))
+	}
+}
+
+// Linux full releases through 6.1.0 wrapped the tree in a version
+// directory. Verification must use the same paths as assembly.
+func TestVerifyAssembledFullArchive(t *testing.T) {
+	for _, layout := range []string{"flat", "versioned"} {
+		t.Run(layout, func(t *testing.T) {
+			root := t.TempDir()
+			applyTree(t, root, "6.1.0")
+			src := filepath.Join(root, "versions", "6.1.0")
+			if layout == "versioned" {
+				src = filepath.Dir(src)
+			}
+			archive, digest := zipTreeFiles(t, src)
+			in := update.Installer{Root: t.TempDir()}
+			staged, err := in.Assemble(t.Context(), "6.1.0", archive, update.ArtifactFull, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verify := func() error { return verifyStagedTree(staged, archive, digest, update.ArtifactFull) }
+			if err := verify(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(staged, "connective-helper"), []byte("changed"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if verify() == nil {
+				t.Fatal("accepted changed helper")
+			}
+		})
+	}
+}
+
+func TestVerifySingleDirectoryDeltaKeepsDirectory(t *testing.T) {
+	staged := t.TempDir()
+	data := filepath.Join(staged, "data")
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "icudtl.dat"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archive, digest := zipTreeFiles(t, staged)
+	if err := verifyStagedTree(staged, archive, digest, update.ArtifactDelta); err != nil {
+		t.Fatal(err)
+	}
+	// Generated deltas also carry a file listing consumed during assembly.
+	listing := filepath.Join(staged, update.DeltaListingName)
+	if err := os.WriteFile(listing, []byte("data/icudtl.dat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archive, digest = zipTreeFiles(t, staged)
+	if err := os.Remove(listing); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyStagedTree(staged, archive, digest, update.ArtifactDelta); err != nil {
+		t.Fatal(err)
 	}
 }
 

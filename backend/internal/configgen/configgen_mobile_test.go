@@ -62,79 +62,57 @@ func TestGenerateAndroidTunShape(t *testing.T) {
 	}
 }
 
-// Server endpoints must be excluded from VPN routes (anti-loop), same
-// rationale as desktop ExcludeAddrs. Entries must be IP prefixes:
-// sing-box decodes route_exclude_address as []netip.Prefix and rejects
-// bare IPs/hostnames at config load (2026-10-02 on-device failure).
-func TestGenerateAndroidExcludesServerEndpoints(t *testing.T) {
-	opts := DefaultAndroidOptions()
-	opts.ExcludeAddrs = []string{"203.0.113.7/32"}
-	raw, err := GenerateAndroid(testVLESSServer(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg map[string]any
-	_ = json.Unmarshal(raw, &cfg)
-	tun := cfg["inbounds"].([]any)[0].(map[string]any)
-	excl, ok := tun["route_exclude_address"].([]any)
-	if !ok || len(excl) != 1 || excl[0] != "203.0.113.7/32" {
-		t.Fatalf("want route_exclude_address with server prefix, got %v", tun["route_exclude_address"])
-	}
-}
-
-// Loopback exclusions must be dropped before they reach the Android
-// Builder: addRoute/excludeRoute throw
-// IllegalArgumentException("Bad address") for any loopback prefix
-// address (127.0.0.0/8, ::1), which libbox surfaces bare as
-// "configure tun interface: Bad address" (sing-box #2030; on-device
-// 2026-12-09). Public exclusions pass through untouched.
-func TestGenerateAndroidDropsLoopbackExcludes(t *testing.T) {
-	opts := DefaultAndroidOptions()
-	opts.ExcludeAddrs = []string{
-		"203.0.113.7/32",
-		"127.0.0.1/32",
-		"127.0.0.0/16",
-		"::1/128",
-		"2001:db8::1/128",
-	}
-	raw, err := GenerateAndroid(testVLESSServer(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg map[string]any
-	_ = json.Unmarshal(raw, &cfg)
-	tun := cfg["inbounds"].([]any)[0].(map[string]any)
-	excl, ok := tun["route_exclude_address"].([]any)
-	if !ok {
-		t.Fatalf("want route_exclude_address list, got %v", tun["route_exclude_address"])
-	}
-	got := make([]string, 0, len(excl))
-	for _, e := range excl {
-		s, _ := e.(string)
-		got = append(got, s)
-	}
-	joined := strings.Join(got, ",")
-	if !strings.Contains(joined, "203.0.113.7/32") || !strings.Contains(joined, "2001:db8::1/128") {
-		t.Fatalf("public exclusions must pass through, got %v", got)
-	}
-	for _, s := range got {
-		if p, err := netip.ParsePrefix(s); err == nil && p.Addr().IsLoopback() {
-			t.Fatalf("loopback exclusion %q must be dropped (Android Builder: Bad address), got %v", s, got)
+func TestAndroidFullTunnel(t *testing.T) {
+	for _, endpoint := range []string{"203.0.113.7", "2001:db8::1", "edge.example", "127.0.0.1"} {
+		s := testVLESSServer()
+		s.Address = endpoint
+		opts := DefaultAndroidOptions()
+		opts.ServerPins = map[string]string{"edge.example": "198.51.100.7"}
+		raw, err := GenerateAndroid(s, opts)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	// All-loopback input must omit the field entirely (no empty list
-	// reaches sing-box / the Builder).
-	opts.ExcludeAddrs = []string{"127.0.0.1/32", "::1/128"}
-	raw, err = GenerateAndroid(testVLESSServer(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg2 map[string]any
-	_ = json.Unmarshal(raw, &cfg2)
-	tun2 := cfg2["inbounds"].([]any)[0].(map[string]any)
-	if _, ok := tun2["route_exclude_address"]; ok {
-		t.Fatalf("all-loopback exclusions must omit route_exclude_address, got %v", tun2["route_exclude_address"])
+		var cfg struct {
+			Inbounds []map[string]any
+			Route    struct {
+				Final      string
+				AutoDetect bool `json:"auto_detect_interface"`
+				Rules      []struct {
+					Outbound string
+					CIDRs    []netip.Prefix `json:"ip_cidr"`
+				}
+			}
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		tun := cfg.Inbounds[0]
+		for _, key := range []string{"route_address", "route_exclude_address", "include_package", "exclude_package"} {
+			if _, ok := tun[key]; ok {
+				t.Fatalf("%s: unexpected capture restriction %s", endpoint, key)
+			}
+		}
+		var v4, v6 bool
+		for _, addr := range tun["address"].([]any) {
+			ip := netip.MustParsePrefix(addr.(string)).Addr()
+			v4, v6 = v4 || ip.Is4(), v6 || ip.Is6()
+		}
+		if !v4 || !v6 || !cfg.Route.AutoDetect || cfg.Route.Final != "proxy" {
+			t.Fatalf("%s: expected dual-stack capture, socket protection and proxy routing", endpoint)
+		}
+		for _, rule := range cfg.Route.Rules {
+			if rule.Outbound != "direct" {
+				continue
+			}
+			if len(rule.CIDRs) == 0 {
+				t.Fatal("unscoped direct rule in Global")
+			}
+			for _, prefix := range rule.CIDRs {
+				if !prefix.Addr().IsLoopback() && !prefix.Addr().IsLinkLocalUnicast() {
+					t.Fatalf("%s: unexpected direct route %v", endpoint, prefix)
+				}
+			}
+		}
 	}
 }
 

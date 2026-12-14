@@ -67,9 +67,8 @@ type Controller interface {
 	// StopCore stops the libbox service (CommandServer.closeService).
 	StopCore() error
 	// ProtectFd marks one socket fd as VPN-bypassed
-	// (VpnService.protect). Used for control-plane dials that must not
-	// loop back into the TUN while connected (subscription refresh,
-	// connected-state re-tests).
+	// (VpnService.protect). Only explicit server tests need to measure
+	// the underlying connection while connected.
 	ProtectFd(fd int32) error
 	// FetchStats returns live clash-API totals polled by Kotlin over
 	// loopback (never routed into the TUN): JSON
@@ -706,8 +705,7 @@ func (e *Engine) resolveTargetLocked() *servers.Server {
 
 // buildConfig renders the sing-box JSON for the one manually chosen
 // server: a single outbound, no urltest/selector group for the core
-// to re-pick behind our back. The server endpoint is excluded from
-// VPN routes so the core's own sockets cannot loop into the TUN.
+// to re-pick behind our back. VpnService.protect handles the core's dials.
 func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byte, error) {
 	e.mu.Lock()
 	st := e.settings
@@ -731,19 +729,10 @@ func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byt
 		}
 		cancel()
 	}
-	// Server endpoints are excluded from VPN routes so the core's own
-	// sockets cannot loop into the TUN. Hostnames must be resolved to
-	// IP prefixes first: sing-box rejects bare hostnames in
-	// route_exclude_address at config decode. Manual connect renders
-	// only the target outbound, so only its endpoint is resolved.
-	exclude, pins := excludeAddrsAndPins(ctx, []*servers.Server{target}, e.log)
+	pins := serverPin(ctx, target.Address, net.DefaultResolver.LookupIP, e.log)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Pin pre-resolved server IPs into the outbound: post-TUN DNS
-	// for the proxy hostname goes through platform local-dns on the
-	// underlying network, whose answers proved unreliable on-device
-	// (empty NOERROR -> every proxy dial stalls -> verify times out).
 	var pkgs []string
 	if st.SplitMode == settings.SplitBypass || st.SplitMode == settings.SplitOnly {
 		// Desktop exe basenames are meaningless on Android; only real
@@ -765,16 +754,15 @@ func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byt
 	opts := configgen.AndroidOptions{
 		Mode: mode,
 		// Avoid a JNI callback and disk log for every routed connection.
-		LogLevel:     "warn",
-		ClashPort:    st.ClashAPIPort,
-		ClashSecret:  clashSecret,
-		MTU:          st.MTU,
-		ExcludeAddrs: exclude,
-		DomainRules:  st.DomainRules,
-		ServerPins:   pins,
-		DNSMode:      st.DNSMode,
-		RuleSetDir:   ruleSetDir,
-		Split:        configgen.AndroidSplit{Mode: splitModeOrOff(st.SplitMode), Packages: pkgs},
+		LogLevel:    "warn",
+		ClashPort:   st.ClashAPIPort,
+		ClashSecret: clashSecret,
+		MTU:         st.MTU,
+		ServerPins:  pins,
+		DNSMode:     st.DNSMode,
+		RuleSetDir:  ruleSetDir,
+		Split:       configgen.AndroidSplit{Mode: splitModeOrOff(st.SplitMode), Packages: pkgs},
+		DomainRules: st.DomainRules,
 	}
 	return configgen.GenerateAndroid(target, opts)
 }
@@ -978,27 +966,32 @@ func (e *Engine) OnNetworkChanged(available bool) string {
 			_ = e.machine.Transition(connection.StReconnecting, reason)
 		}
 		if e.machine.State() == connection.StReconnecting {
-			if e.cancelHandover != nil {
-				e.cancelHandover()
-				e.cancelHandover = nil
-			}
-			if available {
-				ctx, cancel := context.WithCancel(e.session)
-				e.cancelHandover = cancel
-				go e.recover(ctx)
-			}
+			e.scheduleRecoveryLocked(350 * time.Millisecond)
 		}
 	}
 	e.networkMu.Unlock()
 	return e.stateGet()
 }
 
-func (e *Engine) recover(ctx context.Context) {
-	// Coalesce rapid Wi-Fi/cellular changes before dropping the old TUN.
+// Caller holds networkMu. A link change replaces any pending retry, and
+// an offline session keeps its VPN routes until a new network appears.
+func (e *Engine) scheduleRecoveryLocked(delay time.Duration) {
+	if e.cancelHandover != nil {
+		e.cancelHandover()
+		e.cancelHandover = nil
+	}
+	if !e.offline {
+		ctx, cancel := context.WithCancel(e.session)
+		e.cancelHandover = cancel
+		go e.recover(ctx, delay)
+	}
+}
+
+func (e *Engine) recover(ctx context.Context, delay time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
-	case <-time.After(350 * time.Millisecond):
+	case <-time.After(delay):
 	}
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
@@ -1007,22 +1000,15 @@ func (e *Engine) recover(ctx context.Context) {
 	}
 	e.stopHealthLocked()
 	e.verifySucceeded = false
-	if e.libboxRunning {
-		if err := e.controller.StopCore(); err != nil {
-			e.recoveryFailed(ctx, "stop", err)
-			return
-		}
-		e.libboxRunning, e.tunEstablished = false, false
-	}
 	if e.activeCfg == "" {
+		e.cleanupCoreLocked()
 		e.machine.Reset("no session to recover")
 		return
 	}
-	// Rebuild the config for the CURRENT underlying network (fresh
-	// server pins + route exclusions): reusing activeCfg verbatim
-	// kept pins resolved against the previous network after a
-	// handover. Fall back to the stored config if the target
-	// vanished or the rebuild fails.
+	// Keep the Android TUN installed during resolution and reload. libbox
+	// closes its duplicate fd, and openTun replaces the service's original
+	// only after Android establishes the successor. StopCore would release
+	// the routes and let apps use the physical network in the meantime.
 	cfg := e.activeCfg
 	e.mu.Lock()
 	var target *servers.Server
@@ -1044,7 +1030,6 @@ func (e *Engine) recover(ctx context.Context) {
 	}
 	t0 := time.Now()
 	if err := e.controller.StartCore(cfg); err != nil {
-		e.cleanupCoreLocked()
 		e.recoveryFailed(ctx, "restart", err)
 		return
 	}
@@ -1054,10 +1039,7 @@ func (e *Engine) recover(ctx context.Context) {
 	e.rebaselineStats()
 	e.tunEstablished = true
 	if err := e.verifyTraffic(ctx); err != nil {
-		if ctx.Err() == nil {
-			e.cleanupCoreLocked()
-			e.recoveryFailed(ctx, "verify", err)
-		}
+		e.recoveryFailed(ctx, "verify", err)
 		return
 	}
 	e.networkMu.Lock()
@@ -1071,15 +1053,32 @@ func (e *Engine) recover(ctx context.Context) {
 	e.startHealth()
 }
 
-// A superseding handover still needs the saved configuration.
+func (e *Engine) reconnectOnDrop() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.settings.KillSwitch
+}
+
+// A superseding handover or retry still needs the saved config and VPN fd.
 func (e *Engine) recoveryFailed(ctx context.Context, phase string, err error) {
+	retry := e.reconnectOnDrop()
 	e.networkMu.Lock()
-	defer e.networkMu.Unlock()
-	if ctx.Err() == nil {
-		e.activeCfg = ""
-		_ = e.machine.Transition(connection.StError, "network recovery failed: "+phase)
-		e.log.Error("mobile: RECOVER FAILED %s", e.failContext("recover-"+phase, err, false))
+	if ctx.Err() != nil {
+		e.networkMu.Unlock()
+		return
 	}
+	if retry {
+		e.scheduleRecoveryLocked(15 * time.Second)
+		e.networkMu.Unlock()
+		e.log.Warn("mobile: recovery failed during %s, retaining VPN and retrying in 15s: %v", phase, err)
+		return
+	}
+	e.cancelSession()
+	e.activeCfg = ""
+	_ = e.machine.Transition(connection.StError, "network recovery failed: "+phase)
+	e.networkMu.Unlock()
+	e.cleanupCoreLocked()
+	e.log.Error("mobile: RECOVER FAILED %s", e.failContext("recover-"+phase, err, false))
 }
 
 // --- health ---
@@ -1241,23 +1240,27 @@ func (e *Engine) healthTick(ctx context.Context) error {
 	return nil
 }
 
-// applyHealthFailures is the terminal health handler: below the
-// threshold it does nothing (return false, keep probing the same
-// server); at a confirmed failure it stops the core and parks the
-// machine in Error on the SAME server. It never switches servers and
-// never reconnects on its own. Returns true when the health loop
-// must exit (terminal handled, or another flow owns the machine).
+// A confirmed drop ends this health loop. Reconnect on drop keeps the
+// TUN installed and retries the same server. Otherwise report failure.
 func (e *Engine) applyHealthFailures(ctx context.Context, fail int) bool {
 	if fail < 3 {
 		return false
 	}
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
+	retry := e.reconnectOnDrop()
 	e.networkMu.Lock()
 	if ctx.Err() != nil || !e.machine.Connected() {
 		e.networkMu.Unlock()
 		// Someone else (recover, disconnect) owns the machine now;
 		// stand down.
+		return true
+	}
+	if retry {
+		e.stopHealthLocked()
+		_ = e.machine.Transition(connection.StReconnecting, "health probe failed")
+		e.scheduleRecoveryLocked(0)
+		e.networkMu.Unlock()
 		return true
 	}
 	e.log.Error("mobile: health confirmed dead on %s, moving to error on the same server; no failover, reconnect manually", e.activeID)
@@ -1548,8 +1551,7 @@ func (e *Engine) removeSub(id string) (string, error) {
 // updateSubs refreshes one (or all, when id == "") subscription(s):
 // HTTPS fetch with timeout + 10 MiB cap, plain/base64 parsing,
 // userinfo traffic/expiry, merge preserving favorites/custom
-// names/IDs/test results. Dials are protected while connected so the
-// fetch does not loop into the TUN.
+// names/IDs/test results. Refreshes follow the same VPN policy as apps.
 func (e *Engine) updateSubs(id string) (string, error) {
 	// Snapshot subscription VALUES under the lock. The fetch runs
 	// unlocked for minutes; the previous code carried live pointers
@@ -1563,26 +1565,20 @@ func (e *Engine) updateSubs(id string) (string, error) {
 			targets = append(targets, *s)
 		}
 	}
-	protected := e.machine.Connected()
 	e.mu.Unlock()
 	if len(targets) == 0 {
 		return `{"updated":0}`, nil
 	}
 	fetcher := subscriptions.NewHTTPFetcher(30 * time.Second)
-	if protected {
-		// While the tunnel is up, subscription fetches must bypass
-		// the TUN (control plane must not depend on the data plane it
-		// refreshes). Protection is applied per-socket via Control,
-		// exactly like SFA's autoDetectInterfaceControl → protect.
-		fetcher.Client = protectedHTTPClient(30*time.Second, e.controller.ProtectFd)
-	}
+	// A pooled connection from before VPN establishment could still be direct.
+	fetcher.Client.Transport = &http.Transport{DisableKeepAlives: true}
 	updated := 0
 	var firstErr error
 	for i := range targets {
 		sub := &targets[i]
 		st0 := time.Now()
-		e.log.Info("mobile: subscription fetch begin name=%q url=%s protected=%v",
-			logging.Redact(sub.Name), RedactURL(sub.URL), protected)
+		e.log.Info("mobile: subscription fetch begin name=%q url=%s",
+			logging.Redact(sub.Name), RedactURL(sub.URL))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		res, err := subscriptions.UpdateOne(ctx, fetcher, sub)
 		cancel()
@@ -1673,28 +1669,6 @@ func (e *Engine) subsSnapshotLocked() []subscriptions.Subscription {
 		out[i] = *s
 	}
 	return out
-}
-
-// protectedHTTPClient builds an HTTP client whose sockets bypass the
-// VPN via Controller.ProtectFd (VpnService.protect). Used for
-// control-plane fetches while the tunnel is up.
-func protectedHTTPClient(timeout time.Duration, protect func(fd int32) error) *http.Client {
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			d := net.Dialer{
-				Timeout: 30 * time.Second,
-				Control: func(_, _ string, c syscall.RawConn) error {
-					var ctrlErr error
-					_ = c.Control(func(fd uintptr) {
-						ctrlErr = protect(int32(fd))
-					})
-					return ctrlErr
-				},
-			}
-			return d.DialContext(ctx, network, addr)
-		},
-	}
-	return &http.Client{Transport: transport, Timeout: timeout}
 }
 
 // --- settings ---
@@ -1805,8 +1779,8 @@ func (e *Engine) statsGet() string {
 }
 
 // lockdownStatus reports the honest Android kill-switch posture:
-//   - bypassAllowed=false always (VpnService.Builder.setAllowBypass is
-//     never enabled — no app may route around the TUN while connected);
+//   - bypassAllowed=false means Builder.allowBypass is never enabled.
+//     Explicit per-app exclusions and direct routing rules still apply.
 //   - systemLockdown is OS-controlled (Always-on VPN + "Block
 //     connections without VPN" in system settings). The app cannot
 //     enable it programmatically, so the UI must present it as a
@@ -1814,24 +1788,15 @@ func (e *Engine) statsGet() string {
 //   - There is NO app-level firewall kill switch on Android
 //     (killSwitchArmed is always false — the previous
 //     ks&&Connected value claimed lockdown that does not exist).
-//     When settings.killSwitch is on, the engine's only enforcement
-//     is reconnect-on-drop: an unexpected drop goes to reconnecting
-//     (never silently bare) until the user disconnects. Between the
-//     drop and the next tunnel, traffic CAN egress direct — only
-//     the OS lockdown above closes that gap.
+//     Reconnect on drop keeps the existing TUN during retries. Only OS
+//     lockdown can block traffic after revocation or process death.
 func (e *Engine) lockdownStatus() string {
-	e.mu.Lock()
-	ks := e.settings.KillSwitch
-	e.mu.Unlock()
 	return mustJSON(map[string]any{
 		"bypassAllowed":     false,
 		"systemLockdown":    "os-controlled",
-		"reconnectOnDrop":   ks,
+		"reconnectOnDrop":   e.reconnectOnDrop(),
 		"killSwitchArmed":   false,
 		"appKillSwitch":     "not-enforced (reconnect-on-drop only; enable OS 'Block connections without VPN' for a real kill switch)",
 		"setBlockingIsNotA": "kill switch (it only selects blocking TUN reads)",
 	})
 }
-
-// protectedClient returns an HTTP client whose dials bypass the VPN
-// (for control-plane probes while connected).

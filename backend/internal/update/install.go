@@ -458,7 +458,7 @@ func unzipAll(ctx context.Context, src, dst string) error {
 		return err
 	}
 	defer z.Close()
-	strip := zipTopPrefix(z.File)
+	strip := FullZipPrefix(z.File)
 	budget := newUnzipBudget()
 	for _, f := range z.File {
 		// Per-member cancellation: a large artifact must abandon
@@ -473,13 +473,11 @@ func unzipAll(ctx context.Context, src, dst string) error {
 	return nil
 }
 
-// zipTopPrefix detects the single-top-folder convention (all members
-// under one root dir, nothing at root): full artifacts built as
-// `zip -r full.zip <version>/` carry it, flat zips do not. Deltas are
-// overlays and NEVER strip (see ZipOverlayApplier). A bare directory
-// entry for the top folder itself (e.g. "0.5.0/", which `zip -r`
-// always emits) is tolerated — only a bare FILE at root means flat.
-func zipTopPrefix(files []*zip.File) string {
+// FullZipPrefix returns the directory to strip during both extraction
+// and staged verification of a full ZIP. Older Linux archives put all
+// members under one version directory, including a directory entry for
+// that wrapper. Flat archives and delta overlays keep their original paths.
+func FullZipPrefix(files []*zip.File) string {
 	var top string
 	for _, f := range files {
 		name := strings.TrimSuffix(f.Name, "/")
@@ -508,23 +506,24 @@ func zipTopPrefix(files []*zip.File) string {
 	return top
 }
 
-// unzipOneStrip extracts one member, stripping a single top folder.
-func unzipOneStrip(f *zip.File, outDir, strip string) error {
-	return unzipOneStripBudgeted(f, outDir, strip, newUnzipBudget())
+// StagedZipName maps a ZIP member to its path in the assembled tree.
+// An empty name represents the wrapper directory itself.
+func StagedZipName(name, strip string) (string, error) {
+	if strip == "" {
+		return name, nil
+	}
+	if !filepath.IsLocal(strip) || !strings.HasPrefix(name, strip+"/") {
+		return "", fmt.Errorf("update: member %q outside top folder", name)
+	}
+	return strings.TrimPrefix(name, strip+"/"), nil
 }
 
 // unzipOneStripBudgeted shares one extraction budget across a whole
 // artifact so a many-small-files bomb cannot evade per-file limits.
 func unzipOneStripBudgeted(f *zip.File, outDir, strip string, budget *unzipBudget) error {
-	name := f.Name
-	if strip != "" {
-		if name != strip && !strings.HasPrefix(name, strip+"/") {
-			return fmt.Errorf("update: member %q outside top folder", name)
-		}
-		name = strings.TrimPrefix(name, strip+"/")
-		if name == "" || name == "/" {
-			return nil // the folder entry itself
-		}
+	name, err := StagedZipName(f.Name, strip)
+	if err != nil || (name == "" && f.FileInfo().IsDir()) {
+		return err
 	}
 	f2 := *f
 	f2.Name = name

@@ -25,6 +25,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     if (existing != nullptr) {
       if (::IsIconic(existing)) {
         ::ShowWindow(existing, SW_RESTORE);
+      } else if (!::IsWindowVisible(existing)) {
+        // Close-to-tray hides the window without minimizing it.
+        ::ShowWindow(existing, SW_SHOW);
       }
       ::SetForegroundWindow(existing);
     }
