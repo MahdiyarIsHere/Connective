@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../state/app_store.dart';
 import '../stitch/widgets/common.dart';
 import 'server_order.dart';
+import 'guide_label.dart';
 
 class SudoSetting extends StatelessWidget {
   const SudoSetting(this.store, {super.key});
@@ -29,6 +30,7 @@ class SudoSetting extends StatelessWidget {
               tr(context, 'Remember sudo password', 'ذخیره گذرواژه sudo');
           return SettingRow(
             title: title,
+            guide: SettingGuide.sudo,
             subtitle: store.sudoStored && !store.sudoEnabled
                 ? tr(
                     context,

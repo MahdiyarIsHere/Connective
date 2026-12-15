@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../widgets/app_identity.dart';
+import '../../widgets/guide_label.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
@@ -222,7 +223,8 @@ class _RoutingPageState extends State<RoutingPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const SectionHeading(
-                                  Icons.alt_route_rounded, 'Routing mode'),
+                                  Icons.alt_route_rounded, 'Routing mode',
+                                  guide: SettingGuide.routing),
                               const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
@@ -269,6 +271,7 @@ class _RoutingPageState extends State<RoutingPage> {
                                   SettingRow(
                                     icon: Icons.shield_outlined,
                                     title: 'Enable TUN',
+                                    guide: SettingGuide.tun,
                                     subtitle:
                                         'Capture device traffic (needs elevation on connect)',
                                     trailing: ConnectiveSwitch(
@@ -284,6 +287,7 @@ class _RoutingPageState extends State<RoutingPage> {
                                   SettingRow(
                                     icon: Icons.straighten,
                                     title: 'Interface MTU',
+                                    guide: SettingGuide.mtu,
                                     subtitle:
                                         'Lower it if large packets misbehave',
                                     trailing: SizedBox(
@@ -319,7 +323,8 @@ class _RoutingPageState extends State<RoutingPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const SectionHeading(Icons.dns_outlined, 'DNS'),
+                              const SectionHeading(Icons.dns_outlined, 'DNS',
+                                  guide: SettingGuide.dns),
                               const SizedBox(height: 16),
                               InnerGroup(
                                 children: [
@@ -352,6 +357,7 @@ class _RoutingPageState extends State<RoutingPage> {
                                   SettingRow(
                                     icon: Icons.block,
                                     title: 'Kill switch',
+                                    guide: SettingGuide.killSwitch,
                                     subtitle:
                                         'Block non-tunnel egress (nftables, needs elevation)',
                                     trailing: ConnectiveSwitch(
@@ -395,9 +401,11 @@ class _RoutingPageState extends State<RoutingPage> {
                         children: [
                           Row(
                             children: [
-                              const SectionHeading(
-                                  Icons.call_split_rounded, 'Split tunneling'),
-                              const Spacer(),
+                              const Expanded(
+                                  child: SectionHeading(
+                                      Icons.call_split_rounded,
+                                      'Split tunneling',
+                                      guide: SettingGuide.split)),
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: C.sm, vertical: 2),

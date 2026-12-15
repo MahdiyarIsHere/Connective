@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n_ext.dart';
 import '../../l10n/labels.dart';
+import '../../widgets/guide_label.dart';
 import '../theme/app_tokens.dart';
 
 /// Keep the stationary blur transparent to taps on the modal barrier.
@@ -371,8 +372,10 @@ class StitchTopHeader extends StatelessWidget {
 /// Section heading: `font-label text-label-sm uppercase tracking-wider
 /// text-on-surface-variant px-gutter-xs`.
 class SectionHeading extends StatelessWidget {
+  final SettingGuide? guide;
   const SectionHeading(
     this.text, {
+    this.guide,
     super.key,
     this.paddingHorizontal = AppSpacing.xs,
   });
@@ -384,8 +387,10 @@ class SectionHeading extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: paddingHorizontal),
-      child: Text(
-        localized(context, text).toUpperCase(),
+      child: GuideLabel(
+        text,
+        guide: guide,
+        uppercase: true,
         style: AppText.labelSm(AppColors.onSurfaceVariant)
             .copyWith(letterSpacing: 0.6),
       ),
@@ -498,7 +503,9 @@ class _RadioDotState extends State<RadioDot>
         shape: BoxShape.circle,
         border: Border.all(
           width: 2,
-          color: widget.selected ? AppColors.primary : AppColors.outline,
+          color: widget.selected
+              ? Theme.of(context).colorScheme.primary
+              : AppColors.outline,
         ),
       ),
       child: Center(
@@ -516,8 +523,8 @@ class _RadioDotState extends State<RadioDot>
                 child: Container(
                   width: 10,
                   height: 10,
-                  decoration: const BoxDecoration(
-                    color: AppColors.primary,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primary,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -558,7 +565,10 @@ class RadioRow extends StatelessWidget {
           color: hovered
               ? AppColors.surfaceContainer.withValues(alpha: 0.6)
               : selected
-                  ? AppColors.primaryContainer.withValues(alpha: 0.1)
+                  ? Theme.of(context)
+                      .colorScheme
+                      .primaryContainer
+                      .withValues(alpha: 0.1)
                   : Colors.transparent,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -619,7 +629,7 @@ class StitchSwitch extends StatelessWidget {
           height: 24,
           decoration: BoxDecoration(
             color: value
-                ? AppColors.primaryContainer
+                ? Theme.of(context).colorScheme.primaryContainer
                 : AppColors.surfaceContainerHighest,
             borderRadius: AppRadius.fullAll,
           ),

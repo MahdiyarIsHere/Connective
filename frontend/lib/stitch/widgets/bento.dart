@@ -1,10 +1,12 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme.dart';
+import '../../l10n/labels.dart';
 
 /// Bento customize: panel order/spans/heights/hidden persisted with
 /// shared_preferences under 'connective-bento-layout-v1' as JSON
@@ -33,6 +35,12 @@ class BentoItemState {
   double get naturalHeight => height ?? defaultHeight;
 }
 
+enum DashboardLayout { balanced, serversFirst, monitor, minimal }
+
+// Keep the same panel objects (and their live widget state) across edits.
+typedef _Layout
+    = List<({BentoItemState item, int span, double? height, bool hidden})>;
+
 class BentoController extends ChangeNotifier {
   static const storageKey = 'connective-bento-layout-v1';
   static const defaultOrder = ['connection', 'traffic', 'servers'];
@@ -41,6 +49,95 @@ class BentoController extends ChangeNotifier {
 
   final List<BentoItemState> items;
   bool customizing = false;
+  final _undo = <_Layout>[];
+  final _redo = <_Layout>[];
+  _Layout? _original;
+  bool get canUndo => _undo.isNotEmpty;
+  bool get canRedo => _redo.isNotEmpty;
+  _Layout _snapshot() => [
+        for (final b in items)
+          (item: b, span: b.span, height: b.height, hidden: b.hidden)
+      ];
+
+  void _remember() {
+    if (!customizing) return;
+    _redo.clear();
+    if (_undo.length == 50) _undo.removeAt(0);
+    _undo.add(_snapshot());
+  }
+
+  void _restore(_Layout snapshot) {
+    items.clear();
+    for (final entry in snapshot) {
+      items.add(entry.item
+        ..span = entry.span
+        ..height = entry.height
+        ..hidden = entry.hidden);
+    }
+    saveLayout();
+    notifyListeners();
+  }
+
+  void undo() {
+    if (!canUndo) return;
+    _redo.add(_snapshot());
+    _restore(_undo.removeLast());
+  }
+
+  void redo() {
+    if (!canRedo) return;
+    _undo.add(_snapshot());
+    _restore(_redo.removeLast());
+  }
+
+  void cancelEdits() {
+    if (_original case final original?) _restore(original);
+    setCustomizing(false);
+  }
+
+  _Layout _preset(DashboardLayout layout) {
+    final order = switch (layout) {
+      DashboardLayout.serversFirst => ['servers', 'connection', 'traffic'],
+      DashboardLayout.monitor => ['traffic', 'connection', 'servers'],
+      _ => defaultOrder,
+    };
+    return [
+      for (final id in order)
+        (
+          item: byId(id),
+          span: layout == DashboardLayout.minimal && id == 'connection'
+              ? cols
+              : byId(id).defaultSpan,
+          height: switch ((layout, id)) {
+            (DashboardLayout.serversFirst, 'servers') => 520.0,
+            (DashboardLayout.monitor, 'traffic' || 'connection') => 468.0,
+            (DashboardLayout.minimal, 'connection') => 296.0,
+            _ => null,
+          },
+          hidden: layout == DashboardLayout.minimal && id == 'traffic'
+        )
+    ];
+  }
+
+  bool matches(DashboardLayout layout) =>
+      listEquals(_snapshot(), _preset(layout));
+
+  void applyPreset(DashboardLayout layout) {
+    if (matches(layout)) return;
+    _remember();
+    _restore(_preset(layout));
+  }
+
+  void commitSize(BentoItemState item, int span, double? height) {
+    if (item.span == span && item.height == height) return;
+    _remember();
+    item.span = span;
+    item.height = height;
+    saveLayout();
+    onRobotReact?.call('resize');
+    notifyListeners();
+  }
+
   Future<void> _saveQueue = Future<void>.value();
 
   /// robotReact('drop'|'resize')
@@ -72,6 +169,11 @@ class BentoController extends ChangeNotifier {
           entry.$2.span == entry.$2.defaultSpan);
 
   void setCustomizing(bool v) {
+    if (customizing != v) {
+      _original = v ? _snapshot() : null;
+      _undo.clear();
+      _redo.clear();
+    }
     customizing = v;
     // Leaving customize mode persists whatever the controls changed
     // (each control also saves on its own, so Done is a safety net,
@@ -90,10 +192,7 @@ class BentoController extends ChangeNotifier {
   void resizeBox(BentoItemState box, int delta) {
     final next = (spanOf(box) + delta).clamp(minSpan, cols);
     if (next == spanOf(box)) return;
-    box.span = next;
-    saveLayout();
-    onRobotReact?.call('resize');
-    notifyListeners();
+    commitSize(box, next, box.height);
   }
 
   void setHeight(BentoItemState b, double px) {
@@ -106,6 +205,7 @@ class BentoController extends ChangeNotifier {
         .clamp(minHeightOf(b), 680.0)
         .roundToDouble();
     if (next == b.naturalHeight) return;
+    _remember();
     b.height = next;
     if (persist) saveLayout();
     onRobotReact?.call('resize');
@@ -127,6 +227,7 @@ class BentoController extends ChangeNotifier {
 
   void swapBoxes(BentoItemState a, BentoItemState b) {
     if (identical(a, b)) return;
+    _remember();
     final i = items.indexOf(a);
     final j = items.indexOf(b);
     items[i] = b;
@@ -140,6 +241,7 @@ class BentoController extends ChangeNotifier {
     final sourceIndex = order.indexOf(box);
     final targetIndex = order.indexOf(target);
     if (sourceIndex < 0 || targetIndex < 0 || box == target) return;
+    _remember();
     order.removeAt(sourceIndex);
     order.insert(targetIndex, box);
     var cursor = 0;
@@ -152,12 +254,16 @@ class BentoController extends ChangeNotifier {
   }
 
   void hideBox(BentoItemState box) {
+    if (box.hidden || visible.length == 1) return;
+    _remember();
     box.hidden = true;
     saveLayout();
     notifyListeners();
   }
 
   void restoreBox(BentoItemState box) {
+    if (!box.hidden) return;
+    _remember();
     box.hidden = false;
     saveLayout();
     notifyListeners();
@@ -213,6 +319,7 @@ class BentoController extends ChangeNotifier {
   }
 
   void _resetInMemory() {
+    if (!_isDefault) _remember();
     final map = {for (final b in items) b.id: b};
     items.clear();
     for (final id in defaultOrder) {
@@ -252,7 +359,7 @@ class BentoController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(storageKey);
-      if (raw == null) return;
+      if (raw == null || customizing) return;
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final map = {for (final b in items) b.id: b};
       final order = data['order'];
@@ -291,6 +398,7 @@ class BentoController extends ChangeNotifier {
           map[id]?.hidden = true;
         }
       }
+      if (visible.isEmpty) items.first.hidden = false;
       // One-time migration for layouts saved while the quick-switch
       // 'subscription' panel existed: it is dropped above (unknown
       // id), so stretch short rows (e.g. Servers alone at its old
@@ -411,11 +519,7 @@ class _BentoGridState extends State<BentoGrid> {
       c.reorderBox(drag, c.visible[destination]);
     }
     if (resize != null) {
-      resize.span = span;
-      resize.height = height;
-      c.saveLayout();
-      c.onRobotReact?.call('resize');
-      c.poke();
+      c.commitSize(resize, span, height);
     }
   }
 
@@ -558,7 +662,7 @@ class _BentoGridState extends State<BentoGrid> {
         Key key, IconData icon, String tip, VoidCallback? onPressed) {
       return IconButton(
         key: key,
-        tooltip: tip,
+        tooltip: localized(context, tip),
         iconSize: 16,
         color: context.palette.textSecondary,
         disabledColor: context.palette.textSecondary.withValues(alpha: 0.35),
@@ -582,12 +686,13 @@ class _BentoGridState extends State<BentoGrid> {
                       size: 18, color: context.palette.textSecondary),
                   const SizedBox(width: 4),
                   Expanded(
-                      child: Text(item.title.toUpperCase(),
+                      child: Text(localized(context, item.title).toUpperCase(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style:
                               T.labelSm(color: context.palette.textPrimary))),
-                  Text(resizing == item ? '$span col' : '$effective col',
+                  Text(
+                      '${resizing == item ? span : effective} ${localized(context, 'col')}',
                       style: T.monoSm(color: context.palette.textSecondary)),
                 ]))),
         barButton(
@@ -611,8 +716,34 @@ class _BentoGridState extends State<BentoGrid> {
             Icons.arrow_forward,
             'Move later',
             idx >= 0 && idx < vis.length - 1 ? () => c.moveBox(item, 1) : null),
+        PopupMenuButton<int>(
+          key: Key('bento-height-${item.id}'),
+          tooltip: localized(context, 'Panel height'),
+          icon: Icon(Icons.height,
+              size: 16, color: context.palette.textSecondary),
+          padding: EdgeInsets.zero,
+          iconSize: 16,
+          constraints: const BoxConstraints(minWidth: 160),
+          onSelected: (px) =>
+              c.commitSize(item, item.span, px == 0 ? null : px.toDouble()),
+          itemBuilder: (_) => [
+            for (final px in [
+              0,
+              c.minHeightOf(item).round(),
+              400,
+              480,
+              560,
+              680
+            ])
+              CheckedPopupMenuItem(
+                  value: px,
+                  checked: (item.height ?? 0) == px,
+                  child:
+                      Text(px == 0 ? localized(context, 'Default') : '$px px'))
+          ],
+        ),
         barButton(Key('bento-hide-${item.id}'), Icons.visibility_off_outlined,
-            'Hide panel', () => c.hideBox(item)),
+            'Hide panel', vis.length > 1 ? () => c.hideBox(item) : null),
       ],
     );
   }

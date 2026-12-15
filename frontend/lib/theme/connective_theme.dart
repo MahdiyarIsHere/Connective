@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'app_accent.dart';
 
 /// Connective design tokens and theme wiring.
 ///
@@ -663,11 +664,28 @@ class ConnectiveTheme extends ThemeExtension<ConnectiveTheme> {
   // ThemeData builders
   // ---------------------------------------------------------------------------
 
-  static ThemeData buildLightTheme() =>
-      _build(ConnectiveTheme.light(), Brightness.light);
+  static ThemeData buildLightTheme({String accent = ''}) => _build(
+      ConnectiveTheme.light()._withAccent(accent, Brightness.light),
+      Brightness.light);
 
-  static ThemeData buildDarkTheme() =>
-      _build(ConnectiveTheme.dark(), Brightness.dark);
+  static ThemeData buildDarkTheme({String accent = ''}) => _build(
+      ConnectiveTheme.dark()._withAccent(accent, Brightness.dark),
+      Brightness.dark,
+      primaryContainer: AppAccent.fromKey(accent).light);
+
+  ConnectiveTheme _withAccent(String name, Brightness brightness) {
+    final choice = AppAccent.fromKey(name);
+    if (choice == AppAccent.blue) return this;
+    final color = choice.color(brightness);
+    return copyWith(
+      accent: color,
+      accentHover: Color.lerp(color, Colors.white, .14),
+      accentPressed: Color.lerp(color, Colors.black, .12),
+      accentTint: Color.alphaBlend(color.withValues(alpha: .12), _surface),
+      accentBorder: Color.alphaBlend(color.withValues(alpha: .4), _surface),
+      chartDown: color,
+    );
+  }
 
   /// Edge-to-edge system chrome: transparent status bar over the canvas and a
   /// surface-coloured navigation bar whose icon brightness matches the theme.
@@ -686,10 +704,12 @@ class ConnectiveTheme extends ThemeExtension<ConnectiveTheme> {
     );
   }
 
-  static ThemeData _build(ConnectiveTheme t, Brightness brightness) {
+  static ThemeData _build(ConnectiveTheme t, Brightness brightness,
+      {Color? primaryContainer}) {
     final scheme = brightness == Brightness.dark
         ? ColorScheme.dark(
             primary: t.accent,
+            primaryContainer: primaryContainer,
             onPrimary: t.onAccent,
             secondary: t.accent,
             onSecondary: t.onAccent,

@@ -682,8 +682,10 @@ class _ConnectiveAppState extends State<ConnectiveApp>
                   GlobalCupertinoLocalizations.delegate,
                 ],
                 supportedLocales: const [Locale('en'), Locale('fa')],
-                theme: ConnectiveTheme.buildLightTheme(),
-                darkTheme: ConnectiveTheme.buildDarkTheme(),
+                theme: ConnectiveTheme.buildLightTheme(
+                    accent: widget.store.insights.value('accent')),
+                darkTheme: ConnectiveTheme.buildDarkTheme(
+                    accent: widget.store.insights.value('accent')),
                 themeMode: _themeMode(widget.store.settings.theme),
                 themeAnimationDuration: ConnectiveMotion.themeSwitch,
                 themeAnimationCurve: ConnectiveMotion.standard,
@@ -904,7 +906,8 @@ class _ConnectiveAndroidAppState extends State<ConnectiveAndroidApp>
               ],
               supportedLocales: const [Locale('en'), Locale('fa')],
               theme: ConnectiveTheme.buildLightTheme(),
-              darkTheme: ConnectiveTheme.buildDarkTheme(),
+              darkTheme: ConnectiveTheme.buildDarkTheme(
+                  accent: widget.store.insights.value('accent')),
               // Dark-forced: the android_new palette (AppColors/AppText) is
               // a fixed dark design; ThemeMode.system rendered Material
               // widgets (AppBar, dialogs) in light while every screen stayed

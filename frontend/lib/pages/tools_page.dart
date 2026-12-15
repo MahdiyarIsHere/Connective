@@ -8,6 +8,8 @@ import '../services/backup.dart';
 import '../services/diagnostics.dart';
 import '../state/app_store.dart';
 import '../widgets/server_order.dart';
+import '../widgets/appearance_editor.dart';
+import '../widgets/guide_label.dart';
 
 void openTools(BuildContext context, AppStore store) => Navigator.push(
     context, MaterialPageRoute(builder: (_) => ToolsPage(store)));
@@ -195,14 +197,18 @@ class _ToolsState extends State<ToolsPage> with WidgetsBindingObserver {
   }
 
   Widget section(IconData icon, String title, List<Widget> children,
-          {bool expanded = false}) =>
+          {bool expanded = false, SettingGuide? guide}) =>
       Card(
           clipBehavior: Clip.antiAlias,
           child: ExpansionTile(
               maintainState: true,
               initiallyExpanded: expanded,
               leading: Icon(icon),
-              title: Text(title),
+              title: guide == null
+                  ? Text(title)
+                  : GuideLabel(title,
+                      guide: guide,
+                      style: Theme.of(context).textTheme.titleMedium!),
               childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
               children: children));
@@ -504,87 +510,93 @@ class _ToolsState extends State<ToolsPage> with WidgetsBindingObserver {
                                               onPressed: () => change([
                                                     ...s.domainRules
                                                   ]..remove(rule)))),
-                                  ]),
-                              section(Icons.wifi,
-                                  t('Network profiles', 'نمایه‌های شبکه'), [
-                                Text(
-                                    '${t('Current network', 'شبکه فعلی')} · ${store.network} · MTU ${s.mtu}\n${t('Save routing and sort for this network type. Routing applies on next connect.', 'مسیریابی و ترتیب را برای این نوع شبکه ذخیره کنید. در اتصال بعدی اعمال می‌شود.')}'),
-                                ServerOrder(store),
-                                CheckboxListTile(
-                                    value: _autoConnect[store.network] ??
-                                        profiles[store.network]?['connect'] ==
-                                            true,
-                                    onChanged: (v) => setState(
-                                        () => _autoConnect[store.network] = v!),
-                                    title: Text(t(
-                                        'Connect to selected server on arrival',
-                                        'اتصال خودکار با ورود به شبکه'))),
-                                CheckboxListTile(
-                                    value: _blockDownload[store.network] ??
-                                        profiles[store.network]
-                                                ?['blockDownload'] ==
-                                            true,
-                                    onChanged: (v) => setState(() =>
-                                        _blockDownload[store.network] = v!),
-                                    title: Text(t('Block download tests',
-                                        'جلوگیری از آزمون دانلود'))),
-                                FilledButton(
-                                    onPressed: ['unknown', 'none']
-                                            .contains(store.network)
-                                        ? null
-                                        : () {
-                                            profiles[store.network] = {
-                                              for (final e
-                                                  in s.toJson().entries)
-                                                if ([
-                                                  'routingMode',
-                                                  'dnsMode',
-                                                  'killSwitch',
-                                                  'tunEnabled',
-                                                  'splitMode',
-                                                  'splitApps',
-                                                  'domainRules',
-                                                  'mtu'
-                                                ].contains(e.key))
-                                                  e.key: e.value,
-                                              'sort': store.serverSort,
-                                              'connect':
-                                                  _autoConnect[store.network] ??
+                                  ],
+                                  guide: SettingGuide.domains),
+                              section(
+                                  Icons.wifi,
+                                  t('Network profiles', 'نمایه‌های شبکه'),
+                                  [
+                                    Text(
+                                        '${t('Current network', 'شبکه فعلی')} · ${store.network} · MTU ${s.mtu}\n${t('Save routing and sort for this network type. Routing applies on next connect.', 'مسیریابی و ترتیب را برای این نوع شبکه ذخیره کنید. در اتصال بعدی اعمال می‌شود.')}'),
+                                    ServerOrder(store),
+                                    CheckboxListTile(
+                                        value: _autoConnect[store.network] ??
+                                            profiles[store.network]
+                                                    ?['connect'] ==
+                                                true,
+                                        onChanged: (v) => setState(() =>
+                                            _autoConnect[store.network] = v!),
+                                        title: Text(t(
+                                            'Connect to selected server on arrival',
+                                            'اتصال خودکار با ورود به شبکه'))),
+                                    CheckboxListTile(
+                                        value: _blockDownload[store.network] ??
+                                            profiles[store.network]
+                                                    ?['blockDownload'] ==
+                                                true,
+                                        onChanged: (v) => setState(() =>
+                                            _blockDownload[store.network] = v!),
+                                        title: Text(t('Block download tests',
+                                            'جلوگیری از آزمون دانلود'))),
+                                    FilledButton(
+                                        onPressed: ['unknown', 'none']
+                                                .contains(store.network)
+                                            ? null
+                                            : () {
+                                                profiles[store.network] = {
+                                                  for (final e
+                                                      in s.toJson().entries)
+                                                    if ([
+                                                      'routingMode',
+                                                      'dnsMode',
+                                                      'killSwitch',
+                                                      'tunEnabled',
+                                                      'splitMode',
+                                                      'splitApps',
+                                                      'domainRules',
+                                                      'mtu'
+                                                    ].contains(e.key))
+                                                      e.key: e.value,
+                                                  'sort': store.serverSort,
+                                                  'connect': _autoConnect[
+                                                          store.network] ??
                                                       profiles[store.network]
                                                               ?['connect'] ==
                                                           true,
-                                              'blockDownload': _blockDownload[
-                                                      store.network] ??
-                                                  profiles[store.network]
-                                                          ?['blockDownload'] ==
-                                                      true,
-                                            };
-                                            h.set('profiles', profiles);
-                                          },
-                                    child: Text(t(
-                                        'Save for current network type',
-                                        'ذخیره برای نوع شبکه کنونی'))),
-                                for (final p in profiles.entries)
-                                  ListTile(
-                                      title: Text(
-                                          '${p.key} · ${p.value['routingMode']}'),
-                                      subtitle: Text(
-                                          '${p.value['sort']} · MTU ${p.value['mtu'] ?? s.mtu} · ${p.value['connect'] ? t('Auto-connect', 'خودکار') : t('Manual', 'دستی')}'),
-                                      onTap: () => store.applyProfile(p.value),
-                                      trailing: IconButton(
-                                          onPressed: () {
-                                            profiles.remove(p.key);
-                                            _autoConnect.remove(p.key);
-                                            _blockDownload.remove(p.key);
-                                            h.set('profiles', profiles);
-                                          },
-                                          icon: const Icon(
-                                              Icons.delete_outline))),
-                                toggle(
-                                    'wifiTests',
-                                    t('Download tests only on Wi-Fi or Ethernet',
-                                        'آزمون دانلود فقط در وای‌فای یا اترنت')),
-                              ]),
+                                                  'blockDownload': _blockDownload[
+                                                          store.network] ??
+                                                      profiles[store.network]?[
+                                                              'blockDownload'] ==
+                                                          true,
+                                                };
+                                                h.set('profiles', profiles);
+                                              },
+                                        child: Text(t(
+                                            'Save for current network type',
+                                            'ذخیره برای نوع شبکه کنونی'))),
+                                    for (final p in profiles.entries)
+                                      ListTile(
+                                          title: Text(
+                                              '${p.key} · ${p.value['routingMode']}'),
+                                          subtitle: Text(
+                                              '${p.value['sort']} · MTU ${p.value['mtu'] ?? s.mtu} · ${p.value['connect'] ? t('Auto-connect', 'خودکار') : t('Manual', 'دستی')}'),
+                                          onTap: () =>
+                                              store.applyProfile(p.value),
+                                          trailing: IconButton(
+                                              onPressed: () {
+                                                profiles.remove(p.key);
+                                                _autoConnect.remove(p.key);
+                                                _blockDownload.remove(p.key);
+                                                h.set('profiles', profiles);
+                                              },
+                                              icon: const Icon(
+                                                  Icons.delete_outline))),
+                                    toggle(
+                                        'wifiTests',
+                                        t('Download tests only on Wi-Fi or Ethernet',
+                                            'آزمون دانلود فقط در وای‌فای یا اترنت')),
+                                  ],
+                                  guide: SettingGuide.profiles),
                               history(),
                               section(
                                   Icons.subscriptions_outlined,
@@ -688,8 +700,13 @@ class _ToolsState extends State<ToolsPage> with WidgetsBindingObserver {
                                             h.set('language', e.key))
                                 ]),
                                 if (!Platform.isAndroid) ...[
-                                  Text(t('Desktop log retention',
-                                      'نگهداری گزارش روی رایانه')),
+                                  GuideLabel(
+                                      t('Desktop log retention',
+                                          'نگهداری گزارش روی رایانه'),
+                                      guide: SettingGuide.logRetention,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium!),
                                   Wrap(spacing: 8, children: [
                                     for (final e in {
                                       'session':
@@ -713,29 +730,18 @@ class _ToolsState extends State<ToolsPage> with WidgetsBindingObserver {
                                     'privacy',
                                     t('Hide server and subscription names on dashboard',
                                         'پنهان کردن نام سرور و اشتراک در داشبورد')),
-                                toggle('reduceMotion',
-                                    t('Reduce motion', 'کاهش حرکت')),
-                                toggle('hideRobot',
-                                    t('Hide robot', 'پنهان کردن ربات')),
+                                ListTile(
+                                  leading: const Icon(Icons.palette_outlined),
+                                  title: Text(localized(
+                                      context, 'Dashboard appearance')),
+                                  trailing: const Icon(Icons.chevron_right),
+                                  onTap: () => editAppearance(context, h,
+                                      mobile: Platform.isAndroid),
+                                ),
                                 toggle(
                                     'autoTest',
                                     t('Test favorite servers hourly on Wi-Fi or Ethernet',
                                         'آزمایش ساعتی سرورهای محبوب در وای‌فای یا اترنت')),
-                                Text(t('Accent', 'رنگ اصلی')),
-                                Wrap(spacing: 8, children: [
-                                  for (final color in [
-                                    '',
-                                    'violet',
-                                    'teal',
-                                    'orange'
-                                  ])
-                                    ChoiceChip(
-                                        label: Text(localized(context,
-                                            color.isEmpty ? 'Default' : color)),
-                                        selected: h.value('accent') == color,
-                                        onSelected: (_) =>
-                                            h.set('accent', color))
-                                ]),
                                 if (Platform.isAndroid) ...[
                                   SwitchListTile(
                                       title: Text(t(

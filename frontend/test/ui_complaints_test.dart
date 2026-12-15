@@ -347,6 +347,69 @@ void main() {
       expect(saved['hidden'], contains('servers'));
     });
 
+    test(
+        'layout history restores hidden panels, order and sizes across presets',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = makeController();
+      addTearDown(c.dispose);
+      final traffic = c.byId('traffic');
+      c.resizeHeight(traffic, 40);
+      c.setCustomizing(true);
+      c.applyPreset(DashboardLayout.serversFirst);
+      c.applyPreset(DashboardLayout.minimal);
+      expect(traffic.hidden, isTrue);
+      c.undo();
+      expect(c.visible.first.id, 'servers');
+      expect(traffic.hidden, isFalse);
+      c.redo();
+      expect(traffic.hidden, isTrue);
+      c.hideBox(c.byId('connection'));
+      c.hideBox(c.byId('servers'));
+      expect(c.visible.single.id, 'servers');
+      c.cancelEdits();
+      final saved = await savedLayout();
+      expect(saved['hidden'], isEmpty);
+      expect(saved['order'], BentoController.defaultOrder);
+      expect(saved['heights']['traffic'], 424);
+      expect(c.canUndo, isFalse);
+    });
+
+    testWidgets('preset toolbar previews changes and can cancel them',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1180, 720);
+      addTearDown(tester.view.reset);
+      final state = ConnectiveState();
+      addTearDown(state.dispose);
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: stitch.DashboardPage(state: state, onNavigate: (_) {}))));
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+
+      await tap(find.text('Customize'));
+      await tap(find.text('Minimal'));
+      expect(find.byKey(const Key('dash-traffic-chart')), findsNothing);
+      await tap(find.byTooltip('Undo'));
+      expect(find.byKey(const Key('dash-traffic-chart')), findsOneWidget);
+      await tap(find.byTooltip('Redo'));
+      await tap(find.text('Traffic first'));
+      await tap(find.byKey(const Key('bento-height-traffic')));
+      await tap(find.widgetWithText(CheckedPopupMenuItem<int>, '480 px'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.getSize(find.byKey(const ValueKey('traffic'))).height,
+          480 + 36);
+      await tap(find.text('Cancel'));
+      expect(find.text('Customize'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     test('resizeBox clamps at the span limits', () {
       final c = makeController();
       addTearDown(c.dispose);

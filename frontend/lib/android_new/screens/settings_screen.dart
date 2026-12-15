@@ -13,6 +13,7 @@ import '../../services/android_bridge.dart';
 import '../../services/android_update_service.dart';
 import '../../state/app_store.dart';
 import '../../widgets/app_identity.dart';
+import '../../widgets/guide_label.dart';
 
 import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
@@ -272,7 +273,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SectionHeading('Routing'),
+                        const SectionHeading('Routing',
+                            guide: SettingGuide.routing),
                         const SizedBox(height: AppSpacing.sm),
                         StitchCard(
                           child: Column(
@@ -334,7 +336,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SectionHeading('DNS'),
+                        const SectionHeading('DNS', guide: SettingGuide.dns),
                         const SizedBox(height: AppSpacing.sm),
                         StitchCard(
                           child: Column(
@@ -367,7 +369,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SectionHeading('Kill switch'),
+                        const SectionHeading('Kill switch',
+                            guide: SettingGuide.reconnect),
                         const SizedBox(height: AppSpacing.sm),
                         StitchCard(
                           padding: const EdgeInsets.all(AppSpacing.md),
@@ -539,7 +542,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SectionHeading('Split tunneling'),
+                        const SectionHeading('Split tunneling',
+                            guide: SettingGuide.split),
                         const SizedBox(height: AppSpacing.sm),
                         StitchCard(
                           child: Column(
@@ -677,8 +681,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        Text(
+                                        GuideLabel(
                                           'MTU',
+                                          guide: SettingGuide.mtu,
                                           style: AppText.titleMd(
                                             AppColors.onSurface,
                                           ),
@@ -733,7 +738,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           .copyWith(
                                         fontFeatures: AppText.tabularNums,
                                       ),
-                                      cursorColor: AppColors.primary,
+                                      cursorColor:
+                                          Theme.of(context).colorScheme.primary,
                                       inputFormatters: [
                                         FilteringTextInputFormatter.digitsOnly,
                                       ],
@@ -762,8 +768,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         ),
                                         focusedBorder: OutlineInputBorder(
                                           borderRadius: AppRadius.smAll,
-                                          borderSide: const BorderSide(
-                                            color: AppColors.primary,
+                                          borderSide: BorderSide(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
                                           ),
                                         ),
                                       ),
@@ -781,7 +789,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 padding: const EdgeInsets.only(
                                   top: AppSpacing.xs,
                                 ),
-                                child: Row(
+                                child: Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: AppSpacing.xs,
+                                  runSpacing: AppSpacing.xs,
                                   children: [
                                     Text(
                                       localized(context, 'Presets'),
@@ -789,16 +801,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         AppColors.onSurfaceVariant,
                                       ),
                                     ),
-                                    const Spacer(),
-                                    for (final preset in [
-                                      1280,
-                                      1420,
-                                      9000,
-                                    ]) ...[
-                                      if (preset != 1280)
-                                        const SizedBox(width: AppSpacing.xs),
-                                      _mtuPresetButton(preset),
-                                    ],
+                                    Wrap(
+                                        spacing: AppSpacing.xs,
+                                        runSpacing: AppSpacing.xs,
+                                        children: [
+                                          for (final preset in const [
+                                            AppSettings.mtuMin,
+                                            1420,
+                                            AppSettings.mtuDefault,
+                                            AppSettings.mtuMax,
+                                          ])
+                                            _mtuPresetButton(preset),
+                                        ]),
                                   ],
                                 ),
                               ),
@@ -1037,6 +1051,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _mtuPresetButton(int value) {
+    final scheme = Theme.of(context).colorScheme;
     // Highlight derives from the STORE (backend-confirmed) value,
     // never optimistic local state: a rejected/failed save must not
     // leave the preset claiming the new MTU is active.
@@ -1044,6 +1059,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Pressable(
       scale: 0.95,
       onTap: () {
+        _mtuDebounce?.cancel();
         _mtuController.text = '$value';
         store.updateSettings(store.settings.copyWith(mtu: value));
       },
@@ -1056,14 +1072,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         decoration: BoxDecoration(
           color: active
-              ? AppColors.primaryContainer.withValues(alpha: 0.2)
+              ? scheme.primaryContainer.withValues(alpha: 0.2)
               : AppColors.surfaceContainer,
           borderRadius: AppRadius.smAll,
           border: Border.all(
             color: active
-                ? AppColors.primary.withValues(alpha: 0.4)
+                ? scheme.primary.withValues(alpha: 0.4)
                 : hovered
-                    ? AppColors.primary.withValues(alpha: 0.5)
+                    ? scheme.primary.withValues(alpha: 0.5)
                     : AppColors.onSurface.withValues(alpha: 0.1),
           ),
         ),
@@ -1071,7 +1087,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           '$value',
           style: AppText.monoSm(
             active
-                ? AppColors.primary
+                ? scheme.primary
                 : (hovered ? AppColors.onSurface : AppColors.onSurfaceVariant),
           ),
         ),
@@ -1118,15 +1134,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       spacing: AppSpacing.xs,
       runSpacing: AppSpacing.xs,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        Wrap(
+          spacing: AppSpacing.xs,
+          runSpacing: AppSpacing.xs,
           children: [
             chip('ALL'),
-            const SizedBox(width: AppSpacing.xs),
             chip('INFO'),
-            const SizedBox(width: AppSpacing.xs),
             chip('WARN'),
-            const SizedBox(width: AppSpacing.xs),
             chip('ERROR'),
           ],
         ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:connective/models/server.dart';
+import 'package:connective/l10n/app_localizations.dart';
 import 'package:connective/models/stats.dart';
 import 'package:connective/android_new/screens/dashboard_screen.dart';
 import 'package:connective/android_new/screens/settings_screen.dart';
@@ -542,6 +543,16 @@ void main() {
     await _settle(tester);
     final field = find.byType(TextField).first;
 
+    await tester.tap(find.byTooltip('Help with MTU'));
+    await _settle(tester);
+    expect(find.textContaining('Start with 1500'), findsOneWidget);
+    expect(find.text('5000'), findsOneWidget);
+    expect(find.textContaining('8000'), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await _settle(tester);
+    expect((store.client as _FakeClient).methods,
+        isNot(contains('settings.update')));
+
     // Out-of-range typing never reaches the store.
     await tester.enterText(field, '9001');
     await _settle(tester);
@@ -557,8 +568,92 @@ void main() {
     await _settle(tester);
     expect(store.settings.mtu, 1280);
 
+    await tester.enterText(field, '5000');
+    await tester.tap(find.text('1500'));
+    await _settle(tester);
+    expect(store.settings.mtu, 1500);
+    expect(tester.widget<TextField>(field).controller!.text, '1500');
+
     await _stopTimers(tester);
     store.dispose();
+  });
+
+  testWidgets(
+      'Persian MTU help scrolls to large packet examples on a narrow phone',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.reset);
+    final store = AppStore()..client = _FakeClient();
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('fa'),
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      theme: ConnectiveTheme.buildDarkTheme()
+          .copyWith(platform: TargetPlatform.android),
+      home: Scaffold(body: SettingsScreen(store: store, bridge: _FakeBridge())),
+    ));
+    await _settle(tester);
+    final help = find.byTooltip('راهنمای MTU');
+    await tester.scrollUntilVisible(help, 250,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(help);
+    await _settle(tester);
+    final title = find.text('پیشنهاد ما');
+    expect(Directionality.of(tester.element(title)), TextDirection.rtl);
+    expect(find.textContaining('با 1500 شروع کنید'), findsOneWidget);
+    final large = find.text('8000–9000');
+    await tester.ensureVisible(large);
+    await tester.pump();
+    expect(large.hitTestable(), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await _settle(tester);
+    expect(find.byType(Dialog), findsNothing);
+    await _stopTimers(tester);
+    store.dispose();
+  });
+
+  testWidgets(
+      'phone appearance preview can be cancelled or saved across launches',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 740);
+    addTearDown(tester.view.reset);
+    final store = _seededStore();
+    await store.insights.load();
+    await tester.pumpWidget(MaterialApp(
+        theme: ConnectiveTheme.buildDarkTheme(),
+        home: Scaffold(
+            body: DashboardScreen(store: store, bridge: _FakeBridge()))));
+    await _settle(tester);
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await _settle(tester);
+    }
+
+    await tap(find.byIcon(Icons.settings).first);
+    await tap(find.text('Customize'));
+    await tap(find.byTooltip('rose'));
+    await tap(find.text('Cancel'));
+    expect(store.insights.value('accent'), isEmpty);
+    await tap(find.byIcon(Icons.settings).first);
+    await tap(find.text('Customize'));
+    await tap(find.byTooltip('teal'));
+    await tap(find.text('Shield'));
+    await tap(find.text('Compact'));
+    await tap(find.text('Show traffic and time'));
+    await tap(find.text('Save'));
+    final fresh = AppStore();
+    await fresh.insights.load();
+    expect(fresh.insights.dial, 'shield');
+    expect(fresh.insights.value('accent'), 'teal');
+    expect(fresh.insights.serverPadding(12), lessThan(12));
+    expect(fresh.insights.flag('hideTraffic'), isTrue);
+    await _stopTimers(tester);
+    store.dispose();
+    fresh.dispose();
   });
 
   testWidgets('Android split tunneling toggles bypass packages',

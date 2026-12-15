@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../state.dart';
 import '../../l10n/labels.dart';
+import '../../widgets/guide_label.dart';
 import '../theme.dart';
 
 /// Maps a Material Symbols ligature name (as used in the HTML) to its
@@ -275,14 +276,17 @@ class Panel extends StatelessWidget {
 class SectionHeading extends StatelessWidget {
   final IconData icon;
   final String title;
-  const SectionHeading(this.icon, this.title, {super.key});
+  final SettingGuide? guide;
+  const SectionHeading(this.icon, this.title, {super.key, this.guide});
   @override
   Widget build(BuildContext context) =>
       Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(icon, size: 19, color: context.palette.textSecondary),
         const SizedBox(width: 10),
-        Text(localized(context, title),
-            style: T.headlineMd(color: context.palette.textPrimary)),
+        Flexible(
+            child: GuideLabel(title,
+                guide: guide,
+                style: T.headlineMd(color: context.palette.textPrimary))),
       ]);
 }
 
@@ -300,11 +304,13 @@ class InnerGroup extends StatelessWidget {
 
 /// Title + subtitle pair used in every settings/routing row.
 class TitleSubtitle extends StatelessWidget {
+  final SettingGuide? guide;
   final String title;
   final String subtitle;
   final bool monoSubtitle;
   const TitleSubtitle(
       {super.key,
+      this.guide,
       required this.title,
       required this.subtitle,
       this.monoSubtitle = false});
@@ -315,8 +321,8 @@ class TitleSubtitle extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(localized(context, title),
-            style: T.titleMd(color: context.palette.textPrimary)),
+        GuideLabel(title,
+            guide: guide, style: T.titleMd(color: context.palette.textPrimary)),
         Text(localized(context, subtitle),
             style: monoSubtitle
                 ? T.monoSm(color: context.palette.textSecondary)
@@ -329,6 +335,7 @@ class TitleSubtitle extends StatelessWidget {
 /// Row with title/subtitle on the left and a control on the right:
 /// px-gutter-md py-gutter-md flex items-center justify-between gap-gutter-md
 class SettingRow extends StatelessWidget {
+  final SettingGuide? guide;
   final String title;
   final String subtitle;
   final Widget trailing;
@@ -336,6 +343,7 @@ class SettingRow extends StatelessWidget {
   final IconData? icon;
   const SettingRow({
     super.key,
+    this.guide,
     required this.title,
     required this.subtitle,
     required this.trailing,
@@ -355,6 +363,7 @@ class SettingRow extends StatelessWidget {
           ],
           Expanded(
               child: TitleSubtitle(
+                  guide: guide,
                   title: title,
                   subtitle: subtitle,
                   monoSubtitle: monoSubtitle)),

@@ -117,6 +117,33 @@ class Insights extends ChangeNotifier {
     notifyListeners();
   }
 
+  void saveAppearance(
+      {required String accent,
+      required String dial,
+      required String spacing,
+      required bool reduceMotion,
+      required bool hideTraffic}) {
+    _data.addAll({
+      'accent': accent,
+      'dial': dial,
+      'hideRobot': dial != 'robot',
+      'serverSpacing': spacing,
+      'reduceMotion': reduceMotion,
+      'hideTraffic': hideTraffic,
+    });
+    save();
+    notifyListeners();
+  }
+
+  String get dial => flag('hideRobot')
+      ? (value('dial') == 'shield' ? 'shield' : 'power')
+      : 'robot';
+  double serverPadding(double normal) => switch (value('serverSpacing')) {
+        'compact' => normal / 2,
+        'roomy' => normal + 6,
+        _ => normal,
+      };
+
   void clear() {
     for (final key in [
       'traffic',

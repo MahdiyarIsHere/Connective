@@ -13,6 +13,7 @@ import '../../components/undo_delete.dart';
 import '../../components/server_dialogs.dart';
 import '../../components/subscription_card.dart' show subscriptionMenu;
 import '../../widgets/app_preferences.dart';
+import '../../widgets/appearance_editor.dart';
 import '../../widgets/server_order.dart';
 import '../../services/clipboard.dart';
 
@@ -462,7 +463,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return PopupMenuButton<String>(
         tooltip: tr(context, 'Server actions', 'عملیات سرور'),
         padding: EdgeInsets.zero,
-        icon: const Icon(Icons.more_vert, size: 18, color: AppColors.primary),
+        icon: Icon(Icons.more_vert,
+            size: 18, color: Theme.of(context).colorScheme.primary),
         itemBuilder: (_) => [
               for (final e in items.entries)
                 PopupMenuItem(
@@ -512,7 +514,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _testMenu(List<_Server> rows) {
     final ids = rows.map((s) => s.id).toList();
     return ServerTestMenu(
-      color: AppColors.primary,
+      color: Theme.of(context).colorScheme.primary,
       count: ids.length,
       onDelay: () => store.testServers(ids),
       onDownload: () => store.testDownload(ids),
@@ -866,7 +868,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           children: [
             _popoverLink(
               icon: Icons.tune,
-              iconColor: AppColors.primary,
+              iconColor: Theme.of(context).colorScheme.primary,
               label: tr(context, 'Routing & Settings', 'مسیریابی و تنظیمات'),
               onTap: () {
                 setState(() => _settingsOpen = false);
@@ -875,8 +877,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const CardDivider(),
             _popoverLink(
+              icon: Icons.palette_outlined,
+              iconColor: Theme.of(context).colorScheme.primary,
+              label: localized(context, 'Customize'),
+              onTap: () {
+                setState(() => _settingsOpen = false);
+                editAppearance(context, store.insights, mobile: true);
+              },
+            ),
+            const CardDivider(),
+            _popoverLink(
               icon: Icons.insights,
-              iconColor: AppColors.primary,
+              iconColor: Theme.of(context).colorScheme.primary,
               label: tr(context, 'Tools & insights', 'ابزارها و آمار'),
               onTap: () {
                 setState(() => _settingsOpen = false);
@@ -914,7 +926,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           children: [
             _popoverItem(
               Icons.link,
-              AppColors.primary,
+              Theme.of(context).colorScheme.primary,
               tr(context, 'Subscription URL', 'نشانی اشتراک'),
               () => _onAddAction('url'),
             ),
@@ -1111,6 +1123,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildHero(String hintText, Color hintColor) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final custom = store.insights.value('accent').isNotEmpty;
     final pulseVisible = _isConnected || _toggling;
     final pulseColor = _toggling
         ? AppColors.secondary.withValues(alpha: 0.5)
@@ -1139,16 +1153,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     width: 176,
                     height: 176,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF202F45),
+                      color: custom
+                          ? Color.alphaBlend(
+                              accent.withValues(alpha: .12), AppColors.surface)
+                          : const Color(0xFF202F45),
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: hovered || pressed
-                              ? AppColors.primary
+                          color: hovered || pressed || custom
+                              ? accent
                               : AppColors.outlineVariant),
                     ),
                     alignment: Alignment.center,
-                    child: store.insights.flag('hideRobot')
-                        ? const Icon(Icons.power_settings_new, size: 64)
+                    child: store.insights.dial != 'robot'
+                        ? Icon(dialIcon(store.insights.dial),
+                            size: 64, color: accent)
                         : VpnRobot(
                             state: _robotState,
                             failed: store.lastError != null,
@@ -1180,27 +1198,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(hintText, style: AppText.bodySm(hintColor)),
-          const SizedBox(height: AppSpacing.md),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceContainerLow.withValues(alpha: 0.75),
-              borderRadius: AppRadius.mdAll,
-              border: Border.all(
-                color: AppColors.onSurface.withValues(alpha: 0.1),
+          if (!store.insights.flag('hideTraffic')) ...[
+            const SizedBox(height: AppSpacing.md),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceContainerLow.withValues(alpha: 0.75),
+                borderRadius: AppRadius.mdAll,
+                border: Border.all(
+                  color: AppColors.onSurface.withValues(alpha: 0.1),
+                ),
+              ),
+              child: Row(
+                children: [
+                  _telemetryCell(_down, AppColors.secondary, 'Down'),
+                  _verticalDivider(),
+                  _telemetryCell(_up, AppColors.tertiary, 'Up'),
+                  _verticalDivider(),
+                  _telemetryCell(_time, AppColors.onSurface, 'Time'),
+                ],
               ),
             ),
-            child: Row(
-              children: [
-                _telemetryCell(_down, AppColors.secondary, 'Down'),
-                _verticalDivider(),
-                _telemetryCell(_up, AppColors.tertiary, 'Up'),
-                _verticalDivider(),
-                _telemetryCell(_time, AppColors.onSurface, 'Time'),
-              ],
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -1235,6 +1255,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildPanel() {
+    final scheme = Theme.of(context).colorScheme;
     final visible = _visibleServers();
     final selSub = _selectedSubscription();
 
@@ -1314,7 +1335,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                                     .characters
                                                     .first),
                                     style: spaceGroteskLabelLg(
-                                      AppColors.primary,
+                                      scheme.primary,
                                     ),
                                   ),
                                 ),
@@ -1346,14 +1367,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                               horizontal: AppSpacing.xs,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: AppColors.primaryContainer
+                                              color: scheme.primaryContainer
                                                   .withValues(alpha: 0.2),
                                               borderRadius: AppRadius.xsAll,
                                             ),
                                             child: Text(
                                               '${visible.length}',
                                               style: AppText.monoSm(
-                                                AppColors.primary,
+                                                scheme.primary,
                                               ),
                                             ),
                                           ),
@@ -1416,7 +1437,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               meta:
                                   '$_serverCount ${tr(context, 'servers', 'سرور')}',
                               usage: '',
-                              usageColor: AppColors.primary,
+                              usageColor: scheme.primary,
                               onTap: () => _selectSubscription(null,
                                   tr(context, 'All servers', 'همه سرورها')),
                             ),
@@ -1434,7 +1455,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         : '${sub.serverCount} ${tr(context, 'servers · updated', 'سرور · به‌روزرسانی')} ${_relative(sub.lastUpdate)}',
                                 usage: store.private ? '' : _usageOf(sub),
                                 usageColor: sub.traffic.hasLimit
-                                    ? AppColors.primary
+                                    ? scheme.primary
                                     : AppColors.tertiary,
                                 onTap: () => _selectSubscription(
                                     sub.id, store.private ? '••••' : sub.name),
@@ -1477,9 +1498,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   child: Container(
                                     width: constraints.maxWidth *
                                         _usageFraction(selSub),
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.primaryContainer,
-                                      borderRadius: BorderRadius.all(
+                                    decoration: BoxDecoration(
+                                      color: scheme.primaryContainer,
+                                      borderRadius: const BorderRadius.all(
                                         Radius.circular(9999),
                                       ),
                                     ),
@@ -1524,7 +1545,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               icon: Icon(Icons.filter_list,
                                   color: store.serverFilter == 'all'
                                       ? AppColors.onSurfaceVariant
-                                      : AppColors.primary),
+                                      : scheme.primary),
                               onSelected: store.setServerFilter,
                               itemBuilder: (_) => [
                                     for (final f in [
@@ -1635,14 +1656,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
         decoration: BoxDecoration(
           color: selected
-              ? AppColors.primaryContainer.withValues(alpha: 0.2)
+              ? Theme.of(context)
+                  .colorScheme
+                  .primaryContainer
+                  .withValues(alpha: 0.2)
               : hovered
                   ? AppColors.surfaceContainer
                   : Colors.transparent,
           borderRadius: AppRadius.baseAll,
           border: Border.all(
             color: selected
-                ? AppColors.primary.withValues(alpha: 0.4)
+                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.4)
                 : Colors.transparent,
           ),
         ),
@@ -1734,21 +1758,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _serverRow(_Server s, bool isActive) {
+    final scheme = Theme.of(context).colorScheme;
     final offline = s.status == _ServerStatus.offline;
     final nameColor =
         offline ? AppColors.onSurfaceVariant : AppColors.onSurface;
     const detailColor = AppColors.onSurfaceVariant;
     final content = Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
+      padding: EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: store.insights.serverPadding(AppSpacing.md)),
       decoration: BoxDecoration(
         color: isActive && !offline
-            ? AppColors.primaryContainer.withValues(alpha: 0.15)
+            ? scheme.primaryContainer.withValues(alpha: 0.15)
             : Colors.transparent,
         border: Border(
           left: BorderSide(
             width: 2,
-            color:
-                isActive && !offline ? AppColors.primary : Colors.transparent,
+            color: isActive && !offline ? scheme.primary : Colors.transparent,
           ),
         ),
       ),
@@ -1776,10 +1802,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                           if (s.favorite) ...[
                             const SizedBox(width: AppSpacing.xs),
-                            const Icon(
+                            Icon(
                               Icons.star,
                               size: 14,
-                              color: AppColors.primary,
+                              color: scheme.primary,
                             ),
                           ],
                         ],
@@ -1790,7 +1816,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ? tr(context, 'Downloading…', 'در حال دانلود…')
                                 : tr(
                                     context, 'Testing delay…', 'آزمایش تأخیر…'),
-                            style: AppText.monoSm(AppColors.primary))
+                            style: AppText.monoSm(scheme.primary))
                       else if (s.downloadLabel.isNotEmpty)
                         Text(s.downloadLabel,
                             style: AppText.monoSm(AppColors.tertiary)),

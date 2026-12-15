@@ -11,6 +11,7 @@ import '../../models/connection_state.dart';
 import '../../services/android_bridge.dart';
 import '../../services/android_update_service.dart';
 import '../../state/app_store.dart';
+import '../../widgets/guide_label.dart';
 
 import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
@@ -195,7 +196,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SectionHeading('Release channel'),
+                        const SectionHeading('Release channel',
+                            guide: SettingGuide.channel),
                         const SizedBox(height: AppSpacing.sm),
                         StitchCard(
                           child: Column(
@@ -242,6 +244,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                               const CardDivider(),
                               _switchRow(
                                 title: 'Auto-sync subscriptions',
+                                guide: SettingGuide.sync,
                                 subtitle:
                                     'Refresh server list and quota every 12 hours',
                                 value: _autoSync,
@@ -594,6 +597,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
   }
 
   Widget _switchRow({
+    SettingGuide? guide,
     required String title,
     required String subtitle,
     required bool value,
@@ -609,8 +613,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(localized(context, title),
-                    style: AppText.titleMd(AppColors.onSurface)),
+                GuideLabel(title,
+                    guide: guide, style: AppText.titleMd(AppColors.onSurface)),
                 Text(
                   localized(context, subtitle),
                   style: AppText.bodySm(AppColors.onSurfaceVariant),

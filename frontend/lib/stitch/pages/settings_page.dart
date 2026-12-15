@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../state.dart';
 import '../live_state.dart';
 import '../../widgets/sudo_setting.dart';
+import '../../widgets/guide_label.dart';
+import '../../widgets/appearance_editor.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 
@@ -144,6 +146,16 @@ class _SettingsPageState extends State<SettingsPage> {
                                             }
                                           },
                                         )),
+                                  if (widget.state case StitchLiveState live)
+                                    SettingRow(
+                                        title: 'Dashboard appearance',
+                                        subtitle:
+                                            'Accent color, connection button and server spacing',
+                                        trailing: PillButton(
+                                            label: 'Customize',
+                                            icon: Icons.palette_outlined,
+                                            onPressed: () => editAppearance(
+                                                context, live.store.insights))),
                                   SettingRow(
                                     title: 'Launch on system startup',
                                     subtitle:
@@ -234,6 +246,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 children: [
                                   SettingRow(
                                     title: 'Mixed SOCKS5 / HTTP port',
+                                    guide: SettingGuide.port,
                                     subtitle:
                                         'Local inbound port for system proxy & CLI tools',
                                     trailing: SizedBox(
@@ -265,6 +278,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   SettingRow(
                                     title: 'Allow LAN connections',
+                                    guide: SettingGuide.lan,
                                     subtitle:
                                         'Bind local inbound to 0.0.0.0 for devices on Wi-Fi',
                                     trailing: _sw(_allowLanNow, () {
@@ -275,6 +289,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   SettingRow(
                                     title: 'Real delay test URL',
+                                    guide: SettingGuide.delay,
                                     subtitle:
                                         'Requested through each server configuration',
                                     trailing: Flexible(
@@ -338,6 +353,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                   SettingRow(
                                     title: 'Auto-sync subscription',
+                                    guide: SettingGuide.sync,
                                     subtitle:
                                         'Refresh server list and quota every 24 hours',
                                     trailing: _sw(_autoSyncNow, () {
@@ -375,6 +391,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   if (widget.state.updateChannel != null)
                                     SettingRow(
                                       title: 'Update channel',
+                                      guide: SettingGuide.channel,
                                       subtitle:
                                           'Current version ${widget.state.updateCurrentVersion ?? '—'}',
                                       monoSubtitle: true,
@@ -434,6 +451,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 children: [
                                   SettingRow(
                                     title: 'Flush DNS cache',
+                                    guide: SettingGuide.flush,
                                     subtitle:
                                         'Reconnects the tunnel to clear resolver state (brief drop)',
                                     trailing: PillButton(

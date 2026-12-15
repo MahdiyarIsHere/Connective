@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import '../state/app_store.dart';
-import '../theme/connective_theme.dart';
 import 'server_order.dart';
 
 /// Incoming Android intents stay pending until the navigator is visible.
@@ -121,46 +120,27 @@ class _PreferencesState extends State<AppPreferences>
         final h = widget.store.insights;
         if (!h.flag('lock')) locked = false;
         final mq = MediaQuery.of(context);
-        final theme = Theme.of(context);
-        final shade = theme.brightness == Brightness.dark ? 200 : 800;
-        final accent = {
-          'violet': Colors.deepPurple[shade],
-          'teal': Colors.teal[shade],
-          'orange': Colors.deepOrange[shade]
-        }[h.value('accent')];
-        return Theme(
-            data: accent == null
-                ? theme
-                : theme.copyWith(
-                    colorScheme: theme.colorScheme.copyWith(primary: accent),
-                    extensions: [
-                        ConnectiveTheme.of(context).copyWith(
-                            accent: accent,
-                            accentTint: accent.withValues(alpha: .15),
-                            accentBorder: accent.withValues(alpha: .45),
-                            chartDown: accent)
-                      ]),
-            child: MediaQuery(
-                data: mq.copyWith(
-                    disableAnimations:
-                        mq.disableAnimations || h.flag('reduceMotion')),
-                child: Stack(fit: StackFit.expand, children: [
-                  ExcludeFocus(
-                      excluding: locked,
-                      child: TickerMode(
-                          enabled: !locked,
-                          child: Offstage(
-                              offstage: locked,
-                              child: AppLockScope(
-                                  locked: locked, child: widget.child)))),
-                  if (locked)
-                    Material(
-                        child: Center(
-                            child: FilledButton.icon(
-                                onPressed: unlock,
-                                icon: const Icon(Icons.fingerprint),
-                                label: Text(tr(context, 'Unlock Connective',
-                                    'باز کردن کانکتیو'))))),
-                ])));
+        return MediaQuery(
+            data: mq.copyWith(
+                disableAnimations:
+                    mq.disableAnimations || h.flag('reduceMotion')),
+            child: Stack(fit: StackFit.expand, children: [
+              ExcludeFocus(
+                  excluding: locked,
+                  child: TickerMode(
+                      enabled: !locked,
+                      child: Offstage(
+                          offstage: locked,
+                          child: AppLockScope(
+                              locked: locked, child: widget.child)))),
+              if (locked)
+                Material(
+                    child: Center(
+                        child: FilledButton.icon(
+                            onPressed: unlock,
+                            icon: const Icon(Icons.fingerprint),
+                            label: Text(tr(context, 'Unlock Connective',
+                                'باز کردن کانکتیو'))))),
+            ]));
       });
 }

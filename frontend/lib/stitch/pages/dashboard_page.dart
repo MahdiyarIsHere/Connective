@@ -8,6 +8,9 @@ import '../../l10n/labels.dart';
 import '../state.dart';
 import '../live_state.dart';
 import '../../widgets/server_order.dart';
+import '../../widgets/appearance_editor.dart';
+import '../../theme/app_accent.dart';
+import '../widgets/layout_toolbar.dart';
 import '../../pages/tools_page.dart';
 import '../theme.dart';
 import '../widgets/bento.dart';
@@ -179,6 +182,10 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _dialPressed = false;
 
   ConnectiveState get s => widget.state;
+  String get _dialStyle => switch (s) {
+        StitchLiveState live => live.store.insights.dial,
+        _ => 'robot',
+      };
 
   @override
   void initState() {
@@ -400,6 +407,21 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (s case StitchLiveState live) {
+      return ListenableBuilder(
+          listenable: live.store.insights,
+          builder: (context, _) => _dashboard(context));
+    }
+    return _dashboard(context);
+  }
+
+  Widget _dashboard(BuildContext context) {
+    if (_dialStyle != 'robot' || MediaQuery.disableAnimationsOf(context)) {
+      // An appearance change can stop a roaming animation mid-flight.
+      _dialHidden = _toolboxOpen = _sweat = false;
+      _lidDeg = 0;
+      _dialBubble = null;
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -423,6 +445,13 @@ class _DashboardPageState extends State<DashboardPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _notices(),
+                        if (_bento.customizing)
+                          LayoutToolbar(_bento,
+                              onAppearance: switch (s) {
+                                StitchLiveState live => () => editAppearance(
+                                    context, live.store.insights),
+                                _ => null,
+                              }),
                         BentoGrid(
                           controller: _bento,
                           builders: {
@@ -439,9 +468,7 @@ class _DashboardPageState extends State<DashboardPage> {
             },
           ),
         ),
-        if (!MediaQuery.disableAnimationsOf(context) &&
-            !(s is StitchLiveState &&
-                (s as StitchLiveState).store.insights.flag('hideRobot')))
+        if (!MediaQuery.disableAnimationsOf(context) && _dialStyle == 'robot')
           Positioned.fill(
             child: RoamingRobotOverlay(
               key: _roamingKey,
@@ -579,7 +606,7 @@ class _DashboardPageState extends State<DashboardPage> {
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             child: Tooltip(
-              message: 'Show panel',
+              message: localized(context, 'Show panel'),
               child: Container(
                 padding: const EdgeInsets.symmetric(
                     horizontal: C.sm, vertical: C.xs),
@@ -775,6 +802,11 @@ class _DashboardPageState extends State<DashboardPage> {
       RobotMode.disconnected => RobotPose.disconnected
     };
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final dialAccent = switch (s) {
+      StitchLiveState live =>
+        AppAccent.fromKey(live.store.insights.value('accent')).dark,
+      _ => AppAccent.blue.dark,
+    };
     final ink = dark ? const Color(0xff202f45) : const Color(0xff192e4c);
     final button = Semantics(
         button: true,
@@ -827,7 +859,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                 ? Colors.white
                                 : connected
                                     ? const Color(0xff68dfbb)
-                                    : const Color(0xff80b7ff))),
+                                    : dialAccent)),
                     child: Stack(
                         clipBehavior: Clip.none,
                         alignment: Alignment.center,
@@ -844,28 +876,33 @@ class _DashboardPageState extends State<DashboardPage> {
                             child:
                                 DialFeedback(busy: busy, connected: connected),
                           ),
-                          Positioned.fill(
-                              child: FractionallySizedBox(
-                                  widthFactor: .74,
-                                  heightFactor: .74,
-                                  alignment: const Alignment(0, -.58),
-                                  child: Visibility(
-                                      visible: !_dialHidden &&
-                                          !(s is StitchLiveState &&
-                                              (s as StitchLiveState)
-                                                  .store
-                                                  .insights
-                                                  .flag('hideRobot')),
-                                      maintainState: true,
-                                      child: ConnectionRobot(
-                                          key: _robotKey,
-                                          pose: pose,
-                                          pressed: _dialPressed,
-                                          hovered: _dialHovered || _dialFocus,
-                                          pointer: _pointer,
-                                          events: s.bentoEvent,
-                                          sweat:
-                                              _sweat || s.errorText != null)))),
+                          if (_dialStyle != 'robot')
+                            Align(
+                                alignment: const Alignment(0, -.3),
+                                child: FractionallySizedBox(
+                                    widthFactor: .4,
+                                    heightFactor: .4,
+                                    child: FittedBox(
+                                        child: Icon(dialIcon(_dialStyle),
+                                            color: dialAccent))))
+                          else
+                            Positioned.fill(
+                                child: FractionallySizedBox(
+                                    widthFactor: .74,
+                                    heightFactor: .74,
+                                    alignment: const Alignment(0, -.58),
+                                    child: Visibility(
+                                        visible: !_dialHidden,
+                                        maintainState: true,
+                                        child: ConnectionRobot(
+                                            key: _robotKey,
+                                            pose: pose,
+                                            pressed: _dialPressed,
+                                            hovered: _dialHovered || _dialFocus,
+                                            pointer: _pointer,
+                                            events: s.bentoEvent,
+                                            sweat: _sweat ||
+                                                s.errorText != null)))),
                           Align(
                               alignment: const Alignment(0, .67),
                               child: FractionallySizedBox(
@@ -875,12 +912,14 @@ class _DashboardPageState extends State<DashboardPage> {
                                       child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            const Icon(
-                                                Icons
-                                                    .power_settings_new_rounded,
-                                                size: 15,
-                                                color: Colors.white),
-                                            const SizedBox(width: 5),
+                                            if (_dialStyle == 'robot') ...[
+                                              const Icon(
+                                                  Icons
+                                                      .power_settings_new_rounded,
+                                                  size: 15,
+                                                  color: Colors.white),
+                                              const SizedBox(width: 5)
+                                            ],
                                             Text(localized(context, action),
                                                 style: T.labelLg(
                                                     color: Colors.white))
@@ -1666,8 +1705,13 @@ class _DashboardPageState extends State<DashboardPage> {
               child: AnimatedContainer(
                 duration: _feedbackDuration(context),
                 curve: C.easeStateChange,
-                padding: const EdgeInsets.symmetric(
-                    horizontal: C.md, vertical: C.sm),
+                padding: EdgeInsets.symmetric(
+                    horizontal: C.md,
+                    vertical: switch (s) {
+                      StitchLiveState live =>
+                        live.store.insights.serverPadding(C.sm),
+                      _ => C.sm,
+                    }),
                 decoration: BoxDecoration(
                   color: selected
                       ? context.palette.accentTint
