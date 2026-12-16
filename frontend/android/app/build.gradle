@@ -9,7 +9,7 @@ plugins {
 // pubspec 6.0.4). versionCode stays an explicit per-release integer:
 // it must exceed every previously shipped code, which the pubspec
 // build number (+1) does not guarantee.
-def pubspecVersionName = "6.1.3"
+def pubspecVersionName = "6.1.4"
 try {
     def pubspecFile = file("${rootDir}/../pubspec.yaml")
     def matcher = pubspecFile.text =~ /(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9]+)?\s*$/
@@ -47,7 +47,7 @@ android {
         // (arm64 = 2000 + this, x86_64 = 4000 + this; pubspec build
         // number is ignored for splits). Bump this integer per
         // release so over-installs never hit version downgrades.
-        versionCode 15
+        versionCode 16
         // Real app identity (launcher label "Connective", logo icon).
         // The build is still the debuggable prototype build type; the
         // full build id is in the in-app Debug Logs header.
