@@ -257,7 +257,7 @@ jobs:
         if: github.ref_name == 'v6.1.5'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ba0636b426864769d29ed25df37e4e78966a29e3
+          ref: 7d28d013015c5a76a6d017ca26c880d7bd9d712a
           path: android-release
           persist-credentials: false
 
