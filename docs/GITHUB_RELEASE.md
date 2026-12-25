@@ -1,7 +1,7 @@
 # GitHub release record
 
-Repository: `git@github.com:calledLifelss/Connective.git`
-(`https://github.com/calledLifelss/Connective`)
+Repository: `git@github.com:MahdiyarIsHere/Connective.git`
+(`https://github.com/MahdiyarIsHere/Connective`)
 
 ## Versions
 

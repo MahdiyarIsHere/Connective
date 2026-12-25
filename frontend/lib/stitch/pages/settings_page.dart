@@ -367,7 +367,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                     title: 'Check for app updates',
                                     subtitle: widget.state.isLive
                                         ? widget.state.updateSubtitle
-                                        : 'Connective Desktop v6.1.4 (latest)',
+                                        : 'Connective Desktop v6.1.5 (latest)',
                                     monoSubtitle: true,
                                     trailing: AnimatedSize(
                                         alignment: Alignment.centerRight,

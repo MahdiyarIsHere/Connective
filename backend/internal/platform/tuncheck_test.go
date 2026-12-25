@@ -94,6 +94,27 @@ func TestOtherTunInterfacesFakeSysfs(t *testing.T) {
 	}
 }
 
+func TestOwnTunAbsentRequiresPositiveEvidence(t *testing.T) {
+	old := sysClassNetDir
+	defer func() { sysClassNetDir = old }()
+	sysClassNetDir = filepath.Join(t.TempDir(), "net")
+	if OwnTunAbsent() {
+		t.Fatal("unavailable sysfs treated as proof of removal")
+	}
+	if err := os.MkdirAll(filepath.Join(sysClassNetDir, "lo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if OwnTunAbsent() != IsLinux() {
+		t.Fatal("only Linux can skip elevation when the device is gone")
+	}
+	if err := os.Mkdir(filepath.Join(sysClassNetDir, OwnTunName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if OwnTunAbsent() {
+		t.Fatal("a link without operstate or tun_flags still exists")
+	}
+}
+
 func TestTunExistsUnixRequiresTunFlagsAndOperstate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("sysfs layout is Linux-specific")

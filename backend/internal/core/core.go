@@ -5,8 +5,9 @@
 package core
 
 import (
-	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -14,6 +15,10 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrStartupExit is returned only after the child has exited and both
+// output streams, including any final diagnostic, have been drained.
+var ErrStartupExit = errors.New("core exited during startup")
 
 // Status describes the supervised process.
 type Status string
@@ -113,6 +118,9 @@ func (m *Manager) StartContext(ctx context.Context) error {
 }
 
 func (m *Manager) startLocked(startCtx context.Context) error {
+	if err := startCtx.Err(); err != nil {
+		return fmt.Errorf("core start cancelled: %w", err)
+	}
 	m.mu.Lock()
 	if m.run != nil && m.status == StatusRunning {
 		m.mu.Unlock()
@@ -134,16 +142,13 @@ func (m *Manager) startLocked(startCtx context.Context) error {
 	if m.Config.HideWindow {
 		applyHideWindow(cmd)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return fmt.Errorf("core: %w", err)
+	// Let Wait join exec's copy goroutines. Calling Wait concurrently with
+	// reads from StderrPipe could close it before the last FATAL was read.
+	stdout, stderr := &logWriter{onLog: m.Config.OnLog}, &logWriter{onLog: m.Config.OnLog}
+	if m.Config.OnLog != nil {
+		cmd.Stdout, cmd.Stderr = stdout, stderr
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		cancel()
-		return fmt.Errorf("core: %w", err)
-	}
+	cmd.WaitDelay = time.Second // a descendant may inherit the pipes
 	if m.Config.Stdin != nil {
 		cmd.Stdin = m.Config.Stdin
 	}
@@ -153,6 +158,7 @@ func (m *Manager) startLocked(startCtx context.Context) error {
 	}
 	var release func()
 	if m.Config.DirectCore {
+		var err error
 		release, err = superviseDirectChild(cmd.Process)
 		if err != nil {
 			cancel()
@@ -168,12 +174,12 @@ func (m *Manager) startLocked(startCtx context.Context) error {
 	m.status = StatusRunning
 	m.mu.Unlock()
 
-	go drainLogs(stdout, m.Config.OnLog)
-	go drainLogs(stderr, m.Config.OnLog)
 	go func() {
 		// Capture this generation's run struct: a stale generation's
 		// waiter must not mutate the current generation's status.
 		run.err = cmd.Wait()
+		stdout.flush()
+		stderr.flush()
 		if release != nil {
 			release()
 		}
@@ -199,14 +205,14 @@ func (m *Manager) startLocked(startCtx context.Context) error {
 		select {
 		case <-run.exited:
 			m.killLocked(run)
-			return fmt.Errorf("core exited during startup: %v", run.err)
+			return fmt.Errorf("%w: %v", ErrStartupExit, run.err)
 		default:
 		}
 		if m.Config.Ready == nil || m.Config.Ready() {
 			select {
 			case <-run.exited:
 				m.killLocked(run)
-				return fmt.Errorf("core exited during startup: %v", run.err)
+				return fmt.Errorf("%w: %v", ErrStartupExit, run.err)
 			default:
 			}
 			return nil
@@ -340,31 +346,30 @@ func (m *Manager) killLocked(run *coreRun) {
 // forever (one scanner-flagged startup wedge).
 const maxLogLine = 256 << 10
 
-func drainLogs(r io.Reader, onLog func(string)) {
-	if onLog == nil {
-		io.Copy(io.Discard, r)
-		return
+type logWriter struct {
+	onLog func(string)
+	buf   []byte
+}
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		chunk := p[:min(len(p), maxLogLine-len(w.buf))]
+		if i := bytes.IndexByte(chunk, '\n'); i >= 0 {
+			chunk = chunk[:i+1]
+		}
+		w.buf = append(w.buf, chunk...)
+		p = p[len(chunk):]
+		if len(w.buf) == maxLogLine || chunk[len(chunk)-1] == '\n' {
+			w.flush()
+		}
 	}
-	br := bufio.NewReaderSize(r, 32*1024)
-	var buf []byte
-	for {
-		frag, err := br.ReadSlice('\n')
-		if len(frag) > 0 {
-			buf = append(buf, frag...)
-			if len(buf) >= maxLogLine {
-				onLog(strings.TrimRight(string(buf), "\r\n"))
-				buf = buf[:0]
-			}
-		}
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		if len(buf) > 0 {
-			onLog(strings.TrimRight(string(buf), "\r\n"))
-			buf = buf[:0]
-		}
-		if err != nil {
-			return
-		}
+	return n, nil
+}
+
+func (w *logWriter) flush() {
+	if len(w.buf) != 0 {
+		w.onLog(strings.TrimRight(string(w.buf), "\r\n"))
+		w.buf = w.buf[:0]
 	}
 }

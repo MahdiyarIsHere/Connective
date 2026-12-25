@@ -24,8 +24,8 @@ AppName={#MyAppName}
 AppVersion={#AppVersion}
 AppVerName={#MyAppName} {#AppVersion}
 AppPublisher=Connective
-AppPublisherURL=https://github.com/calledLifelss/Connective
-AppSupportURL=https://github.com/calledLifelss/Connective/issues
+AppPublisherURL=https://github.com/MahdiyarIsHere/Connective
+AppSupportURL=https://github.com/MahdiyarIsHere/Connective/issues
 ; AF_UNIX sockets need Win10 1803+; wintun needs 1809+. Refuse older
 ; systems at install time instead of failing mysteriously at runtime.
 MinVersion=10.0.17763

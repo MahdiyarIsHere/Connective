@@ -40,7 +40,7 @@ func updateProviderFromEnv() update.ReleaseProvider {
 	if rest, ok := strings.CutPrefix(spec, "file:"); ok && rest != "" {
 		return update.DirProvider{Dir: rest}
 	}
-	return update.GitHubProvider{Owner: "calledLifelss", Repo: "Connective"}
+	return update.GitHubProvider{Owner: "MahdiyarIsHere", Repo: "Connective"}
 }
 
 // trustedKeysFromEnv loads {key_id: hexpub} trust roots. A dev/test

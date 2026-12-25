@@ -5,7 +5,7 @@ compare server speeds and choose which apps and domains use the VPN.
 
 ## Download and install
 
-Open the [latest release](https://github.com/calledLifelss/Connective/releases/latest)
+Open the [latest release](https://github.com/MahdiyarIsHere/Connective/releases/latest)
 and find the file for your device under **Assets**.
 
 | Platform | What to install |

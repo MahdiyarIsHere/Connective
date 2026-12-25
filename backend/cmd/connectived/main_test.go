@@ -535,17 +535,18 @@ func TestReconcileApplied(t *testing.T) {
 	d.settings.HelperPath = filepath.Join(t.TempDir(), "no-such-helper")
 	// No marker: nothing happens, no error.
 	d.reconcileApplied()
-	// Marker for both, but no helper on PATH: cleanup fails, marker stays.
+	// The kill switch still requires the helper. A vanished Linux TUN
+	// can be reconciled independently even with no helper on PATH.
 	d.setApplied(true, true)
-	d.reconcileApplied() // helperPath fails -> flags kept
+	d.reconcileApplied()
 	if _, err := os.Stat(d.appliedPath()); err != nil {
 		t.Fatalf("marker must survive a failed cleanup: %v", err)
 	}
 	d.mu.Lock()
 	kill, tun := d.appliedKill, d.appliedTun
 	d.mu.Unlock()
-	if !kill || !tun {
-		t.Fatalf("flags must be adopted from the marker: kill=%v tun=%v", kill, tun)
+	if !kill || tun != !platform.OwnTunAbsent() {
+		t.Fatalf("incorrect pending cleanup: kill=%v tun=%v", kill, tun)
 	}
 }
 

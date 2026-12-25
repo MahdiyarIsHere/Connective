@@ -1,5 +1,5 @@
 Name:           connective
-Version:        6.1.4
+Version:        6.1.5
 # treever is the versions/<treever> directory + the version %post
 # compares against: release.yml templates it (and Release:) per tag
 # so a prerelease (6.0.5-beta.1) gets its OWN tree and NEVRA
@@ -9,7 +9,7 @@ Version:        6.1.4
 Release:        1%{?dist}
 Summary:        Modern desktop VPN client (Flutter + Go + sing-box)
 License:        Apache-2.0 AND GPL-3.0-only
-URL:            https://github.com/calledLifelss/Connective
+URL:            https://github.com/MahdiyarIsHere/Connective
 Source0:        %{name}-%{version}.tar.gz
 
 BuildArch:      x86_64

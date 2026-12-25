@@ -93,7 +93,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? _dismissedUpdate;
   Timer? _toastTimer;
   int _toastSeq = 0;
-  String _versionLabel = 'v6.1.4';
+  String _versionLabel = 'v6.1.5';
 
   final ValueNotifier<Offset?> _pointer = ValueNotifier<Offset?>(null);
   final ScrollController _serverScroll = ScrollController();

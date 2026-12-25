@@ -48,7 +48,7 @@ class AndroidUpdateService extends ChangeNotifier {
   final http.Client _client;
   final bool _ownsClient;
 
-  static const _owner = 'calledLifelss';
+  static const _owner = 'MahdiyarIsHere';
   static const _repo = 'Connective';
   static const _kChannel = 'android_update_channel';
   static const _kLastCheck = 'android_update_lastcheck_ms';

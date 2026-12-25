@@ -112,6 +112,16 @@ jobs:
         working-directory: frontend
         run: flutter build linux --release
 
+      - name: check headless version queries
+        run: |
+          export HOME="$(mktemp -d)"
+          export CONNECTIVE_DATA_DIR="$HOME/profile"
+          unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+          VER="${GITHUB_REF_NAME#v}"
+          test "$(timeout 5 frontend/build/linux/x64/release/bundle/connective --version)" = "Connective $VER"
+          test "$(timeout 5 /tmp/dist/connectived --version)" = "connectived $VER"
+          test ! -e "$CONNECTIVE_DATA_DIR"
+
       - name: assemble bundle + rpm
         run: |
           VER="${GITHUB_REF_NAME#v}"
@@ -221,7 +231,7 @@ jobs:
           fi
           (cd backend && go run ./cmd/update-tool manifest --version "$VER" \
             --channel "$CH" --platform linux --arch x86_64 --min-version 0.2.0 \
-            --asset-base "https://github.com/calledLifelss/Connective/releases/download/${GITHUB_REF_NAME}" \
+            --asset-base "https://github.com/MahdiyarIsHere/Connective/releases/download/${GITHUB_REF_NAME}" \
             --out /tmp/upd/update-manifest.json "${NOTES[@]}" "${ARTS[@]}")
           (cd backend && go run ./cmd/update-tool sign \
             --manifest /tmp/upd/update-manifest.json \
@@ -244,17 +254,26 @@ jobs:
           # Key shredding happens in the EXIT trap above (all paths).
 
       - name: fetch signed Android packages
-        if: github.ref_name == 'v6.1.4'
+        if: github.ref_name == 'v6.1.5'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: 70a58be06ad0012c753a299a6411a00929e58412
+          ref: ba0636b426864769d29ed25df37e4e78966a29e3
           path: android-release
           persist-credentials: false
 
-      - name: verify Android packages against tagged checksums
-        if: github.ref_name == 'v6.1.4'
+      - name: verify Android checksums and release libraries
+        if: github.ref_name == 'v6.1.5'
         working-directory: android-release
-        run: sha256sum --strict --check "../packaging/android/$GITHUB_REF_NAME.sha256"
+        run: |
+          sha256sum --strict --check "../packaging/android/$GITHUB_REF_NAME.sha256"
+          # An incomplete incremental Flutter build can produce signed APKs
+          # with the engine present but the Dart AOT library missing.
+          for abi in arm64-v8a x86_64; do
+            for variant in "$abi" universal; do
+              apk="Connective-${GITHUB_REF_NAME#v}-android-$variant.apk"
+              unzip -tq "$apk" "lib/$abi/"{libapp,libflutter,libgojni}.so
+            done
+          done
 
       - name: publish release
         env:
@@ -268,7 +287,7 @@ jobs:
           lines = ['Connective %s (%s channel)' % (man['version'], man['channel']), '']
           lines += ['- ' + n for n in man.get('release_notes', [])] or ['- Maintenance release.']
           lines += ['', '## Installation', '', '- Windows x64 — run the setup EXE.', '- Linux x86_64 — install the RPM.', '- Existing desktop installations can update in Settings → Updates. The full ZIPs contain the complete desktop update packages.']
-          if man['version'] == '6.1.4':
+          if man['version'] == '6.1.5':
               lines += ['- Android 8.0+ — choose arm64-v8a for most phones or x86_64 for Intel and AMD devices. The universal APK includes both 64-bit architectures. For upgrades, use the same variant you installed previously.']
           print('\n'.join(lines))")"
           # Idempotent: re-runs upload over the existing release instead
@@ -284,7 +303,7 @@ jobs:
           FILES=( ~/rpmbuild/RPMS/x86_64/*.rpm
             /tmp/upd/update-manifest.json /tmp/upd/update-manifest.json.sig
             /tmp/upd/full-*.zip )
-          if [ "$GITHUB_REF_NAME" = v6.1.4 ]; then
+          if [ "$GITHUB_REF_NAME" = v6.1.5 ]; then
             FILES+=( android-release/Connective-"${GITHUB_REF_NAME#v}"-android-{arm64-v8a,x86_64,universal}.apk )
           fi
           for d in /tmp/upd/delta-*.zip; do

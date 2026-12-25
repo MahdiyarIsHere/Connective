@@ -514,7 +514,7 @@ jobs:
             Push-Location backend
             go run ./cmd/update-tool manifest --version "${{ env.VER }}" --channel $ch `
               --platform windows --arch x86_64 --min-version 0.2.0 `
-              --asset-base "https://github.com/calledLifelss/Connective/releases/download/${{ github.ref_name }}" `
+              --asset-base "https://github.com/MahdiyarIsHere/Connective/releases/download/${{ github.ref_name }}" `
               --out C:\upd\update-manifest-windows.json @notesArgs @arts
             if ($LASTEXITCODE -ne 0) { throw 'manifest generation failed' }
             go run ./cmd/update-tool sign --manifest C:\upd\update-manifest-windows.json `
@@ -600,7 +600,7 @@ jobs:
           # previous try/catch loop broke on iteration 1 regardless.
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           $expected = @("full-$ver.zip", 'update-manifest.json', 'update-manifest.json.sig')
-          if ($ver -eq '6.1.4') {
+          if ($ver -eq '6.1.5') {
             foreach ($abi in 'arm64-v8a', 'x86_64', 'universal') {
               $expected += "Connective-$ver-android-$abi.apk"
             }
@@ -643,7 +643,7 @@ jobs:
             "update-manifest-windows.json",
             "update-manifest-windows.json.sig"
           )
-          if ($ver -eq '6.1.4') {
+          if ($ver -eq '6.1.5') {
             foreach ($abi in 'arm64-v8a', 'x86_64', 'universal') {
               $required += "Connective-$ver-android-$abi.apk"
             }

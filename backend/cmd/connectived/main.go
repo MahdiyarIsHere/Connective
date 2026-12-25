@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -65,11 +66,12 @@ type Daemon struct {
 	// logFile persists INFO+ entries across daemon restarts; seeded
 	// into the ring at boot and appended via the log sink (see
 	// log_persist.go). May be nil in tests.
-	logFile *daemonLogFile
-	store   *persistence.Store
-	sudo    *sudoPreference
-	dataDir string
-	machine *connection.Machine
+	logFile  *daemonLogFile
+	coreLogs coreLogWindow
+	store    *persistence.Store
+	sudo     *sudoPreference
+	dataDir  string
+	machine  *connection.Machine
 
 	mu         sync.Mutex
 	settings   settings.Settings
@@ -95,6 +97,7 @@ type Daemon struct {
 	// holds for its whole duration).
 	connCancelMu sync.Mutex
 	connCancel   context.CancelFunc
+	closing      bool // guarded by connCancelMu; reject late or queued connects
 	coreMgr      *core.Manager
 	// lastCorePid is the most recently stopped core's PID (connMu-held
 	// paths only): disconnect verifies it is really gone instead of
@@ -147,6 +150,10 @@ type Daemon struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("connectived", update.CurrentVersion)
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "connectived:", err)
 		os.Exit(1)
@@ -411,21 +418,6 @@ func (d *Daemon) wireLogSink() {
 	})
 }
 
-// logCoreLine routes one supervised-core output line into the daemon
-// log at its own severity: sing-box ERROR/FATAL lines surface as daemon
-// errors, WARN as warnings, and everything else (INFO per-connection
-// noise) as DEBUG so it can never evict or drown real daemon events.
-func (d *Daemon) logCoreLine(line string) {
-	switch coreLineLevel(line) {
-	case logging.ERROR:
-		d.log.Error("core: %s", line)
-	case logging.WARN:
-		d.log.Warn("core: %s", line)
-	default:
-		d.log.Debug("core: %s", line)
-	}
-}
-
 func coreLineLevel(line string) logging.Level {
 	upper := strings.ToUpper(line)
 	if strings.Contains(upper, "ERROR") || strings.Contains(upper, "FATAL") {
@@ -439,6 +431,7 @@ func coreLineLevel(line string) logging.Level {
 
 // requestShutdown closes the shutdown channel exactly once.
 func (d *Daemon) requestShutdown() {
+	d.beginShutdown()
 	d.shutdownOnce.Do(func() {
 		if d.shutdownCh == nil {
 			d.shutdownCh = make(chan struct{})
@@ -452,13 +445,19 @@ func (d *Daemon) requestShutdown() {
 // nftables and DNS state. It is idempotent and safe to call from any
 // state (disconnected, connecting, connected, error).
 func (d *Daemon) shutdownTunnel() {
+	d.beginShutdown()
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
+	d.cancelTests()
 	d.stopMonitors()
 	d.stopCore()
-	_ = d.cleanupApplied()
-	_ = d.restoreSysProxy()
+	err := errors.Join(d.cleanupApplied(), d.restoreSysProxy())
 	d.removeCoreConfig()
+	if incomplete := d.disconnectIncompleteErr(err); incomplete != nil {
+		d.log.Error("shutdown cleanup incomplete: %v", incomplete)
+		_ = d.machine.Transition(connection.StError, incomplete.Error())
+		return
+	}
 	if d.machine.State() != connection.StDisconnected {
 		d.machine.Reset("shutdown")
 	}
@@ -605,6 +604,11 @@ var errPathDown = errors.New("outbound path is not working")
 func (d *Daemon) Connect(serverID string) error {
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
+	ctx, done := d.beginConnect()
+	defer done()
+	if ctx.Err() != nil {
+		return errors.New("daemon shutting down")
+	}
 	if d.machine.Connected() {
 		return fmt.Errorf("already connected")
 	}
@@ -617,23 +621,42 @@ func (d *Daemon) Connect(serverID string) error {
 			return err
 		}
 	}
-	err := d.connectLocked(serverID, "user")
-	if err != nil {
-		// Persist the reason: the IPC error reaches the UI
-		// transiently, but the Logs tab reads this ring buffer —
-		// a silent disconnect with no logged cause is
-		// undiagnosable for the user (and support).
-		d.log.Error("connect failed: %v", err)
+	if err := d.connectLocked(ctx, serverID, "user"); err != nil {
+		return d.failConnect(ctx, err, false)
 	}
-	if err != nil && d.machine.State() == connection.StError {
-		// The error is returned to the caller; the machine must not be
-		// left wedged in "error" after a failed user connect.
-		d.stopCore()
-		cleanupErr := d.cleanupApplied()
-		d.removeCoreConfig()
-		if incomplete := d.disconnectIncompleteErr(cleanupErr); incomplete != nil {
-			return errors.Join(err, incomplete)
+	return nil
+}
+
+// Both initial connect and network recovery own connMu. Unwind exactly once
+// here, so an intentional cancellation never emits a transient error event
+// (the UI counts those against the server's reliability).
+func (d *Daemon) failConnect(ctx context.Context, err error, reconnect bool) error {
+	cancelled := ctx.Err() == context.Canceled && errors.Is(err, context.Canceled)
+	if !cancelled {
+		if reconnect {
+			d.log.Error("network reconnect failed: %v", err)
+		} else {
+			d.log.Error("connect failed: %v", err)
 		}
+	}
+	if d.machine.State() == connection.StDisconnected {
+		return err // rejected request, no session was started
+	}
+	d.stopCore()
+	cleanupErr := errors.Join(d.cleanupApplied(), d.restoreSysProxy())
+	d.removeCoreConfig()
+	if incomplete := d.disconnectIncompleteErr(cleanupErr); incomplete != nil {
+		d.log.Error("connect cleanup incomplete: %v", incomplete)
+		_ = d.machine.Transition(connection.StError, incomplete.Error())
+		return errors.Join(err, incomplete)
+	}
+	if cancelled {
+		d.log.Info("connection attempt cancelled")
+		d.machine.Reset("connect cancelled")
+		return context.Canceled
+	}
+	_ = d.machine.Transition(connection.StError, err.Error())
+	if !reconnect {
 		d.machine.Reset("connect failed")
 	}
 	return err
@@ -645,7 +668,7 @@ func (d *Daemon) Connect(serverID string) error {
 // for Disconnect to interrupt except waiting out connMu.
 const connectBudget = 3 * time.Minute
 
-func (d *Daemon) connectLocked(serverID, reason string) error {
+func (d *Daemon) connectLocked(ctx context.Context, serverID, reason string) error {
 	d.cancelTests()
 	// Resolve the one manual target BEFORE touching the state
 	// machine: an explicit id wins, "" means the stored selection,
@@ -684,24 +707,16 @@ func (d *Daemon) connectLocked(serverID, reason string) error {
 			d.log.Warn("%s", platform.ForeignTunWarning(others))
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
-	d.setConnCancel(cancel)
-	defer func() {
-		d.setConnCancel(nil)
-		cancel()
-	}()
 	_ = d.machine.Transition(connection.StSelecting, reason)
 	_ = d.machine.Transition(connection.StConnecting, manual.DisplayName())
 	d.machine.SetServer(manual.ID)
 
 	cfgBytes, clashSecret, err := d.renderConfig(ctx, manual, st)
 	if err != nil {
-		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
 	}
 	cfgPath := filepath.Join(d.dataDir, "core.json")
 	if err := writeSecretFile(cfgPath, cfgBytes); err != nil {
-		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
 	}
 	if h, err := dns.ResolverSnapshot(); err == nil {
@@ -733,7 +748,7 @@ func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st se
 	if mode == configgen.ModeIranDirect {
 		ruleSetDir = rulesets.Dir(d.dataDir)
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		if err := rulesets.Ensure(ctx, ruleSetDir, rulesets.IranSources); err != nil {
+		if err := rulesets.Ensure(ctx, ruleSetDir, rulesets.IranSources); err != nil && ctx.Err() != context.Canceled {
 			d.log.Warn("iran rule-set seeds: %v", err)
 		}
 		cancel()
@@ -824,7 +839,7 @@ func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st 
 			// foreign listener on the port accepts TCP just as
 			// happily and previously produced a false "ready" even
 			// when the new sing-box had already died.
-			req, err := http.NewRequest(http.MethodGet,
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 				fmt.Sprintf("http://127.0.0.1:%d/version", st.ClashAPIPort), nil)
 			if err != nil {
 				return false
@@ -840,15 +855,16 @@ func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st 
 			resp.Body.Close()
 			return resp.StatusCode == http.StatusOK
 		}
-		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.MixedPort), 300*time.Millisecond)
+		dialer := net.Dialer{Timeout: 300 * time.Millisecond}
+		c, err := dialer.DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", st.MixedPort))
 		if err != nil {
 			return false
 		}
 		c.Close()
 		return true
 	}
-	var mgr *core.Manager
-	if st.TunEnabled || st.KillSwitch {
+	elevated := st.TunEnabled || st.KillSwitch
+	if elevated {
 		if _, err := d.helperPath(); err != nil {
 			return nil, 0, err
 		}
@@ -860,42 +876,83 @@ func (d *Daemon) startCore(ctx context.Context, cfgPath, clashSecret string, st 
 		if err := platform.TrustedBinary(sb); err != nil {
 			return nil, 0, fmt.Errorf("untrusted core binary: %w", err)
 		}
+	}
+	mgr, err := d.startWithRouteRetry(ctx, st.TunEnabled, func() (*core.Manager, error) {
+		if !elevated {
+			return core.New(core.Config{
+				Binary: sb, Args: []string{"run", "-c", cfgPath},
+				DirectCore:     true,
+				StartupTimeout: 20 * time.Second, ShutdownTimeout: 5 * time.Second,
+				Ready: ready, HideWindow: platform.IsWindows(),
+			}), nil
+		}
+		// Rebuild the command for each attempt: sudo input is single use.
 		bin, args, stdin, via, err := d.elevatedCoreCommand(sb, cfgPath)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		d.log.Info("starting core %s for TUN", via)
-		mgr = core.New(core.Config{
+		return core.New(core.Config{
 			Binary: bin, Args: args,
 			StartupTimeout: 90 * time.Second, ShutdownTimeout: 5 * time.Second,
 			Ready: ready, Stdin: stdin,
-			// Windows: the PowerShell UAC wrapper + helper + core
-			// chain must not flash console windows on the desktop.
 			HideWindow: platform.IsWindows(),
-			OnLog:      func(l string) { d.logCoreLine(l) },
-		})
-	} else {
-		mgr = core.New(core.Config{
-			Binary: sb, Args: []string{"run", "-c", cfgPath},
-			DirectCore:     true,
-			StartupTimeout: 20 * time.Second, ShutdownTimeout: 5 * time.Second,
-			Ready: ready, OnLog: func(l string) { d.logCoreLine(l) },
-			// Proxy-only mode spawns the core directly (no helper):
-			// without this its console window sits on the desktop
-			// for the whole session (observed live in the guest VM).
-			HideWindow: platform.IsWindows(),
-		})
-	}
-	if err := mgr.StartContext(ctx); err != nil {
+		}), nil
+	})
+	if err != nil {
 		// Cancellation may have stopped the wrapper while an elevated
 		// core was still starting. Keep it reachable for cleanup.
-		if platform.IsWindows() && (st.TunEnabled || st.KillSwitch) {
+		if elevated {
 			d.lastCorePid = d.corePidFromPidfile()
 			d.lastCorePidStart = platform.ProcessStartTime(d.lastCorePid)
 		}
 		return nil, 0, err
 	}
 	return mgr, st.ClashAPIPort, nil
+}
+
+// Retry only a confirmed transient Linux route insertion failure. The
+// same rendered config and pre-armed firewall stay in place. No retry for
+// authorization, invalid configs, provider failures or generic exit codes.
+func (d *Daemon) startWithRouteRetry(ctx context.Context, tun bool, build func() (*core.Manager, error)) (*core.Manager, error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		mgr, err := build()
+		if err != nil {
+			return nil, err
+		}
+		var routeFailure atomic.Bool
+		mgr.Config.OnLog = func(line string) {
+			if tun && platform.IsLinux() && strings.Contains(line, "FATAL") && tunRouteFailure.MatchString(stripCoreColor(line)) {
+				routeFailure.Store(true)
+			}
+			d.logCoreLine(line)
+		}
+		err = mgr.StartContext(ctx)
+		if err == nil {
+			return mgr, nil
+		}
+		if !errors.Is(err, core.ErrStartupExit) || !routeFailure.Load() {
+			return nil, err
+		}
+		if attempt != 0 {
+			return nil, fmt.Errorf("TUN route setup failed after retry (no route to host): %w", err)
+		}
+		d.log.Warn("TUN route unavailable during startup; retrying once on the same server")
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+		// The supervised child may have been a wrapper. Refuse a second
+		// launch if the real core or its interface might still be around.
+		if pid := d.corePidFromPidfile(); (pid > 0 && processGone(pid) != nil) || !platform.OwnTunAbsent() {
+			return nil, fmt.Errorf("previous TUN not confirmed gone; skipping retry: %w", err)
+		}
+		d.flushCoreLogs()
+	}
 }
 
 func (d *Daemon) verifyTUN(ctx context.Context) error {
@@ -961,6 +1018,9 @@ func processGone(pid int) error {
 }
 
 func (d *Daemon) stopCore() {
+	d.coreLogs.stopping.Store(true)
+	defer d.coreLogs.stopping.Store(false)
+	defer d.flushCoreLogs()
 	if d.coreMgr != nil {
 		// The supervised PID may be a PowerShell wrapper. Capture the
 		// actual core's identity before stopping either process.
@@ -1069,15 +1129,33 @@ func (d *Daemon) ensureCoreGone() {
 	}
 }
 
-// Disconnect tears everything down and restores system state.
-// setConnCancel records (or clears, with nil) the in-flight connect's
-// cancel func so Disconnect can abort it instead of queueing behind
-// connMu for the whole bring-up (previously up to several minutes of
-// "disconnecting" with no effect while connect was still running).
-func (d *Daemon) setConnCancel(cancel context.CancelFunc) {
+// Register while holding connMu. Shutdown and Disconnect cancel BEFORE
+// waiting on connMu, including when the attempt is verifying the path.
+func (d *Daemon) beginConnect() (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
 	d.connCancelMu.Lock()
-	d.connCancel = cancel
+	if d.closing {
+		cancel()
+	} else {
+		d.connCancel = cancel
+	}
 	d.connCancelMu.Unlock()
+	return ctx, func() {
+		d.connCancelMu.Lock()
+		d.connCancel = nil
+		d.connCancelMu.Unlock()
+		cancel()
+	}
+}
+
+func (d *Daemon) beginShutdown() {
+	d.connCancelMu.Lock()
+	d.closing = true
+	cancel := d.connCancel
+	d.connCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (d *Daemon) Disconnect(reason string) error {
@@ -1335,14 +1413,25 @@ func (d *Daemon) cleanupApplied() error {
 		}
 	}
 	if tun {
-		if err := d.runHelper("tun-cleanup", "--if", "connective0"); err != nil {
+		if err := d.cleanupTun(); err != nil {
 			d.log.Error("TUN cleanup: %v", err)
 			errs = append(errs, fmt.Errorf("TUN cleanup: %w", err))
-		} else {
-			d.clearApplied(false, true)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Linux normally destroys the non-persistent TUN when the core exits.
+// Avoid an authorization prompt for a no-op, especially during logout.
+func (d *Daemon) cleanupTun() error {
+	if !platform.OwnTunAbsent() {
+		err := d.runHelper("tun-cleanup", "--if", platform.OwnTunName)
+		if err != nil && !platform.OwnTunAbsent() {
+			return err
+		}
+	}
+	d.clearApplied(false, true)
+	return nil
 }
 
 // bringUp starts the core for an already-written config and enforces the
@@ -1365,7 +1454,6 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		// still using until the new apply lands.
 		ksAllows = d.resolveKillAllows(ctx, append([]*servers.Server{pick}, d.lastTargets...))
 		if err := ctx.Err(); err != nil {
-			_ = d.machine.Transition(connection.StError, err.Error())
 			return err
 		}
 		// Apply BEFORE the core starts: between TUN-up and a
@@ -1378,28 +1466,19 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		// stays blocked), so keeping it in force has no gap.
 		d.setApplied(true, false)
 		if err := d.applyKillSwitch(ksAllows); err != nil {
-			_ = d.cleanupApplied()
-			_ = d.machine.Transition(connection.StError, err.Error())
 			return fmt.Errorf("kill switch: %w", err)
 		}
 	}
 	_ = d.machine.Transition(connection.StStartingCore, pick.DisplayName())
 	mgr, clashPort, err := d.startCore(ctx, cfgPath, clashSecret, st)
 	if err != nil {
-		_ = d.machine.Transition(connection.StError, err.Error())
 		return fmt.Errorf("could not connect to %s: %w", pick.DisplayName(), err)
 	}
 	d.coreMgr = mgr
 	d.clash = stats.New(clashPort, clashSecret)
 	d.lastTargets = []*servers.Server{pick}
-	// fail tears down a half-brought-up session (core + applied
-	// state) and parks the machine in error: every phase below goes
-	// through it on failure/cancel so no path strands a live core,
-	// an applied kill switch, or a busy machine behind an error.
+	// Both callers funnel every failed phase through failConnect.
 	fail := func(err error) error {
-		d.stopCore()
-		_ = d.cleanupApplied()
-		_ = d.machine.Transition(connection.StError, err.Error())
 		return fmt.Errorf("could not connect to %s: %w", pick.DisplayName(), err)
 	}
 	if st.TunEnabled {
@@ -1409,10 +1488,6 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 	}
 
 	_ = d.machine.Transition(connection.StInitializingTUN, "")
-	// Every failure path below runs cleanupApplied: reconnect callers
-	// just return the error, so leaving an applied kill switch
-	// or TUN marker behind (core stopped, no monitors) would strand
-	// the host with egress blocked and nothing left to clean it up.
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
@@ -1432,7 +1507,6 @@ func (d *Daemon) bringUp(ctx context.Context, pick *servers.Server, cfgPath, cla
 		return fail(err)
 	}
 	if err := d.verifyOutbound(ctx, st); err != nil {
-		d.log.Warn("connection verification failed for %s: %v", pick.DisplayName(), err)
 		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -1516,6 +1590,9 @@ func (d *Daemon) resolveKillAllows(ctx context.Context, targets []*servers.Serve
 	defer cancel()
 	for _, s := range targets {
 		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", s.Address)
+		if ctx.Err() == context.Canceled {
+			return nil
+		}
 		if err != nil || len(ips) == 0 {
 			d.log.Warn("killswitch: cannot resolve %q, no allow rule", s.Address)
 			continue
@@ -1758,8 +1835,16 @@ func (d *Daemon) probePaths(ctx context.Context, st settings.Settings) error {
 		go probe("tun data plane", "")
 	}
 	for range count {
-		if err := <-results; err != nil {
-			return err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-results:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()
@@ -1776,6 +1861,9 @@ func (d *Daemon) verifyOutbound(ctx context.Context, st settings.Settings) error
 	case <-time.After(time.Second):
 	}
 	if err := d.probePaths(ctx, st); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("%w: %w", errPathDown, err)
 	}
 	return nil
@@ -1807,6 +1895,9 @@ func (d *Daemon) checkHealth(m *monSet, st settings.Settings) {
 		return
 	}
 	err := d.probeSession(m, st)
+	if !d.monActive(m) {
+		return
+	}
 	if err == nil {
 		m.failCount = 0
 		return
@@ -1979,12 +2070,11 @@ func tunExcludes(ctx context.Context, targets []*servers.Server) []string {
 func (d *Daemon) reconnectLocked() {
 	d.cancelTests()
 	id := d.machine.ServerID()
-	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
-	d.setConnCancel(cancel)
-	defer func() {
-		d.setConnCancel(nil)
-		cancel()
-	}()
+	ctx, done := d.beginConnect()
+	defer done()
+	if ctx.Err() != nil {
+		return // shutdown owns teardown
+	}
 	d.stopMonitors()
 	d.stopCore()
 	if err := d.disconnectIncompleteErr(nil); err != nil {
@@ -1992,11 +2082,7 @@ func (d *Daemon) reconnectLocked() {
 		return
 	}
 	if err := d.reconnectWith(ctx, id); err != nil {
-		d.log.Error("network reconnect failed: %v", err)
-		d.stopCore()
-		_ = d.cleanupApplied()
-		_ = d.restoreSysProxy()
-		d.removeCoreConfig()
+		_ = d.failConnect(ctx, err, true)
 	}
 }
 
@@ -2022,7 +2108,6 @@ func (d *Daemon) reconnectWith(ctx context.Context, serverID string) error {
 	st := d.settings
 	d.mu.Unlock()
 	if target == nil {
-		_ = d.machine.Transition(connection.StError, "no server to reconnect to")
 		return fmt.Errorf("no server to reconnect to: pick a server first")
 	}
 	// Applied-state handling across reconnect:
@@ -2041,26 +2126,22 @@ func (d *Daemon) reconnectWith(ctx context.Context, serverID string) error {
 	// core; a stale leftover must not survive into the new session).
 	if st.KillSwitch {
 		if tunApplied {
-			if err := d.runHelper("tun-cleanup", "--if", "connective0"); err == nil {
-				d.clearApplied(false, true)
-			} else {
-				d.log.Error("reconnect TUN cleanup: %v", err)
+			if err := d.cleanupTun(); err != nil {
+				return fmt.Errorf("reconnect TUN cleanup: %w", err)
 			}
 		}
 		// bringUp atomically re-applies the union before core start.
-	} else {
-		_ = d.cleanupApplied()
+	} else if err := d.cleanupApplied(); err != nil {
+		return err
 	}
 	_ = d.machine.Transition(connection.StConnecting, target.DisplayName())
 	d.machine.SetServer(target.ID)
 	cfgBytes, clashSecret, err := d.renderConfig(ctx, target, st)
 	if err != nil {
-		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
 	}
 	cfgPath := filepath.Join(d.dataDir, "core.json")
 	if err := writeSecretFile(cfgPath, cfgBytes); err != nil {
-		_ = d.machine.Transition(connection.StError, err.Error())
 		return err
 	}
 	if err := d.bringUp(ctx, target, cfgPath, clashSecret, st); err != nil {
@@ -2095,6 +2176,8 @@ func (d *Daemon) onNetworkChange(m *monSet, st settings.Settings) {
 		}
 		if err := d.probeSession(m, st); err == nil {
 			d.log.Info("post-change probe ok, keeping connection")
+			return
+		} else if m.ctx.Err() != nil {
 			return
 		} else {
 			d.log.Warn("post-change probe %d failed: %v", i+1, err)
@@ -2326,6 +2409,7 @@ func (d *Daemon) registerHandlers() {
 // tunnel and exit from run(). Deferring by a moment lets this response
 // reach the UI before the socket closes.
 func (d *Daemon) hShutdown(json.RawMessage) (any, error) {
+	d.beginShutdown()
 	d.log.Info("daemon.shutdown received")
 	time.AfterFunc(150*time.Millisecond, d.requestShutdown)
 	return map[string]any{"ok": true}, nil
@@ -2526,6 +2610,9 @@ func (d *Daemon) hGetLogs(p json.RawMessage) (any, error) {
 }
 
 func (d *Daemon) hClearLogs(p json.RawMessage) (any, error) {
+	d.coreLogs.mu.Lock()
+	defer d.coreLogs.mu.Unlock()
+	d.coreLogs.reset()
 	d.log.Clear()
 	if d.logFile != nil {
 		d.logFile.clear()
@@ -2542,7 +2629,11 @@ func (d *Daemon) hConnect(p json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("bad connect request: %w", err)
 		}
 	}
-	if err := d.Connect(req.ServerID); err != nil {
+	// Only clean, intentional cancellation is a normal disconnected reply.
+	// Joined errors include incomplete teardown and must reach the UI.
+	if err := d.Connect(req.ServerID); err == context.Canceled {
+		return map[string]string{"state": string(connection.StDisconnected)}, nil
+	} else if err != nil {
 		return nil, err
 	}
 	return map[string]string{"state": string(d.machine.State())}, nil

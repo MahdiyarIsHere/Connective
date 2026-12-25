@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -14,6 +15,29 @@ const OwnTunName = "connective0"
 // only the Linux detection implementation reads it. It is a variable so
 // tests can point detection at a fake tree.
 var sysClassNetDir = "/sys/class/net"
+
+// OwnTunAbsent is a Linux cleanup check. A down link still needs cleanup,
+// so the less strict readiness test TunExists cannot establish absence.
+// Require a readable, populated sysfs view before skipping the helper.
+func OwnTunAbsent() bool {
+	if !IsLinux() {
+		return false
+	}
+	entries, err := os.ReadDir(sysClassNetDir)
+	if err != nil {
+		return false
+	}
+	hasLoopback := false
+	for _, e := range entries {
+		switch e.Name() {
+		case OwnTunName:
+			return false
+		case "lo":
+			hasLoopback = true
+		}
+	}
+	return hasLoopback
+}
 
 // foreignTunWarning formats the advisory warning shown when another
 // tunnel is up. It must stay stable: support reports and the Flutter

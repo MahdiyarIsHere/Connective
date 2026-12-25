@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -35,6 +36,7 @@ func TestHelperProcess(t *testing.T) {
 		signal.Ignore(syscall.SIGTERM, syscall.SIGINT)
 		block()
 	case "exit3":
+		fmt.Fprint(os.Stderr, "FATAL final diagnostic")
 		os.Exit(3)
 	case "echo":
 		fmt.Println("hello-from-core")
@@ -190,11 +192,18 @@ func TestStopBoundedOnIgnorantChild(t *testing.T) {
 }
 
 func TestEarlyExit(t *testing.T) {
-	cfg := helperConfig(t, "exit3", func(c *Config) { c.Ready = func() bool { return false } })
+	var output string
+	cfg := helperConfig(t, "exit3", func(c *Config) {
+		c.Ready = func() bool { return false }
+		c.OnLog = func(line string) { output = line }
+	})
 	m := New(cfg)
-	if err := m.Start(); err == nil {
+	if err := m.Start(); !errors.Is(err, ErrStartupExit) {
 		m.Stop()
-		t.Fatalf("expected error for early exit")
+		t.Fatalf("expected early exit, got %v", err)
+	}
+	if output != "FATAL final diagnostic" {
+		t.Fatalf("lost final log before returning startup error: %q", output)
 	}
 	if m.GetStatus() == StatusRunning {
 		t.Fatalf("must not report running")
@@ -216,10 +225,15 @@ func TestReadinessTimeout(t *testing.T) {
 // A line longer than the old 64KiB scanner limit must not stop the
 // drain loop: lines after it still arrive (the pipe stays drained).
 func TestDrainLogsLongLine(t *testing.T) {
-	long := strings.Repeat("x", 200*1024)
+	long := strings.Repeat("x", maxLogLine+3)
 	input := long + "\nhello-after-long\n"
 	var lines []string
-	drainLogs(strings.NewReader(input), func(l string) { lines = append(lines, l) })
+	w := logWriter{onLog: func(l string) { lines = append(lines, l) }}
+	_, _ = w.Write([]byte(input[:10]))
+	_, _ = w.Write([]byte(input[10:]))
+	if len(lines) != 3 || len(lines[0]) != maxLogLine {
+		t.Fatalf("expected three bounded chunks, got %d", len(lines))
+	}
 	joined := strings.Join(lines, "")
 	if !strings.Contains(joined, long) {
 		t.Fatalf("long line lost (%d lines, %d bytes joined)", len(lines), len(joined))
