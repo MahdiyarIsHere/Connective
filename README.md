@@ -1,7 +1,9 @@
 # ![Connective](packaging/icons/ConnectiveBanner.png)
 
-Connective is a VPN and proxy client for Linux, Windows and Android. You can
-compare server speeds and choose which apps and domains use the VPN.
+Connective is a VPN and proxy client for Linux, Windows and Android. Import
+servers from your provider, compare their speeds and choose which apps and
+domains use the VPN. If the connection drops, automatic reconnection retries
+the server you selected.
 
 ## Download and install
 
@@ -19,25 +21,63 @@ variant each time you update.
 
 ## Connect for the first time
 
-Get a subscription URL or server link from your provider. On Android, you can
-also use a QR code.
+Open **Servers** on the dashboard. Choose a tab based on what your provider
+sent you. Switching tabs keeps your current server and connection.
 
-### Linux and Windows
+> The two tabs and searchable settings are on `main`. If you're using
+> [v6.1.5](https://github.com/MahdiyarIsHere/Connective/releases/tag/v6.1.5),
+> right-click **+** on desktop and choose **Import server link** for a single
+> server. On Android, use **+ → Paste from clipboard**.
 
-Find **Servers** on the dashboard.
+### Subscriptions
 
-- For a subscription, click **+**, enter a name, paste the URL and click **Save**.
-- For a single server, right-click **+**, choose **Import server link** and paste the link.
+Use **Subscriptions** for a URL that your provider updates over time.
 
-For a system-wide VPN, turn on **Enable TUN** in **Routing**. Click a server to
-connect and approve the administrator prompt if it appears.
+- **Linux and Windows:** Click **+**, enter a name, paste the URL and click **Save**.
+- **Android:** Tap **+ → Subscription URL**, paste the URL and tap **Import**.
+  You can also choose **Scan QR code**.
 
-### Android
+### Manual Servers
 
-Copy your link, tap **+** and choose **Paste from clipboard**. For a QR code,
-tap **+** and choose **Scan QR code**.
+Use **Manual Servers** for VLESS, VMess, Trojan or Shadowsocks links. Select
+**+** in that tab and choose how to import:
 
-Tap a server to connect and approve the Android VPN request when prompted.
+- **Add from clipboard** imports the links you've already copied.
+- **Write/paste manually** lets you review or edit the links before you select **Import**.
+
+For a batch, put one link on each line. The import summary shows counts for
+added servers, skipped duplicates and invalid links.
+
+### Connect
+
+For a system-wide VPN on desktop, first turn on **Routing → Enable TUN**.
+Click or tap a server to connect and approve the administrator or Android VPN
+prompt if it appears.
+
+Search and batch tests apply to the current tab. A **Test failed** result still
+lets you try connecting to that server.
+
+## Settings
+
+Search **Settings** in English or Persian, or browse by section. Use
+**Reset section** to restore just that section's defaults.
+
+| Section | What you can change |
+| --- | --- |
+| Connection | Set retry intervals and limits, health checks, timeouts and disconnect notifications. |
+| Server testing | Choose test URLs, download sizes, concurrent tests and separate cellular limits. Retest failed servers or test after a subscription refresh. |
+| DNS & networking | Set local and remote DNS, use DoH or DoT, prefer IPv4 or IPv6, and adjust the TUN stack, MTU and LAN access. |
+| Subscriptions | Schedule each feed, choose direct or VPN-only refresh, remove duplicates, and pin or reorder groups. |
+| Mobile (Android) | Set launch and reboot behavior, trusted Wi-Fi exceptions, the Quick Settings tile and widget server. Pause the VPN for 5, 15, 30 or 60 minutes. |
+| Advanced | Save configuration profiles, adjust logging and schedule encrypted backups. |
+
+**Trusted Wi-Fi:** Android needs precise location permission and Location
+services to read the network name. If the name is unavailable, Connective
+can't apply the exception and may still auto-connect.
+
+**Scheduled backups** run while Connective is open and catch up at the next
+launch. Connective keeps the seven most recent copies. Save your backup
+password somewhere safe so you can restore an exported copy on another device.
 
 ## License and credits
 
