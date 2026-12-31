@@ -345,6 +345,14 @@ class _RoutingPageState extends State<RoutingPage> {
                                     verticalPadding: C.sm,
                                     onTap: () => _setDns('system'),
                                   ),
+                                  RadioOption(
+                                      icon: Icons.tune,
+                                      title: 'Custom',
+                                      subtitle:
+                                          'Use the resolvers in DNS & networking',
+                                      active: _dnsModeNow == 'custom',
+                                      verticalPadding: C.sm,
+                                      onTap: () => _setDns('custom')),
                                 ],
                               ),
                               const SizedBox(height: C.sm),

@@ -4,7 +4,6 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../pages/tools_page.dart';
@@ -15,6 +14,7 @@ import '../../components/subscription_card.dart' show subscriptionMenu;
 import '../../widgets/app_preferences.dart';
 import '../../widgets/appearance_editor.dart';
 import '../../widgets/server_order.dart';
+import '../../widgets/server_sources.dart';
 import '../../services/clipboard.dart';
 
 import '../../l10n/l10n_ext.dart';
@@ -45,7 +45,6 @@ class _Server {
     required this.status,
     required this.flag,
     required this.detail,
-    required this.subscriptionId,
     required this.favorite,
   });
   final String id;
@@ -55,8 +54,17 @@ class _Server {
   final _ServerStatus status;
   final FlagKind flag;
   final String detail;
-  final String subscriptionId;
   final bool favorite;
+}
+
+class _ServerGroup {
+  _ServerGroup(this.subscription);
+
+  final Subscription? subscription;
+  // The subscription test includes every server, even when the visible
+  // rows are filtered or collapsed.
+  final ids = <String>[];
+  final visible = <Server>[];
 }
 
 /// Dashboard (stitch_project_interface_redesign(7)) — home / cockpit.
@@ -83,11 +91,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _settingsOpen = false;
   bool _addOpen = false;
-  bool _subDrawerOpen = false;
-
-  /// Selected subscription section (null = all servers).
-  String? _selectedSubId;
-  String _searchQuery = '';
+  final _collapsedMatches = <String>{};
+  final _search = TextEditingController();
+  String get _searchQuery => _search.text.trim();
 
   String? _toast;
   String? _dismissedUpdate;
@@ -180,7 +186,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String get _time =>
       _isConnected ? _duration(store.stats.durationMs) : '0m 0s';
 
-  int get _serverCount => store.servers.where((s) => !s.isInfoEntry).length;
   _Server _row(Server srv) => _Server(
         id: srv.id,
         name: _rowName(srv),
@@ -198,7 +203,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ? srv.protocol
             : '${store.insights.score(srv, store.serverSort) ?? '—'}/100 · '
                 '${srv.protocol.toUpperCase()} · ${srv.transport != 'tcp' ? '${srv.transport.toUpperCase()} · ' : ''}${srv.address}',
-        subscriptionId: srv.subscriptionId,
         favorite: srv.favorite,
       );
 
@@ -214,6 +218,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _locked = true;
   String? _deferredAction;
+  bool _firstOpen = true;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -236,12 +241,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } on MissingPluginException {
       return;
     }
-    if (action == null || !mounted) return;
+    if (!mounted) return;
     if (_locked) {
       _deferredAction = action;
       return;
     }
+    final launch = _firstOpen;
+    _firstOpen = false;
+    if (action == null) {
+      if (launch) await store.connectOnLaunch();
+      return;
+    }
     Navigator.of(context).popUntil((r) => r.isFirst);
+    if (action == 'widget' && !_toggling && !_isConnected) {
+      final id = store.insights.value('widgetServer');
+      if (id.isEmpty) {
+        _onRobotToggle();
+      } else if (store.servers.any((s) => s.id == id && !s.isInfoEntry)) {
+        await store.connectToServer(id);
+      } else {
+        _showToast(tr(context, 'Choose a widget server in Settings',
+            'سرور ابزارک را در تنظیمات انتخاب کنید'));
+      }
+      return;
+    }
     if (action.startsWith('share:')) {
       await _openImport(
           tr(context, 'Import shared configuration',
@@ -300,6 +323,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _pointer.dispose();
     if (widget.bridge != null) actions.setMethodCallHandler(null);
     _serverScroll.dispose();
+    _search.dispose();
     _importController.dispose();
     super.dispose();
   }
@@ -322,6 +346,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _onRobotToggle() {
+    if (store.insights.flag('haptics')) HapticFeedback.mediumImpact();
     final now = DateTime.now();
     if (_lastToggleTap != null &&
         now.difference(_lastToggleTap!) < const Duration(milliseconds: 600)) {
@@ -352,21 +377,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() => _toast = null);
   }
 
-  /// Import pasted/scanned text: subscription URL -> add subscription,
-  /// share link -> import server. Returns null on success.
-  Future<String?> _importText(String raw) async {
+  /// The global import menu and share intents accept either a subscription
+  /// URL or one or more standalone server links.
+  Future<void> _importText(String raw) async {
+    if (!mounted) return;
     final text = raw.trim();
-    if (text.isEmpty) return 'Nothing to import';
-    final uri = Uri.tryParse(text);
+    if (text.isEmpty) {
+      _showToast('Nothing to import');
+      return;
+    }
+    final uri = text.contains(RegExp(r'\s')) ? null : Uri.tryParse(text);
     // Plain http(s) URLs are subscription endpoints; share links
     // (vless://, vmess://, ...) carry their own schemes.
     if (uri != null &&
         (uri.scheme == 'http' || uri.scheme == 'https') &&
         uri.host.isNotEmpty) {
-      return store.tryAddSubscription(uri.host, text);
+      final err = await store.tryAddSubscription(uri.host, text);
+      if (!mounted) return;
+      if (err == null) _showSource(false);
+      _showToast(err ?? 'Config imported');
+      return;
     }
-    await store.importServer(text);
-    return store.lastError;
+    if (await importManualText(context, store, text) && mounted) {
+      _showSource(true);
+    }
   }
 
   Future<void> _openImport(String title, String placeholder,
@@ -382,8 +416,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         onConfirm: () async {
           final text = _importController.text;
           Navigator.of(dialogContext).pop();
-          final err = await _importText(text);
-          _showToast(err ?? 'Config imported');
+          await _importText(text);
         },
       ),
     );
@@ -397,18 +430,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
         'Paste subscription URL or vless:// link',
       );
     } else if (action == 'manual') {
-      await _openImport('Manual node input', 'vless://uuid@host:443?...');
+      if (await showImportDialog(context, store) && mounted) _showSource(true);
     } else if (action == 'clipboard') {
-      final data = await Clipboard.getData('text/plain');
-      final err = await _importText(data?.text ?? '');
-      _showToast(err ?? 'Imported config from clipboard');
+      try {
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        await _importText(data?.text ?? '');
+      } on PlatformException {
+        if (mounted) {
+          _showToast(tr(context, 'Could not read the clipboard',
+              'خواندن کلیپ‌بورد ناموفق بود'));
+        }
+      }
     } else if (action == 'qr') {
       final code = await Navigator.of(context).push<String>(
         MaterialPageRoute(builder: (_) => const _QrScannerPage()),
       );
       if (code == null || code.isEmpty) return;
-      final err = await _importText(code);
-      _showToast(err ?? 'Config imported');
+      await _importText(code);
     } else if (action == 'json') {
       final target = store.activeServerId.isNotEmpty
           ? store.activeServerId
@@ -429,20 +467,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  void _selectSubscription(String? id, String name) {
-    setState(() {
-      _selectedSubId = id;
-      _subDrawerOpen = false;
-    });
-    _showToast(tr(context, 'Switched to $name', 'تغییر به $name'));
-  }
-
   void _selectServer(_Server s) {
     store.connectToServer(s.id);
   }
 
   Future<void> _syncSubscriptions() async {
-    await store.updateSubscriptions(_effectiveSubId);
+    await store.updateSubscriptions();
     _showToast(store.lastError ?? 'Subscriptions updated');
   }
 
@@ -474,7 +504,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                                 Text(e.value),
-                                Text(labels.downloadLimit,
+                                Text(downloadLimit(context, store.downloadMB),
                                     style:
                                         Theme.of(context).textTheme.bodySmall)
                               ])
@@ -511,62 +541,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
         });
   }
 
-  Widget _testMenu(List<_Server> rows) {
-    final ids = rows.map((s) => s.id).toList();
+  Widget _testMenu(_ServerGroup group) {
+    final ids = group.ids;
+    final sub = group.subscription;
     return ServerTestMenu(
+      downloadMB: store.downloadMB,
+      key: ValueKey(sub == null ? 'manual-test-all' : 'sub-test-${sub.id}'),
       color: Theme.of(context).colorScheme.primary,
       count: ids.length,
       onDelay: () => store.testServers(ids),
       onDownload: () => store.testDownload(ids),
-      onStop: store.testingServers.isNotEmpty ? store.cancelTests : null,
+      onStop: ids.any(store.testingServers.contains) ? store.cancelTests : null,
     );
   }
 
-  /// Selected subscription id, or null when it was deleted (or
-  /// never set): filtering by a deleted id left the server list
-  /// permanently empty with no way back except restart.
-  String? get _effectiveSubId {
-    final id = _selectedSubId;
-    if (id == null) return null;
-    return store.subscriptions.any((s) => s.id == id) ? id : null;
-  }
+  bool get _filtering => _searchQuery.isNotEmpty || store.serverFilter != 'all';
 
-  List<_Server> _visibleServers() {
-    final q = _searchQuery;
-    final subId = _effectiveSubId;
-    final visible = store.applyServerView(
-        store.servers
-            .where((s) =>
-                !s.isInfoEntry && (subId == null || s.subscriptionId == subId))
-            .toList(),
-        query: q);
-    return visible.map(_row).toList();
-  }
-
-  Subscription? _selectedSubscription() {
-    final id = _selectedSubId;
-    if (id == null) return null;
-    for (final sub in store.subscriptions) {
-      if (sub.id == id) return sub;
+  List<_ServerGroup> _serverGroups() {
+    final groups = {
+      for (final sub in store.orderedSubscriptions) sub.id: _ServerGroup(sub)
+    };
+    final manual = _ServerGroup(null);
+    _ServerGroup groupOf(Server s) => groups[s.subscriptionId] ?? manual;
+    final manualTab = store.manualTab;
+    final servers = store.servers
+        .where((s) =>
+            !s.isInfoEntry && groups.containsKey(s.subscriptionId) != manualTab)
+        .toList();
+    for (final server in servers) {
+      groupOf(server).ids.add(server.id);
     }
-    return null;
+    for (final server in store.applyServerView(servers, query: _searchQuery)) {
+      groupOf(server).visible.add(server);
+    }
+    return manualTab ? [manual] : groups.values.toList();
   }
 
-  static String _gb(int bytes) => '${(bytes / 1e9).toStringAsFixed(0)} GB';
-
-  String _usageOf(Subscription sub) {
-    final t = sub.traffic;
-    return t.hasLimit
-        ? '${_gb(t.usedBytes)} / ${_gb(t.total)}'
-        : '${_gb(t.usedBytes)} / ∞';
+  void _showSource(bool manual) {
+    _search.clear();
+    _resetMatches();
+    store.showManualTab(manual);
   }
 
-  double _usageFraction(Subscription? sub) {
-    if (store.private) return 0;
-    final s = sub ??
-        store.subscriptions.where((x) => x.enabled).firstOrNull ??
-        (store.subscriptions.isEmpty ? null : store.subscriptions.first);
-    return s?.traffic.usedFraction ?? 0;
+  void _resetMatches() {
+    _collapsedMatches.clear();
+    if (_serverScroll.hasClients) _serverScroll.jumpTo(0);
   }
 
   String _relative(DateTime? at) {
@@ -582,8 +601,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return tr(context, '${d.inDays}d ago', '${d.inDays} روز پیش');
   }
 
-  bool _isActiveRow(_Server s) =>
-      s.id == store.activeServerId || (s.id == store.selectedServerId);
+  bool _isActiveRow(_Server s) => _isConnected && s.id == store.activeServerId;
 
   @override
   Widget build(BuildContext context) {
@@ -934,7 +952,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _popoverItem(
               Icons.content_paste,
               AppColors.secondary,
-              tr(context, 'Paste from clipboard', 'چسباندن از کلیپ‌بورد'),
+              tr(context, 'Add from clipboard', 'افزودن از کلیپ‌بورد'),
               () => _onAddAction('clipboard'),
             ),
             const CardDivider(),
@@ -948,7 +966,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _popoverItem(
               Icons.edit_note,
               AppColors.onSurfaceVariant,
-              tr(context, 'Manual input', 'ورود دستی'),
+              tr(context, 'Write/paste manually', 'نوشتن یا چسباندن دستی'),
               () => _onAddAction('manual'),
             ),
             const CardDivider(),
@@ -1255,378 +1273,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildPanel() {
-    final scheme = Theme.of(context).colorScheme;
-    final visible = _visibleServers();
-    final selSub = _selectedSubscription();
-
+    final groups = _serverGroups();
+    final manual = store.manualTab ? groups.single : null;
+    final noMatches = groups.every((g) => g.visible.isEmpty);
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLow.withValues(alpha: 0.8),
         borderRadius: AppRadius.lgAll,
-        // border-t-on-surface/20 over the uniform /10 border (drawn as the
-        // overlay line below; Flutter forbids non-uniform borders+radius).
         border: Border.all(color: AppColors.onSurface.withValues(alpha: 0.1)),
       ),
       clipBehavior: Clip.hardEdge,
-      child: Stack(
+      child: Column(
         children: [
-          Column(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(AppSpacing.md),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceContainer.withValues(alpha: 0.6),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: AppColors.onSurface.withValues(alpha: 0.1),
-                    ),
-                  ),
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Pressable(
-                            scale: 1,
-                            onTap: () => setState(
-                              () => _subDrawerOpen = !_subDrawerOpen,
-                            ),
-                            child: (context, hovered, pressed) => Row(
-                              children: [
-                                AnimatedRotation(
-                                  turns: _subDrawerOpen ? 0.5 : 0,
-                                  duration:
-                                      MediaQuery.disableAnimationsOf(context)
-                                          ? Duration.zero
-                                          : AppMotion.stateChange,
-                                  child: Icon(
-                                    Icons.expand_more,
-                                    size: 15,
-                                    color: hovered
-                                        ? AppColors.onSurface
-                                        : AppColors.onSurfaceVariant,
-                                  ),
-                                ),
-                                const SizedBox(width: AppSpacing.sm),
-                                Container(
-                                  width: 28,
-                                  height: 28,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.surfaceContainerHigh,
-                                    borderRadius: AppRadius.baseAll,
-                                    border: Border.all(
-                                      color: AppColors.onSurface.withValues(
-                                        alpha: 0.15,
-                                      ),
-                                    ),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    store.private
-                                        ? '•'
-                                        : selSub == null
-                                            ? 'A'
-                                            : (selSub.name.trim().isEmpty
-                                                ? '?'
-                                                : selSub.name
-                                                    .trim()
-                                                    .characters
-                                                    .first),
-                                    style: spaceGroteskLabelLg(
-                                      scheme.primary,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: AppSpacing.sm),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              store.private
-                                                  ? '••••'
-                                                  : selSub?.name ??
-                                                      tr(context, 'All servers',
-                                                          'همه سرورها'),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: AppText.titleMd(
-                                                AppColors.onSurface,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: AppSpacing.xs),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: AppSpacing.xs,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: scheme.primaryContainer
-                                                  .withValues(alpha: 0.2),
-                                              borderRadius: AppRadius.xsAll,
-                                            ),
-                                            child: Text(
-                                              '${visible.length}',
-                                              style: AppText.monoSm(
-                                                scheme.primary,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      Text(
-                                        selSub == null
-                                            ? '$_serverCount ${tr(context, 'servers', 'سرور')}'
-                                            : '${tr(context, 'Updated', 'به‌روزرسانی')} ${_relative(selSub.lastUpdate)}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppText.monoSm(
-                                          AppColors.onSurfaceVariant,
-                                        ).copyWith(
-                                          fontFeatures: AppText.tabularNums,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        Row(
-                          children: [
-                            _smallCircleButton(
-                              spinning: store.updatingSubs.isNotEmpty,
-                              semanticLabel: tr(
-                                  context,
-                                  'Update all subscriptions',
-                                  'به‌روزرسانی همه اشتراک‌ها'),
-                              icon: Icons.sync,
-                              iconColor: AppColors.onSurfaceVariant,
-                              onTap: _syncSubscriptions,
-                            ),
-                            const SizedBox(width: AppSpacing.xs),
-                            _testMenu(visible),
-                          ],
-                        ),
-                      ],
-                    ),
-                    if (_subDrawerOpen) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      Container(
-                        padding: const EdgeInsets.all(AppSpacing.sm),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceDim.withValues(alpha: 0.8),
-                          borderRadius: AppRadius.baseAll,
-                          border: Border.all(
-                            color: AppColors.onSurface.withValues(alpha: 0.1),
-                          ),
-                        ),
-                        child: Column(
-                          children: [
-                            _subOption(
-                              selected: _effectiveSubId == null,
-                              name: tr(context, 'All servers', 'همه سرورها'),
-                              meta:
-                                  '$_serverCount ${tr(context, 'servers', 'سرور')}',
-                              usage: '',
-                              usageColor: scheme.primary,
-                              onTap: () => _selectSubscription(null,
-                                  tr(context, 'All servers', 'همه سرورها')),
-                            ),
-                            for (final sub in store.subscriptions) ...[
-                              const SizedBox(height: AppSpacing.xs),
-                              _subOption(
-                                subscription: sub,
-                                selected: _selectedSubId == sub.id,
-                                name: store.private ? '••••' : sub.name,
-                                meta: store.private
-                                    ? ''
-                                    : sub.serverCount == 0
-                                        ? tr(context, 'No servers yet',
-                                            'هنوز سروری نیست')
-                                        : '${sub.serverCount} ${tr(context, 'servers · updated', 'سرور · به‌روزرسانی')} ${_relative(sub.lastUpdate)}',
-                                usage: store.private ? '' : _usageOf(sub),
-                                usageColor: sub.traffic.hasLimit
-                                    ? scheme.primary
-                                    : AppColors.tertiary,
-                                onTap: () => _selectSubscription(
-                                    sub.id, store.private ? '••••' : sub.name),
-                              ),
-                            ],
-                            if (store.subscriptions.isEmpty)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    vertical: AppSpacing.xs),
-                                child: Text(
-                                  'No subscriptions yet — tap + to add one',
-                                  style: AppText.monoSm(
-                                      AppColors.onSurfaceVariant),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: AppSpacing.sm),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: LayoutBuilder(
-                            builder: (context, constraints) {
-                              return Container(
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: AppColors.surfaceDim,
-                                  borderRadius: AppRadius.fullAll,
-                                  border: Border.all(
-                                    color: AppColors.onSurface.withValues(
-                                      alpha: 0.1,
-                                    ),
-                                  ),
-                                ),
-                                clipBehavior: Clip.hardEdge,
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: Container(
-                                    width: constraints.maxWidth *
-                                        _usageFraction(selSub),
-                                    decoration: BoxDecoration(
-                                      color: scheme.primaryContainer,
-                                      borderRadius: const BorderRadius.all(
-                                        Radius.circular(9999),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        Text(
-                          store.private
-                              ? '••••'
-                              : selSub == null
-                                  ? '$_serverCount ${tr(context, 'servers', 'سرور')}'
-                                  : [
-                                      _usageOf(selSub),
-                                      if (selSub.traffic
-                                          .expiryLong()
-                                          .isNotEmpty)
-                                        tr(
-                                            context,
-                                            selSub.traffic.expiryLong(),
-                                            selSub.traffic
-                                                .expiryLabel()
-                                                .replaceFirst(
-                                                    'Expires', 'انقضا'))
-                                    ].join(' · '),
-                          style: AppText.monoSm(AppColors.onSurfaceVariant)
-                              .copyWith(fontFeatures: AppText.tabularNums),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Padding(
-                      padding: const EdgeInsets.only(top: AppSpacing.xs),
-                      child: Row(
-                        children: [
-                          ServerOrder(store, compact: true),
-                          PopupMenuButton<String>(
-                              tooltip: tr(context, 'Filter', 'فیلتر'),
-                              icon: Icon(Icons.filter_list,
-                                  color: store.serverFilter == 'all'
-                                      ? AppColors.onSurfaceVariant
-                                      : scheme.primary),
-                              onSelected: store.setServerFilter,
-                              itemBuilder: (_) => [
-                                    for (final f in [
-                                      'all',
-                                      'healthy',
-                                      'favorites',
-                                      'fastest',
-                                      'recent'
-                                    ])
-                                      CheckedPopupMenuItem(
-                                          value: f,
-                                          checked: store.serverFilter == f,
-                                          child: Text(localized(context, f)))
-                                  ]),
-                          Expanded(
-                            child: StitchSearchField(
-                              hint:
-                                  tr(context, 'Search servers', 'جستجوی سرور'),
-                              onChanged: (v) => setState(
-                                () => _searchQuery = v.trim().toLowerCase(),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+          _panelTools(manual),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.6),
+            child: Scrollbar(
+              controller: _serverScroll,
+              child: CustomScrollView(
+                controller: _serverScroll,
+                shrinkWrap: true,
+                slivers: [
+                  if (groups.isEmpty ||
+                      (noMatches && (_filtering || manual != null)))
+                    SliverToBoxAdapter(child: _emptyServers()),
+                  if (manual != null)
+                    _serverSliver(manual)
+                  else
+                    for (final group in groups)
+                      if (!_filtering ||
+                          group.visible.isNotEmpty ||
+                          group.ids.any(store.testingServers.contains))
+                        ..._groupSlivers(group, groups.length == 1),
+                ],
               ),
-              SizedBox(
-                height: 256,
-                child: Scrollbar(
-                  controller: _serverScroll,
-                  thumbVisibility: true,
-                  thickness: 4,
-                  radius: const Radius.circular(4),
-                  scrollbarOrientation: ScrollbarOrientation.right,
-                  child: SingleChildScrollView(
-                    controller: _serverScroll,
-                    child: Column(
-                      children: [
-                        if (visible.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(AppSpacing.md),
-                            child: Text(
-                              _searchQuery.isNotEmpty
-                                  ? tr(context, 'No search results',
-                                      'بدون نتیجه')
-                                  : store.serverFilter != 'all'
-                                      ? tr(
-                                          context,
-                                          'No matches · Change filter or run a delay test',
-                                          'فیلتر را تغییر دهید یا تأخیر را بسنجید')
-                                      : tr(
-                                          context,
-                                          'No servers yet — add a subscription to get started',
-                                          'برای شروع اشتراک اضافه کنید'),
-                              style: AppText.monoSm(AppColors.onSurfaceVariant),
-                            ),
-                          ),
-                        for (var i = 0; i < visible.length; i++) ...[
-                          if (i > 0) const CardDivider(),
-                          _serverRow(
-                            visible[i],
-                            _isActiveRow(visible[i]),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 1,
-            child: ColoredBox(
-              color: AppColors.onSurface.withValues(alpha: 0.2),
             ),
           ),
         ],
@@ -1634,90 +1315,216 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _subOption({
-    Subscription? subscription,
-    required bool selected,
-    required String name,
-    required String meta,
-    required String usage,
-    required Color usageColor,
-    required VoidCallback onTap,
-  }) {
-    return Pressable(
-      scale: 1,
-      onTap: onTap,
-      child: (context, hovered, pressed) => AnimatedContainer(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : AppMotion.stateChange,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.sm,
-          vertical: AppSpacing.xs,
-        ),
-        decoration: BoxDecoration(
-          color: selected
-              ? Theme.of(context)
-                  .colorScheme
-                  .primaryContainer
-                  .withValues(alpha: 0.2)
-              : hovered
-                  ? AppColors.surfaceContainer
-                  : Colors.transparent,
-          borderRadius: AppRadius.baseAll,
-          border: Border.all(
-            color: selected
-                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.4)
-                : Colors.transparent,
-          ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
+  Widget _panelTools(_ServerGroup? manual) {
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      child: Column(children: [
+        ServerSourceTabs(manual: manual != null, onChanged: _showSource),
+        const SizedBox(height: AppSpacing.xs),
+        if (manual != null)
+          Row(children: [
             Expanded(
-                child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.labelLg(AppColors.onSurface)),
-                Text(meta,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.monoSm(AppColors.onSurfaceVariant)),
-              ],
-            )),
-            if (usage.isNotEmpty)
-              Flexible(
-                  child: Text(
-                usage,
-                style: AppText.monoSm(usageColor)
-                    .copyWith(fontFeatures: AppText.tabularNums),
-              )),
-            if (subscription != null)
-              PopupMenuButton<String>(
-                  tooltip: tr(context, 'Subscription actions', 'عملیات اشتراک'),
-                  icon: const Icon(Icons.more_horiz),
-                  onSelected: (v) => v == 'refresh'
-                      ? store.updateSubscriptions(subscription.id)
-                      : subscriptionMenu(context, store, subscription, v),
-                  itemBuilder: (_) => [
-                        PopupMenuItem(
-                            value: 'refresh',
-                            child: Text(localized(context, 'Refresh'))),
-                        PopupMenuItem(
-                            value: 'edit',
-                            child: Text(tr(context, 'Edit subscription',
-                                'ویرایش اشتراک'))),
-                        PopupMenuItem(
-                            value: 'delete',
-                            child: Text(localized(context, 'Delete'))),
-                      ]),
-          ],
-        ),
-      ),
+                child: Text(
+                    '${_filtering ? '${manual.visible.length}/' : ''}${manual.ids.length} ${tr(context, 'servers', 'سرور')}',
+                    style: AppText.titleMd(AppColors.onSurface))),
+            _testMenu(manual),
+            ManualServerButton(store: store, onAdded: () => _showSource(true)),
+          ]),
+        Row(children: [
+          Expanded(
+              child: StitchSearchField(
+            controller: _search,
+            hint: tr(context, 'Search servers', 'جستجوی سرور'),
+            onChanged: (_) => setState(_resetMatches),
+          )),
+          ServerOrder(store, compact: true, onSort: _resetMatches),
+          PopupMenuButton<String>(
+            tooltip: tr(context, 'Filter', 'فیلتر'),
+            icon: Icon(Icons.filter_list,
+                color: store.serverFilter == 'all'
+                    ? AppColors.onSurfaceVariant
+                    : Theme.of(context).colorScheme.primary),
+            onSelected: (value) {
+              _resetMatches();
+              store.setServerFilter(value);
+            },
+            itemBuilder: (_) => [
+              for (final f in [
+                'all',
+                'healthy',
+                'favorites',
+                'fastest',
+                'recent'
+              ])
+                CheckedPopupMenuItem(
+                    value: f,
+                    checked: store.serverFilter == f,
+                    child: Text(localized(context, f)))
+            ],
+          ),
+          if (manual == null && store.subscriptions.isNotEmpty)
+            _smallCircleButton(
+              spinning: store.updatingSubs.isNotEmpty,
+              semanticLabel: tr(context, 'Update all subscriptions',
+                  'به‌روزرسانی همه اشتراک‌ها'),
+              icon: Icons.sync,
+              iconColor: AppColors.onSurfaceVariant,
+              onTap: _syncSubscriptions,
+            ),
+        ]),
+      ]),
     );
   }
+
+  Widget _emptyServers() => Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Text(
+          _searchQuery.isNotEmpty
+              ? tr(context, 'No search results', 'بدون نتیجه')
+              : store.serverFilter != 'all'
+                  ? tr(
+                      context,
+                      'No matches · Change filter or run a delay test',
+                      'فیلتر را تغییر دهید یا تأخیر را بسنجید')
+                  : store.manualTab
+                      ? manualServersHint(context)
+                      : tr(
+                          context,
+                          'No servers yet — add a subscription to get started',
+                          'برای شروع اشتراک اضافه کنید'),
+          style: AppText.monoSm(AppColors.onSurfaceVariant),
+        ),
+      );
+
+  List<Widget> _groupSlivers(_ServerGroup group, bool onlyGroup) {
+    final id = group.subscription!.id;
+    // Search opens matching groups without changing the user's normal view.
+    final expanded = _filtering
+        ? !_collapsedMatches.contains(id)
+        : store.expandedGroup(id) ?? onlyGroup;
+    void toggle() => setState(() {
+          if (!_filtering) {
+            store.expandGroups({id: !expanded});
+          } else if (expanded) {
+            _collapsedMatches.add(id);
+          } else {
+            _collapsedMatches.remove(id);
+          }
+        });
+
+    return [
+      SliverToBoxAdapter(
+        key: ValueKey('sub-header-$id'),
+        child: _groupHeader(group, expanded, toggle),
+      ),
+      if (expanded && group.visible.isNotEmpty) _serverSliver(group),
+    ];
+  }
+
+  Widget _serverSliver(_ServerGroup group) => SliverList.builder(
+        itemCount: group.visible.length,
+        itemBuilder: (_, index) {
+          final row = _row(group.visible[index]);
+          return Column(key: ValueKey(row.id), children: [
+            const CardDivider(),
+            _serverRow(row, _isActiveRow(row)),
+          ]);
+        },
+      );
+
+  Widget _groupHeader(_ServerGroup group, bool expanded, VoidCallback toggle) {
+    final sub = group.subscription!;
+    final name = store.private ? '••••' : sub.name;
+    final count = group.ids.length;
+    final meta = [
+      if (count == 0)
+        tr(context, 'No servers yet', 'هنوز سروری نیست')
+      else if (_filtering)
+        '${group.visible.length}/$count ${tr(context, 'servers', 'سرور')}'
+      else
+        '$count ${tr(context, 'servers', 'سرور')}',
+      if (!store.private && sub.lastUpdate != null) _relative(sub.lastUpdate),
+    ].join(' · ');
+    final usage = store.private ? '' : sub.traffic.summary();
+    return ColoredBox(
+      color: AppColors.surfaceContainer,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const CardDivider(),
+        Row(children: [
+          Expanded(
+              child: Semantics(
+            button: true,
+            expanded: expanded,
+            child: Pressable(
+              key: ValueKey('sub-toggle-${sub.id}'),
+              onTap: toggle,
+              child: (context, hovered, pressed) => Padding(
+                padding: const EdgeInsetsDirectional.only(
+                    start: AppSpacing.md,
+                    top: AppSpacing.md,
+                    bottom: AppSpacing.md),
+                child: Row(children: [
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.titleMd(AppColors.onSurface)),
+                        Text(meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.monoSm(AppColors.onSurfaceVariant)),
+                      ])),
+                  SizedBox(
+                      width: 44,
+                      child: AnimatedRotation(
+                        turns: expanded ? 0.5 : 0,
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : AppMotion.stateChange,
+                        child: const Icon(Icons.expand_more,
+                            color: AppColors.onSurfaceVariant),
+                      )),
+                ]),
+              ),
+            ),
+          )),
+          _testMenu(group),
+          _subscriptionActions(sub),
+        ]),
+        if (expanded && usage.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md, 0, AppSpacing.md, AppSpacing.sm),
+            child: Text(
+                tr(context, usage, usage.replaceFirst('Expires', 'انقضا')),
+                style: AppText.monoSm(AppColors.onSurfaceVariant)),
+          ),
+        if (expanded && !store.private && sub.traffic.hasLimit)
+          LinearProgressIndicator(
+              value: sub.traffic.usedFraction, minHeight: 3),
+      ]),
+    );
+  }
+
+  Widget _subscriptionActions(Subscription subscription) => PopupMenuButton<
+          String>(
+      tooltip: tr(context, 'Subscription actions', 'عملیات اشتراک'),
+      icon: const Icon(Icons.more_horiz),
+      onSelected: (v) => v == 'refresh'
+          ? store.updateSubscriptions(subscription.id)
+          : subscriptionMenu(context, store, subscription, v),
+      itemBuilder: (_) => [
+            PopupMenuItem(
+                value: 'refresh', child: Text(localized(context, 'Refresh'))),
+            PopupMenuItem(
+                value: 'edit',
+                child: Text(tr(context, 'Edit subscription', 'ویرایش اشتراک'))),
+            PopupMenuItem(
+                value: 'delete', child: Text(localized(context, 'Delete'))),
+          ]);
 
   Widget _smallCircleButton({
     required IconData icon,
@@ -1759,22 +1566,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _serverRow(_Server s, bool isActive) {
     final scheme = Theme.of(context).colorScheme;
-    final offline = s.status == _ServerStatus.offline;
-    final nameColor =
-        offline ? AppColors.onSurfaceVariant : AppColors.onSurface;
+    final failedTest = s.status == _ServerStatus.offline;
+    final selected =
+        isActive || (!_isConnected && s.id == store.selectedServerId);
     const detailColor = AppColors.onSurfaceVariant;
     final content = Container(
       padding: EdgeInsets.symmetric(
           horizontal: AppSpacing.md,
           vertical: store.insights.serverPadding(AppSpacing.md)),
       decoration: BoxDecoration(
-        color: isActive && !offline
+        color: selected
             ? scheme.primaryContainer.withValues(alpha: 0.15)
             : Colors.transparent,
         border: Border(
           left: BorderSide(
             width: 2,
-            color: isActive && !offline ? scheme.primary : Colors.transparent,
+            color: selected ? scheme.primary : Colors.transparent,
           ),
         ),
       ),
@@ -1797,7 +1604,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               s.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: AppText.titleMd(nameColor),
+                              style: AppText.titleMd(AppColors.onSurface),
                             ),
                           ),
                           if (s.favorite) ...[
@@ -1833,63 +1640,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
-          if (offline)
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.sm,
-                vertical: 2,
-              ),
-              decoration: BoxDecoration(
-                color: AppColors.errorContainer.withValues(alpha: 0.4),
-                borderRadius: AppRadius.smAll,
-                border: Border.all(
-                  color: AppColors.error.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Text(localized(context, 'Offline'),
-                  style: AppText.monoSm(AppColors.error)),
-            )
+          if (failedTest)
+            Text(localized(context, isActive ? 'Connected' : 'Test failed'),
+                style: AppText.monoSm(
+                    isActive ? AppColors.tertiary : AppColors.error))
           else
-            Row(
-              children: [
-                FlipStat(
-                  s.status == _ServerStatus.untested
-                      ? tr(context, 'Untested', 'آزمایش نشده')
-                      : '${s.ms} ms',
-                  style: AppText.monoSm(
-                    s.status == _ServerStatus.untested
-                        ? AppColors.onSurfaceVariant
-                        : s.status == _ServerStatus.degraded
-                            ? AppColors.secondary
-                            : AppColors.tertiary,
-                  ).copyWith(fontFeatures: AppText.tabularNums),
-                ),
-                const SizedBox(width: AppSpacing.xs),
-                Icon(
-                  isActive ? Icons.check_circle_outlined : Icons.chevron_right,
-                  size: 14,
-                  color: isActive
-                      ? AppColors.tertiary
-                      : AppColors.onSurfaceVariant,
-                ),
-              ],
+            FlipStat(
+              s.status == _ServerStatus.untested
+                  ? tr(context, 'Untested', 'آزمایش نشده')
+                  : '${s.ms} ms',
+              style: AppText.monoSm(
+                s.status == _ServerStatus.untested
+                    ? AppColors.onSurfaceVariant
+                    : s.status == _ServerStatus.degraded
+                        ? AppColors.secondary
+                        : AppColors.tertiary,
+              ).copyWith(fontFeatures: AppText.tabularNums),
             ),
+          const SizedBox(width: AppSpacing.xs),
+          Icon(
+            isActive ? Icons.check_circle_outlined : Icons.chevron_right,
+            size: 14,
+            color: isActive ? AppColors.tertiary : AppColors.onSurfaceVariant,
+          ),
           _serverActions(s),
         ],
       ),
     );
-    // Offline rows used to be dead (bare content, no gesture):
-    // tapping one now retests that server instead of doing nothing.
     return Pressable(
       scale: 0.985,
-      onTap: () {
-        if (offline) {
-          _showToast('Offline — retesting…');
-          if (s.id.isNotEmpty) store.testServers([s.id]);
-          return;
-        }
-        _selectServer(s);
-      },
+      onTap: () => _selectServer(s),
       child: (context, hovered, pressed) => AnimatedContainer(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
@@ -1901,14 +1681,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 }
-
-/// `font-headline text-label-lg` for the subscription avatar.
-TextStyle spaceGroteskLabelLg(Color color) => GoogleFonts.spaceGrotesk(
-      fontSize: 14,
-      height: 20 / 14,
-      fontWeight: FontWeight.w500,
-      color: color,
-    );
 
 /// `animate-pop-in`: popIn 160ms cubic-bezier(0.2,0,0,1),
 /// from opacity 0 / translateY(-6px) / scale(.96).

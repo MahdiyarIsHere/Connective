@@ -1,6 +1,9 @@
 package com.connective.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.ParcelFileDescriptor
 import connective.mobile.Controller
 
 /**
@@ -18,9 +21,7 @@ class ServiceController(appContext: Context) : Controller {
         // Self-start when absent (e.g. engine recovery after the
         // service died): consent persists system-wide until revoked,
         // and openTun re-checks prepare() loudly if it does not. The
-        // service still never starts ITSELF (no boot receiver, no
-        // START_STICKY resurrection) — this is an explicit engine
-        // action on a user-initiated connect/recover path.
+        // service does not use START_STICKY resurrection.
         ConnectiveVpnService.ensureRunning(app)
         // Consent granted != service ready: onCreate/libbox setup is
         // async. Wait (bounded, Go calling thread, never UI) instead
@@ -101,6 +102,17 @@ class ServiceController(appContext: Context) : Controller {
         } else {
             DebugLog.d("Kotlin", "Controller.protectFd($fd) ok")
         }
+    }
+
+    override fun bindVPNFd(fd: Int) {
+        readyService("bindVPNFd")
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val network = checkNotNull(cm.activeNetwork) { "No active network" }
+        check(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+            "No active VPN for subscription refresh"
+        }
+        // Duplicate before binding: the Go dialer still owns the original fd.
+        ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
     }
 
     override fun fetchStats(): String {

@@ -149,23 +149,46 @@ func (d *Daemon) updateCheckLoop() {
 		if m := d.updateManager(); m != nil {
 			m.MaybeCheckOnStartup()
 		}
-		d.autoSyncSubscriptionsIfDue()
 	}
 }
 
-// autoSyncSubscriptionsIfDue refreshes subscriptions whose interval
-// (per-subscription, default 24h) has elapsed, when the user enabled
-// subscription auto-sync. This is the behavior the Settings
-// "Auto-sync subscription" switch promises — it previously toggled
-// the unrelated app-update auto-check instead.
-func (d *Daemon) autoSyncSubscriptionsIfDue() {
-	d.mu.Lock()
-	if !d.settings.AutoSyncSubs {
-		d.mu.Unlock()
+// Subscription intervals are in minutes, independent of the hourly app
+// update check. Keep the startup request pending until its route is ready.
+func (d *Daemon) subscriptionLoop(startup bool) {
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-d.shutdownCh:
 		return
+	case <-timer.C:
+	}
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	attempts := make(map[string]time.Time)
+	for {
+		startup = d.syncSubscriptions(startup, attempts)
+		select {
+		case <-d.shutdownCh:
+			return
+		case <-d.subscriptionReady:
+		case <-tick.C:
+		}
+	}
+}
+
+func (d *Daemon) syncSubscriptions(startup bool, attempts map[string]time.Time) bool {
+	d.mu.Lock()
+	startup = startup && d.settings.UpdateOnStart && len(d.subs) > 0
+	if !startup && !d.settings.AutoSyncSubs {
+		d.mu.Unlock()
+		return false
+	}
+	if d.settings.SubRoute == "vpn" && !d.machine.Connected() || d.settings.SubRoute == "direct" && d.appliedKill {
+		d.mu.Unlock()
+		return startup
 	}
 	now := time.Now()
-	due := false
+	var due []string
 	for _, s := range d.subs {
 		if !s.Enabled {
 			continue
@@ -174,19 +197,20 @@ func (d *Daemon) autoSyncSubscriptionsIfDue() {
 		if interval <= 0 {
 			interval = 24 * time.Hour
 		}
-		if s.LastUpdate.IsZero() || now.Sub(s.LastUpdate) >= interval {
-			due = true
-			break
+		// A failed fetch has no new LastUpdate. Respect its interval too,
+		// with a 15-minute cap so outages don't delay recovery for days.
+		if startup || now.Sub(s.LastUpdate) >= interval && now.Sub(attempts[s.ID]) >= min(interval, 15*time.Minute) {
+			due = append(due, s.ID)
 		}
 	}
 	d.mu.Unlock()
-	if !due {
-		return
+	for _, id := range due {
+		attempts[id] = time.Now()
+		if _, err := d.refreshSubscriptions(id); err != nil {
+			d.log.Warn("auto-sync subscription refresh: %v", err)
+		}
 	}
-	d.log.Info("auto-sync: subscriptions due, refreshing")
-	if _, err := d.refreshSubscriptions(""); err != nil {
-		d.log.Warn("auto-sync subscription refresh: %v", err)
-	}
+	return false
 }
 
 func (d *Daemon) updateManager() *update.Manager {

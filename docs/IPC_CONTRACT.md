@@ -25,24 +25,25 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | Method | Payload | Result |
 |---|---|---|
 | `ping` | — | `{"version":"1"}` |
-| `state.get` | — | `{state, server, selectedServer, settings, foreignTun, protectedRecords, sudoEnabled, sudoStored}`. The connected and selected servers may differ. |
+| `state.get` | — | `{state, server, selectedServer, settings, foreignTun, killSwitchActive, protectedRecords, sudoEnabled, sudoStored}`. The connected and selected servers may differ. |
 | `connection.connect` | `{serverId?}` | Connect to the specified or previously selected server. Requires a manual selection and a successful outbound probe. |
 | `connection.probe` | — | Boolean indicating whether the active session passed a fresh data path check. |
-| `connection.disconnect` | — | state |
+| `connection.disconnect` | — | State. Also releases a desktop kill switch retained after a failed recovery. |
 | `servers.list` | — | `[Server]` |
 | `servers.select` | `{serverId}` | manual selection |
-| `servers.test` | `{serverIds[], mode?, runId?}` | Async. `delay` (default) or `download`. Empty list selects all. A new request cancels the previous batch. |
+| `servers.test` | `{serverIds[], mode?, runId?, cellular?}` | Async. `delay` (default) or `download`. Empty list selects all. `cellular: true` applies cellular test overrides. A new request cancels the previous batch. |
 | `servers.cancelTest` | — | Stops the batch and keeps completed measurements. |
 | `servers.add` | `{link}` or `{server}` | Server |
+| `servers.import` | `{text}` (manual share links, one per line, up to 4 MiB and 10,000 entries) | `{added,duplicates,invalid}`; saves valid links once and leaves selection unchanged. Deduplication respects `keepDuplicates` and excludes subscription records. |
 | `servers.update` | `{server}` | Server (test results preserved for unchanged outbound settings) |
 | `servers.edit` | `{server}` | Server — exact alias of `servers.update` (same handler) |
 | `servers.remove` | `{id}` | guards: active connection, subscription-owned |
 | `servers.duplicate` | `{id}` | Server copy |
 | `servers.export` | `{id}` | `{link}` |
 | `subscriptions.list` | — | `[Subscription]` |
-| `subscriptions.add` | `{name, url}` | Subscription |
-| `subscriptions.edit` | `{id, name?, url?, enabled?, updateIntervalMin?}` | Subscription |
-| `subscriptions.update` | `{id}` | `{servers, traffic}` |
+| `subscriptions.add` | `{name, url, enabled?, updateIntervalMin?, userAgent?}` | Subscription |
+| `subscriptions.edit` | `{id, name?, url?, enabled?, updateIntervalMin?, userAgent?}` | Subscription |
+| `subscriptions.update` | `{id?}` | `{updated}` — number refreshed. Omit `id` to refresh all enabled subscriptions. |
 | `subscriptions.remove` | `{id}` | ok |
 | `settings.get` | — | Settings |
 | `settings.update` | Settings | Settings |
@@ -79,11 +80,17 @@ App-only routing rejects domain rules. The kill switch rejects direct rules.
 Desktop `logRetention` supports `session` (memory only), `small` (128 KiB),
 and the default 1 MiB history.
 
+Subscription writes use `updateIntervalMin` (0 for the daily default, or
+1–525600 minutes). Returned records use `updateInterval` in nanoseconds.
+`settings.subRoute` accepts an empty string for automatic routing, `direct`
+or `vpn`. A VPN-only refresh requires a connected session and never falls
+back to a direct request.
+
 ## Events (daemon → UI)
 
 | Event | Payload |
 |---|---|
-| `event.state` | `{from, to, reason, server}` — every state-machine edge |
+| `event.state` | `{from, to, reason, server, killSwitchActive?}` — every state-machine edge; the desktop reports whether firewall protection is still active. |
 | `event.servers` | `[Server]` — list changed (refresh/test result) |
 | `event.subscriptions` | `[Subscription]` — metadata changed |
 | `event.stats` | traffic tick (1 Hz while connected) |

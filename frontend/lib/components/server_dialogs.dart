@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/clipboard.dart';
 import '../l10n/labels.dart';
 import '../widgets/server_order.dart' show tr;
@@ -14,7 +15,12 @@ import '../widgets/honey.dart';
 Future<void> showServerEditor(
     BuildContext context, AppStore store, Server? existing) async {
   final isNew = existing == null;
-  final name = TextEditingController(text: existing?.name ?? '');
+  final name = TextEditingController(
+      text: existing == null
+          ? ''
+          : existing.customName.isNotEmpty
+              ? existing.customName
+              : existing.name);
   final address = TextEditingController(text: existing?.address ?? '');
   final port = TextEditingController(
       text: existing != null ? '${existing.port}' : '443');
@@ -52,7 +58,13 @@ Future<void> showServerEditor(
                   : name.text.trim();
               final s = existing != null
                   ? existing.copyWith(
-                      name: editedName,
+                      name: existing.subscriptionId.isEmpty
+                          ? editedName
+                          : existing.name,
+                      customName: existing.subscriptionId.isEmpty ||
+                              name.text.trim() == existing.name
+                          ? ''
+                          : name.text.trim(),
                       address: address.text.trim(),
                       port: int.tryParse(port.text.trim()) ?? 0,
                       protocol: protocol,
@@ -224,63 +236,146 @@ Future<void> showServerEditor(
   );
 }
 
-/// Import dialog: paste a share link (§8, §13).
-Future<void> showImportDialog(BuildContext context, AppStore store) async {
-  final link = TextEditingController();
-  await showConnectiveDialog<void>(
+String _importMessage(BuildContext c, ServerImport? result) {
+  if (result == null) {
+    return tr(c, 'Could not import servers. Try again.',
+        'ورود سرورها ناموفق بود. دوباره تلاش کنید.');
+  }
+  final (:added, :duplicates, :invalid) = result;
+  if (added == 0 && duplicates == 0) {
+    return tr(
+        c,
+        'No valid server links found. Use VLESS, VMess, Trojan or Shadowsocks.',
+        'پیوند سرور معتبری پیدا نشد. از VLESS، VMess، Trojan یا Shadowsocks استفاده کنید.');
+  }
+  return [
+    if (added > 0)
+      tr(c, added == 1 ? 'Added 1 server' : 'Added $added servers',
+          '$added سرور اضافه شد'),
+    if (duplicates > 0)
+      tr(c, 'Duplicates skipped: $duplicates', 'تکراری: $duplicates'),
+    if (invalid > 0)
+      tr(c, 'Invalid links: $invalid', 'پیوند نامعتبر: $invalid'),
+  ].join(' · ');
+}
+
+void _importFeedback(BuildContext context, String message) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// Clipboard, QR and share intents can import a batch without opening the editor.
+Future<bool> importManualText(
+    BuildContext context, AppStore store, String text) async {
+  final result = await store.importServers(text);
+  if (context.mounted) {
+    _importFeedback(context, _importMessage(context, result));
+  }
+  return (result?.added ?? 0) > 0;
+}
+
+Future<bool> importManualClipboard(BuildContext context, AppStore store) async {
+  String? text;
+  try {
+    text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+  } on PlatformException {
+    if (context.mounted) {
+      _importFeedback(
+          context,
+          tr(context, 'Could not read the clipboard',
+              'خواندن کلیپ‌بورد ناموفق بود'));
+    }
+    return false;
+  }
+  if (!context.mounted) return false;
+  if (text == null || text.isEmpty) {
+    _importFeedback(
+        context, tr(context, 'Clipboard is empty', 'کلیپ‌بورد خالی است'));
+    return false;
+  }
+  return importManualText(context, store, text);
+}
+
+Future<bool> showImportDialog(BuildContext context, AppStore store) async {
+  String? error;
+  var busy = false;
+  final result = await showConnectiveDialog<ServerImport>(
     context: context,
-    builder: (c) => HoneyDialog(
-      title: localized(c, 'Import server'),
-      subtitle: localized(c, 'Paste a share link — Connective parses the rest'),
-      icon: Icons.link_rounded,
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: Text(localized(c, 'Cancel'))),
-        FilledButton(
-          onPressed: () {
-            Navigator.pop(c);
-            final l = link.text.trim();
-            if (l.isNotEmpty) store.importServer(l);
-          },
-          child: Text(localized(c, 'Import')),
-        ),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextField(
-            controller: link,
-            autofocus: true,
-            maxLines: 4,
-            minLines: 3,
-            style:
-                const TextStyle(fontSize: ConnectiveTheme.fs12_5, height: 1.5),
-            decoration: const InputDecoration(
-              labelText: 'Paste share link (vless://, vmess://, …)',
-              alignLabelWithHint: true,
-            ),
-          ),
-          const SizedBox(height: ConnectiveTheme.s12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.lock_outline_rounded,
-                  size: 14, color: ConnectiveTheme.of(c).textTertiary),
-              const SizedBox(width: ConnectiveTheme.s7),
-              Expanded(
-                child: Text(
-                  'Credentials are stored locally and never leave this device.',
-                  style: ConnectiveTheme.of(c).caption.copyWith(
-                      height: 1.4, color: ConnectiveTheme.of(c).textTertiary),
-                ),
+    builder: (_) => DialogFields(
+        initial: const [''],
+        builder: (c, update, fields) {
+          final link = fields.single;
+          Future<void> submit() async {
+            final text = link.text.trim();
+            if (text.isEmpty) {
+              update(() => error =
+                  tr(c, 'Enter at least one link', 'حداقل یک پیوند وارد کنید'));
+              return;
+            }
+            update(() => busy = true);
+            final imported = await store.importServers(text);
+            if (!c.mounted || ModalRoute.of(c)?.isCurrent != true) return;
+            if (imported != null && imported.added > 0) {
+              Navigator.pop(c, imported);
+              return;
+            }
+            update(() {
+              busy = false;
+              error = _importMessage(c, imported);
+            });
+          }
+
+          return HoneyDialog(
+            title: localized(c, 'Import server'),
+            icon: Icons.link_rounded,
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: Text(localized(c, 'Cancel'))),
+              FilledButton(
+                key: const Key('manual-import-submit'),
+                onPressed: busy ? null : submit,
+                child: Text(busy ? '…' : localized(c, 'Import')),
               ),
             ],
-          ),
-        ],
-      ),
-    ),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(tr(c, 'Type or paste one server link per line.',
+                  'هر پیوند سرور را در یک خط بنویسید یا بچسبانید.')),
+              const SizedBox(height: ConnectiveTheme.s12),
+              TextField(
+                key: const Key('manual-server-links'),
+                controller: link,
+                enabled: !busy,
+                autofocus: true,
+                minLines: 3,
+                maxLines: 7,
+                keyboardType: TextInputType.multiline,
+                textDirection: TextDirection.ltr,
+                autocorrect: false,
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                onChanged: (_) {
+                  if (error != null) update(() => error = null);
+                },
+                style: const TextStyle(
+                    fontSize: ConnectiveTheme.fs12_5, height: 1.5),
+                decoration: InputDecoration(
+                  hintText: 'vless://…\nvmess://…\ntrojan://…\nss://…',
+                  errorText: error,
+                  errorMaxLines: 5,
+                ),
+              ),
+            ]),
+          );
+        }),
   );
+  if (result == null) return false;
+  if (context.mounted) {
+    _importFeedback(context, _importMessage(context, result));
+  }
+  return true;
 }
 
 /// Copy helper with snackbar feedback.

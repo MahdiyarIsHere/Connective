@@ -16,10 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"connective/backend/internal/logging"
@@ -75,6 +77,9 @@ type Fetcher interface {
 // interpolating it leaked the credential into logs/UI. Subscription
 // bodies are untrusted input; credentials in cleartext are not fetched.
 func Validate(sub *Subscription) error {
+	if sub.UpdateInterval < 0 || sub.UpdateInterval > 365*24*time.Hour || len(sub.UserAgent) > 256 || strings.ContainsAny(sub.UserAgent, "\r\n\x00") {
+		return fmt.Errorf("invalid subscription interval or user agent")
+	}
 	if strings.TrimSpace(sub.ID) == "" {
 		return fmt.Errorf("subscription has no id")
 	}
@@ -120,12 +125,22 @@ func sanitizeFetchError(err error) error {
 
 // HTTPFetcher is the production Fetcher.
 type HTTPFetcher struct {
-	Client *http.Client
+	ProxyOnly      bool
+	KeepDuplicates bool
+	UserAgent      string
+	Client         *http.Client
 	// ProxyURL, when set with TryProxy, is attempted first; a proxy
 	// failure falls back to a direct fetch (v2rayN parity). The daemon
 	// points this at the live mixed inbound while connected.
 	ProxyURL string
 	TryProxy bool
+}
+
+// BindSockets bypasses environment proxies and applies the requested route
+// to each new socket, including redirects. Never reuse an old connection.
+func (f *HTTPFetcher) BindSockets(control func(string, string, syscall.RawConn) error) {
+	d := net.Dialer{Control: control}
+	f.Client.Transport = &http.Transport{DisableKeepAlives: true, DialContext: d.DialContext}
 }
 
 // NewHTTPFetcher builds a fetcher with a sane timeout.
@@ -139,6 +154,12 @@ func NewHTTPFetcher(timeout time.Duration) *HTTPFetcher {
 // Fetch downloads the raw subscription body and returns the value of the
 // subscription-userinfo header (possibly empty).
 func (f *HTTPFetcher) Fetch(ctx context.Context, url string) (string, string, error) {
+	if f.ProxyOnly {
+		if f.ProxyURL == "" {
+			return "", "", fmt.Errorf("subscription requires a connected proxy")
+		}
+		return f.fetchVia(ctx, url, f.ProxyURL)
+	}
 	if f.TryProxy && f.ProxyURL != "" {
 		if body, info, err := f.fetchVia(ctx, url, f.ProxyURL); err == nil {
 			return body, info, nil
@@ -184,7 +205,11 @@ func (f *HTTPFetcher) fetchVia(ctx context.Context, url, proxyURL string) (strin
 		// url.Parse errors embed the raw URL (with query token).
 		return "", "", fmt.Errorf("bad subscription url")
 	}
-	req.Header.Set("User-Agent", "connective/0.1")
+	ua := f.UserAgent
+	if ua == "" {
+		ua = "connective/0.1"
+	}
+	req.Header.Set("User-Agent", ua)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("subscription download failed: %w", sanitizeFetchError(err))
@@ -222,6 +247,13 @@ func UpdateOne(ctx context.Context, f Fetcher, sub *Subscription) (*UpdateResult
 	if err := Validate(sub); err != nil {
 		return nil, err
 	}
+	keep := false
+	if httpFetcher, ok := f.(*HTTPFetcher); ok {
+		copy := *httpFetcher
+		copy.UserAgent = sub.UserAgent
+		keep = copy.KeepDuplicates
+		f = &copy
+	}
 	body, userinfo, err := f.Fetch(ctx, sub.URL)
 	if err != nil {
 		return nil, err
@@ -240,7 +272,7 @@ func UpdateOne(ctx context.Context, f Fetcher, sub *Subscription) (*UpdateResult
 		}
 		body += "\n" + more
 	}
-	return parseBody(body, userinfo, sub.ID)
+	return parseLinks(body, userinfo, sub.ID, keep)
 }
 
 // UpdateAll refreshes every enabled subscription, collecting per-sub
@@ -281,6 +313,10 @@ func Update(ctx context.Context, f Fetcher, subURL, subID string) (*UpdateResult
 }
 
 func parseBody(body, userinfo, subID string) (*UpdateResult, error) {
+	return parseLinks(body, userinfo, subID, false)
+}
+
+func parseLinks(body, userinfo, subID string, keep bool) (*UpdateResult, error) {
 	links := SplitLinks(body)
 	if len(links) == 0 {
 		return nil, fmt.Errorf("subscription contains no server links")
@@ -293,7 +329,7 @@ func parseBody(body, userinfo, subID string) (*UpdateResult, error) {
 			// One bad entry must not poison the whole subscription.
 			continue
 		}
-		if seen[s.Key()] {
+		if !keep && seen[s.Key()] {
 			continue // duplicate node in the same fetch
 		}
 		seen[s.Key()] = true
@@ -385,13 +421,18 @@ func ParseUserInfo(header string) Traffic {
 // vanished remotely are dropped; purely local servers (other subscription
 // IDs, or none) are left untouched by the caller.
 func Merge(existing, fresh []*servers.Server) []*servers.Server {
-	byKey := make(map[string]*servers.Server, len(existing))
+	type identity struct{ subscription, key string }
+	byKey := make(map[identity][]*servers.Server, len(existing))
 	for _, s := range existing {
-		byKey[s.Key()] = s
+		k := identity{s.SubscriptionID, s.Key()}
+		byKey[k] = append(byKey[k], s)
 	}
 	merged := make([]*servers.Server, 0, len(fresh))
 	for _, f := range fresh {
-		if old, ok := byKey[f.Key()]; ok {
+		k := identity{f.SubscriptionID, f.Key()}
+		if bucket := byKey[k]; len(bucket) > 0 {
+			old := bucket[0]
+			byKey[k] = bucket[1:]
 			f.ID = old.ID
 			f.Favorite = old.Favorite
 			f.CustomName = old.CustomName

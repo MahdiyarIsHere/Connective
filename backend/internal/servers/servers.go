@@ -129,7 +129,11 @@ func (s *Server) CopyTestsFrom(old *Server) {
 }
 
 func (s *Server) SameOutbound(old *Server) bool {
-	return s.Key() == old.Key() && s.SNI == old.SNI && s.ALPN == old.ALPN && s.Fingerprint == old.Fingerprint
+	return s.outboundKey() == old.outboundKey()
+}
+
+func (s *Server) outboundKey() [4]string {
+	return [4]string{s.Key(), s.SNI, s.ALPN, s.Fingerprint}
 }
 
 // DisplayName returns the user-visible name: the local custom name, then

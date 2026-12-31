@@ -12,6 +12,7 @@ import (
 
 // Settings is the full application configuration.
 type Settings struct {
+	Advanced
 	AutoConnect bool   `json:"autoConnect"`
 	RoutingMode string `json:"routingMode"`
 	DNSMode     string `json:"dnsMode"`
@@ -123,6 +124,9 @@ func Defaults() Settings {
 // settings.update handler checks this BEFORE Validate (which resolves
 // legacy combinations on load).
 func (s Settings) Conflict() error {
+	if err := s.CheckAdvanced(); err != nil {
+		return err
+	}
 	if err := s.checkDomains(); err != nil {
 		return err
 	}
@@ -174,6 +178,7 @@ func (s Settings) ValidateMTU() error {
 
 // Validate fixes out-of-range values in place.
 func (s *Settings) Validate() {
+	s.validateAdvanced()
 	if s.checkDomains() != nil {
 		s.DomainRules = nil
 	}

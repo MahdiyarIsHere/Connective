@@ -288,7 +288,7 @@ class _ServerRowState extends State<ServerRow> {
                 onPressed: () => store.testServers([server.id]),
               ),
               CButton(
-                label: 'Download speed test · 10 MB',
+                label: 'Download speed test · ${store.downloadMB} MB',
                 icon: Icons.download_rounded,
                 onPressed: () => store.testDownload([server.id]),
               ),

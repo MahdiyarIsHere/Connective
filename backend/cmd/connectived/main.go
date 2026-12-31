@@ -138,11 +138,12 @@ type Daemon struct {
 	// daemon.shutdown, signal, or last-client safety net); run() then
 	// tears the tunnel down and exits. The client bookkeeping lets the
 	// daemon outlive a crashed UI only by the short grace period.
-	shutdownCh   chan struct{}
-	shutdownOnce sync.Once
-	clientMu     sync.Mutex
-	hadClient    bool
-	graceTimer   *time.Timer
+	shutdownCh        chan struct{}
+	subscriptionReady chan struct{}
+	shutdownOnce      sync.Once
+	clientMu          sync.Mutex
+	hadClient         bool
+	graceTimer        *time.Timer
 
 	// settingsWriteMu serializes settings read-modify-write cycles
 	// (see hUpdateSettings).
@@ -251,6 +252,7 @@ func run() error {
 	// update — result.json present, no recover anywhere in the daemon).
 	d.ipc = ipc.NewServer()
 	d.shutdownCh = make(chan struct{})
+	d.subscriptionReady = make(chan struct{}, 1)
 	d.ipc.SetOnClientsChanged(d.onClientsChanged)
 	d.wireLogSink()
 	d.initUpdates()
@@ -273,15 +275,16 @@ func run() error {
 	go d.ipc.Serve(l)
 	log.Info("connectived listening on %s", sockPath)
 	d.machine.Subscribe(func(e connection.Event) {
+		// Transitions and firewall mutations are serialized by connMu. This
+		// synchronous callback holds the machine lock; never take d.mu here.
 		d.ipc.Broadcast(ipc.EventStateChanged, map[string]any{
 			"from": string(e.From), "to": string(e.To),
 			"reason": e.Reason, "server": e.Server,
+			"killSwitchActive": d.appliedKill,
 		})
 	})
 
-	if d.settings.UpdateOnStart {
-		go d.startupUpdate()
-	}
+	go d.subscriptionLoop(d.settingsSnapshot().UpdateOnStart)
 	if m := d.updateManager(); m != nil {
 		go m.MaybeCheckOnStartup()
 	}
@@ -514,20 +517,6 @@ func (d *Daemon) persistServers() {
 	_ = d.store.Save(persistence.DocSelection, &d.sel)
 }
 
-func (d *Daemon) startupUpdate() {
-	time.Sleep(3 * time.Second)
-	d.mu.Lock()
-	subs := d.subs
-	enabled := d.settings.UpdateOnStart
-	d.mu.Unlock()
-	if !enabled || len(subs) == 0 {
-		return
-	}
-	if _, err := d.refreshSubscriptions(""); err != nil {
-		d.log.Warn("startup subscription update: %v", err)
-	}
-}
-
 // --- core/sing-box resolution ---
 
 func (d *Daemon) singBoxPath() (string, error) {
@@ -616,13 +605,24 @@ func (d *Daemon) Connect(serverID string) error {
 	if st != connection.StDisconnected && st != connection.StError {
 		return fmt.Errorf("busy: %s", st)
 	}
-	if st == connection.StError {
+	protectedRetry := st == connection.StError && d.appliedKill
+	if protectedRetry {
+		if !d.settingsSnapshot().KillSwitch {
+			return errors.New("disconnect to release the active kill switch first")
+		}
+		// Do not open egress between a failed session and a manual retry.
+		d.stopMonitors()
+		d.stopCore()
+		if err := d.disconnectIncompleteErr(errors.Join(d.cleanupNetwork(true), d.restoreSysProxy())); err != nil {
+			return err
+		}
+	} else if st == connection.StError {
 		if err := d.disconnect("retry pending disconnect"); err != nil {
 			return err
 		}
 	}
 	if err := d.connectLocked(ctx, serverID, "user"); err != nil {
-		return d.failConnect(ctx, err, false)
+		return d.failConnect(ctx, err, protectedRetry)
 	}
 	return nil
 }
@@ -643,7 +643,7 @@ func (d *Daemon) failConnect(ctx context.Context, err error, reconnect bool) err
 		return err // rejected request, no session was started
 	}
 	d.stopCore()
-	cleanupErr := errors.Join(d.cleanupApplied(), d.restoreSysProxy())
+	cleanupErr := errors.Join(d.cleanupNetwork(reconnect && !cancelled), d.restoreSysProxy())
 	d.removeCoreConfig()
 	if incomplete := d.disconnectIncompleteErr(cleanupErr); incomplete != nil {
 		d.log.Error("connect cleanup incomplete: %v", incomplete)
@@ -661,12 +661,6 @@ func (d *Daemon) failConnect(ctx context.Context, err error, reconnect bool) err
 	}
 	return err
 }
-
-// connectBudget bounds one whole connect attempt: previously AUTO
-// candidates could each burn their own
-// startup/verify/helper timeouts with no overall bound and no way
-// for Disconnect to interrupt except waiting out connMu.
-const connectBudget = 3 * time.Minute
 
 func (d *Daemon) connectLocked(ctx context.Context, serverID, reason string) error {
 	d.cancelTests()
@@ -774,8 +768,16 @@ func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st se
 	// every real daemon entry from the bounded log ring within a
 	// minute and buried the Logs view. Errors and warnings still flow
 	// through logCoreLine at their own severity.
+	if st.AutoMTU {
+		if iface, err := routing.Uplink(); err == nil && iface.MTU >= settings.MinMTU {
+			st.MTU = min(iface.MTU, settings.MaxMTU)
+		} else {
+			st.MTU = settings.DefaultMTU
+		}
+	}
 	opts := configgen.Options{
-		LogLevel:     "warn",
+		Network:      st.Advanced,
+		LogLevel:     st.CoreLogLevel(),
 		MixedPort:    st.MixedPort,
 		AllowLan:     st.AllowLan,
 		TunEnabled:   st.TunEnabled,
@@ -1132,7 +1134,7 @@ func (d *Daemon) ensureCoreGone() {
 // Register while holding connMu. Shutdown and Disconnect cancel BEFORE
 // waiting on connMu, including when the attempt is verifying the path.
 func (d *Daemon) beginConnect() (context.Context, func()) {
-	ctx, cancel := context.WithTimeout(context.Background(), connectBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), d.settingsSnapshot().ConnectBudget())
 	d.connCancelMu.Lock()
 	if d.closing {
 		cancel()
@@ -1300,10 +1302,10 @@ func (d *Daemon) disconnect(reason string) error {
 		d.log.Debug("disconnect ignored: already disconnected (%s)", reason)
 		return nil
 	}
-	// StError and wedged transients have no disconnecting edge; they
-	// still need the same cleanup, then a forced reset — but only
-	// once cleanup actually succeeded (see below).
-	if st == connection.StError || d.recoveryUnderway() {
+	// A session retrying its outbound path still has a live tunnel and
+	// follows the normal disconnecting edge. Reset wedged startup states
+	// only after their cleanup has succeeded.
+	if st == connection.StError || (st != connection.StReconnecting && d.recoveryUnderway()) {
 		d.log.Warn("disconnect from %s: forcing cleanup", st)
 		d.stopMonitors()
 		d.stopCore()
@@ -1396,6 +1398,12 @@ func (d *Daemon) restoreSysProxy() error {
 // the user may have toggled killSwitch/TunEnabled mid-session and the
 // old rules/device would otherwise leak.
 func (d *Daemon) cleanupApplied() error {
+	return d.cleanupNetwork(false)
+}
+
+// On an unexpected drop only explicit disconnect or shutdown may lift an
+// installed firewall. Keep its persisted marker so cleanup can be retried.
+func (d *Daemon) cleanupNetwork(keepFirewall bool) error {
 	if d.coreStillAlive() {
 		return fmt.Errorf("deferring cleanup while core %d is still running", d.lastCorePid)
 	}
@@ -1404,7 +1412,7 @@ func (d *Daemon) cleanupApplied() error {
 	tun := d.appliedTun
 	d.mu.Unlock()
 	var errs []error
-	if kill {
+	if kill && !keepFirewall {
 		if err := d.runHelper("killswitch-off", "--state", filepath.Join(d.dataDir, "killswitch.state")); err != nil {
 			d.log.Error("kill switch cleanup: %v", err)
 			errs = append(errs, fmt.Errorf("kill switch cleanup: %w", err))
@@ -1697,7 +1705,11 @@ type monSet struct {
 	core      *core.Manager
 	tracker   *stats.Tracker
 	connectAt time.Time
-	failCount int
+	// Serialize the watcher and periodic checks, never the user's Disconnect.
+	probeMu    sync.Mutex
+	failCount  int
+	pathFailed bool
+	retries    int
 }
 
 // monActive reports whether m is still the current generation.
@@ -1713,6 +1725,10 @@ func (d *Daemon) startMonitors(st settings.Settings) {
 	m := &monSet{settings: st, ctx: ctx, cancel: cancel, core: d.coreMgr, tracker: d.tracker, connectAt: d.connectAt}
 	d.mons = m
 	d.monMu.Unlock()
+	select {
+	case d.subscriptionReady <- struct{}{}:
+	default:
+	}
 	go d.statsLoop(m)
 	go d.healthLoop(m, st)
 	w := &monitor.Watcher{
@@ -1779,17 +1795,31 @@ func (d *Daemon) healthLoop(m *monSet, st settings.Settings) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	tick := time.NewTicker(interval)
+	tick := time.NewTimer(interval)
 	defer tick.Stop()
+	last := time.Now().Round(0)
+	wake := time.NewTicker(5 * time.Second)
+	defer wake.Stop()
 	for {
 		select {
 		case <-m.ctx.Done():
 			return
+		case <-wake.C:
+			now := time.Now().Round(0)
+			if st.ResumeAfterSleep && now.Sub(last) > 15*time.Second {
+				d.onNetworkChange(m, st)
+			}
+			last = now
 		case <-tick.C:
 			if !d.monActive(m) {
 				return
 			}
 			d.checkHealth(m, st)
+			next := interval
+			if d.machine.State() == connection.StReconnecting {
+				next = st.RetryDelay(interval)
+			}
+			tick.Reset(next)
 		}
 	}
 }
@@ -1869,9 +1899,8 @@ func (d *Daemon) verifyOutbound(ctx context.Context, st settings.Settings) error
 	return nil
 }
 
-// Re-check the route after a network change and on health ticks. A
-// direct HTTP request can succeed over bare Wi-Fi if the TUN route fell out.
-func (d *Daemon) probeSession(m *monSet, st settings.Settings) error {
+// A direct HTTP request can succeed over bare Wi-Fi if the TUN route fell out.
+func verifyTunnel(m *monSet, st settings.Settings) error {
 	if m.core == nil || !m.core.Running() {
 		return errors.New("core stopped")
 	}
@@ -1880,48 +1909,106 @@ func (d *Daemon) probeSession(m *monSet, st settings.Settings) error {
 			return err
 		}
 	}
-	return d.probePaths(m.ctx, st)
+	return nil
 }
 
-// checkHealth is a truthful watchdog, NOT a recovery trigger: it
-// probes the active path on the chosen server and, after two
-// consecutive failures (or a dead core), parks the machine in Error
-// on that same server with the core stopped. It never switches to
-// another server, never marks the chosen server "unhealthy" to steer
-// a later pick, and never reconnects on its own — the user reconnects
-// explicitly. A single transient failure only logs.
+func (d *Daemon) probeSession(m *monSet, st settings.Settings) error {
+	if err := verifyTunnel(m, st); err != nil {
+		return err
+	}
+	err := d.probePaths(m.ctx, st)
+	// A probe may take several seconds. Recheck before declaring recovery
+	// or attributing a failure solely to the outbound path.
+	if localErr := verifyTunnel(m, st); localErr != nil {
+		return localErr
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPathDown, err)
+	}
+	return nil
+}
+
+// The active server and its system settings remain in use while retrying.
+func (d *Daemon) hasSession() bool {
+	st := d.machine.State()
+	return st == connection.StConnected || st == connection.StReconnecting
+}
+
 func (d *Daemon) checkHealth(m *monSet, st settings.Settings) {
-	if !d.machine.Connected() {
+	m.probeMu.Lock()
+	defer m.probeMu.Unlock()
+	if !d.monActive(m) || !d.hasSession() {
 		return
 	}
-	err := d.probeSession(m, st)
-	if !d.monActive(m) {
+	d.recordProbe(m, d.probeSession(m, st), false)
+}
+
+// Called with probeMu held. Never hold connMu over network I/O; a user
+// disconnect cancels the probes and invalidates their generation instead.
+func (d *Daemon) recordProbe(m *monSet, err error, networkChange bool) {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	if !d.monActive(m) || !d.hasSession() {
 		return
 	}
 	if err == nil {
 		m.failCount = 0
+		m.retries = 0
+		if d.machine.State() == connection.StReconnecting {
+			d.log.Info("health: outbound path recovered on the same server")
+			_ = d.machine.Transition(connection.StConnected, "outbound path recovered")
+		}
 		return
+	}
+	// A previous HTTP timeout must not count as confirmation that the
+	// local core or route has gone away.
+	pathFailed := errors.Is(err, errPathDown)
+	if m.pathFailed != pathFailed {
+		m.pathFailed, m.failCount = pathFailed, 0
 	}
 	m.failCount++
-	d.log.Warn("health probe failed (%d/2): %v", m.failCount, err)
-	if m.failCount < 2 {
+	threshold := m.settings.Threshold(2)
+	if m.failCount <= threshold {
+		d.log.Warn("health probe failed (%d/%d): %v", m.failCount, threshold, err)
+	}
+	if m.failCount < threshold {
 		return
 	}
-	// Confirmed dead path. Take connMu so no connect/disconnect can
-	// race the teardown, re-check ownership, then stop being
-	// "connected" — on the same server the user picked.
-	d.connMu.Lock()
-	defer d.connMu.Unlock()
-	if !d.monActive(m) || !d.machine.Connected() {
+	if pathFailed && !m.settings.DisableRecovery && (m.settings.RetryLimit == 0 || m.retries < m.settings.RetryLimit) {
+		m.retries++
+		// Keep the same core, routes, proxy and kill switch. The next
+		// successful probe of every enabled inbound ends the outage.
+		if d.machine.Connected() {
+			d.log.Warn("health: outbound path unavailable; keeping tunnel and retrying the same server")
+			_ = d.machine.Transition(connection.StReconnecting, "retrying outbound path")
+		}
 		return
 	}
-	d.log.Error("health: connection to %s is dead (core or path), moving to error on the same server; no server switch, reconnect manually", d.machine.ServerID())
+	if networkChange && !pathFailed && !m.settings.DisableRecovery {
+		d.mu.Lock()
+		cool := time.Since(d.lastRecovery) < 90*time.Second
+		d.mu.Unlock()
+		if cool {
+			d.log.Info("network change: within recovery cooldown")
+			return
+		}
+		d.noteRecovery()
+		if d.machine.Connected() {
+			_ = d.machine.Transition(connection.StReconnecting, "network change")
+		}
+		d.reconnectLocked(m.settings)
+		return
+	}
+	d.log.Error("health: recovery stopped; reconnect manually: %v", err)
 	d.stopMonitors()
 	d.stopCore()
-	_ = d.cleanupApplied()
-	_ = d.restoreSysProxy()
+	cleanup := errors.Join(d.cleanupNetwork(true), d.restoreSysProxy())
 	d.removeCoreConfig()
-	_ = d.machine.Transition(connection.StError, "health probe failed: connection dead")
+	if incomplete := d.disconnectIncompleteErr(cleanup); incomplete != nil {
+		d.log.Error("health: %v", incomplete)
+		err = errors.Join(err, incomplete)
+	}
+	_ = d.machine.Transition(connection.StError, "health probe failed: "+err.Error())
 }
 
 // recoveryUnderway reports whether a connect/reconnect flow already owns
@@ -2067,7 +2154,7 @@ func tunExcludes(ctx context.Context, targets []*servers.Server) []string {
 	return out
 }
 
-func (d *Daemon) reconnectLocked() {
+func (d *Daemon) reconnectLocked(st settings.Settings) {
 	d.cancelTests()
 	id := d.machine.ServerID()
 	ctx, done := d.beginConnect()
@@ -2081,7 +2168,7 @@ func (d *Daemon) reconnectLocked() {
 		_ = d.machine.Transition(connection.StError, err.Error())
 		return
 	}
-	if err := d.reconnectWith(ctx, id); err != nil {
+	if err := d.reconnectWith(ctx, id, st); err != nil {
 		_ = d.failConnect(ctx, err, true)
 	}
 }
@@ -2089,7 +2176,7 @@ func (d *Daemon) reconnectLocked() {
 // reconnectWith restarts the core on the SAME server (network-change
 // recovery). It never re-picks: serverID (the active server) or, when
 // empty, the stored manual selection is the only possible target.
-func (d *Daemon) reconnectWith(ctx context.Context, serverID string) error {
+func (d *Daemon) reconnectWith(ctx context.Context, serverID string, st settings.Settings) error {
 	d.mu.Lock()
 	wanted := serverID
 	if wanted == "" {
@@ -2105,7 +2192,6 @@ func (d *Daemon) reconnectWith(ctx context.Context, serverID string) error {
 		}
 	}
 	tunApplied := d.appliedTun
-	st := d.settings
 	d.mu.Unlock()
 	if target == nil {
 		return fmt.Errorf("no server to reconnect to: pick a server first")
@@ -2152,21 +2238,15 @@ func (d *Daemon) reconnectWith(ctx context.Context, serverID string) error {
 }
 
 func (d *Daemon) onNetworkChange(m *monSet, st settings.Settings) {
-	if !d.monActive(m) || !d.machine.Connected() {
+	m.probeMu.Lock()
+	defer m.probeMu.Unlock()
+	if !d.monActive(m) || !d.hasSession() {
 		d.log.Info("network change: standing down, machine is %s", d.machine.State())
 		return
 	}
-	// Cooldown: never launch recoveries more often than this; noisy
-	// hosts (DHCP churn, VPN peer activity) flap snapshots.
-	d.mu.Lock()
-	cool := time.Since(d.lastRecovery) < 90*time.Second
-	d.mu.Unlock()
-	if cool {
-		d.log.Info("network change: within cooldown, re-verifying only")
-	}
-	// Double probe: a single failure can be transient; reconnect only
-	// on two consecutive failures 5s apart.
-	for i := 0; i < 2; i++ {
+	// Confirm failures on the new network before rebuilding the TUN.
+	m.failCount = 0
+	for i := 0; i < st.Threshold(2); i++ {
 		if i > 0 {
 			select {
 			case <-m.ctx.Done():
@@ -2174,26 +2254,12 @@ func (d *Daemon) onNetworkChange(m *monSet, st settings.Settings) {
 			case <-time.After(5 * time.Second):
 			}
 		}
-		if err := d.probeSession(m, st); err == nil {
-			d.log.Info("post-change probe ok, keeping connection")
+		err := d.probeSession(m, st)
+		d.recordProbe(m, err, true)
+		if err == nil || m.ctx.Err() != nil {
 			return
-		} else if m.ctx.Err() != nil {
-			return
-		} else {
-			d.log.Warn("post-change probe %d failed: %v", i+1, err)
 		}
 	}
-	if cool {
-		return
-	}
-	d.connMu.Lock()
-	defer d.connMu.Unlock()
-	if !d.monActive(m) || !d.machine.Connected() {
-		return
-	}
-	d.noteRecovery()
-	_ = d.machine.Transition(connection.StReconnecting, "network change")
-	d.reconnectLocked()
 }
 
 // --- subscriptions refresh ---
@@ -2205,19 +2271,37 @@ func (d *Daemon) refreshSubscriptions(onlyID string) (int, error) {
 		cp := *s
 		subs[i] = &cp
 	}
-	proxy := ""
-	if d.machine.Connected() && d.settings.MixedPort > 0 {
-		proxy = fmt.Sprintf("http://127.0.0.1:%d", d.settings.MixedPort)
-	}
-	timeout := time.Duration(d.settings.TestTimeoutMs) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
+	policy := d.settings.Advanced
+	knownTun, kill := d.appliedTun, d.appliedKill
 	d.mu.Unlock()
 
-	f := subscriptions.NewHTTPFetcher(timeout)
-	if proxy != "" {
-		f.TryProxy, f.ProxyURL = true, proxy
+	f := subscriptions.NewHTTPFetcher(30 * time.Second)
+	f.KeepDuplicates = policy.KeepDuplicates
+	d.monMu.Lock()
+	m := d.mons
+	d.monMu.Unlock()
+	if policy.SubRoute == "direct" {
+		if kill {
+			return 0, fmt.Errorf("direct subscription refresh blocked by kill switch")
+		}
+		if knownTun {
+			iface, err := routing.Uplink()
+			if err != nil {
+				return 0, err
+			}
+			f.BindSockets(controlpkg.BindToInterface(controlpkg.NewDefaultInterfaceFinder(), iface.Name, iface.Index))
+		} else {
+			f.BindSockets(nil)
+		}
+	} else {
+		f.ProxyOnly = policy.SubRoute == "vpn"
+		if m != nil && d.hasSession() && m.settings.MixedPort > 0 {
+			f.TryProxy = true
+			f.ProxyURL = fmt.Sprintf("http://127.0.0.1:%d", m.settings.MixedPort)
+		}
+		if f.ProxyOnly && (f.ProxyURL == "" || !d.machine.Connected()) {
+			return 0, fmt.Errorf("subscription refresh requires a connected mixed proxy")
+		}
 	}
 	var targets []*subscriptions.Subscription
 	for _, s := range subs {
@@ -2225,7 +2309,11 @@ func (d *Daemon) refreshSubscriptions(onlyID string) (int, error) {
 			targets = append(targets, s)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	parent := context.Background()
+	if f.ProxyOnly {
+		parent = m.ctx
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	fresh, updated := subscriptions.UpdateAll(ctx, f, targets)
 
@@ -2248,7 +2336,7 @@ func (d *Daemon) refreshSubscriptions(onlyID string) (int, error) {
 	refreshed := map[string]bool{}
 	for _, cur := range d.subs {
 		u, ok := updatedByID[cur.ID]
-		if !ok {
+		if !ok || !cur.Enabled || !u.Enabled || cur.URL != u.URL || cur.UserAgent != u.UserAgent {
 			continue
 		}
 		// Only fetch metadata transfers; the current record keeps
@@ -2373,6 +2461,7 @@ func (d *Daemon) registerHandlers() {
 	d.ipc.Handle(ipc.MethodTestServer, d.hTestServer)
 	d.ipc.Handle("servers.cancelTest", func(json.RawMessage) (any, error) { d.cancelTests(); return struct{}{}, nil })
 	d.ipc.Handle(ipc.MethodAddServer, d.hAddServer)
+	d.ipc.Handle(ipc.MethodImportServers, d.hImportServers)
 	d.ipc.Handle(ipc.MethodUpdateServer, d.hUpdateServer)
 	// servers.edit is an exact alias of servers.update (same handler,
 	// same {server} -> Server contract), matching subscriptions.edit.
@@ -2454,8 +2543,9 @@ func (d *Daemon) hGetState(p json.RawMessage) (any, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return map[string]any{
-		"state":  string(d.machine.State()),
-		"server": d.machine.ServerID(),
+		"state":            string(d.machine.State()),
+		"killSwitchActive": d.appliedKill,
+		"server":           d.machine.ServerID(),
 		// Manual selection, distinct from the connected server above.
 		// Lets the Dashboard show "connected X" vs "selected Y".
 		// Additive: older UIs ignore it.
@@ -2739,6 +2829,35 @@ func (d *Daemon) hTestServer(p json.RawMessage) (any, error) {
 	return map[string]bool{"started": true}, nil
 }
 
+func (d *Daemon) hImportServers(p json.RawMessage) (any, error) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(p, &req); err != nil {
+		return nil, fmt.Errorf("invalid server import")
+	}
+	batch, err := servers.ParseManualLinks(req.Text)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	rows, result := batch.AppendTo(d.serverList, d.settings.KeepDuplicates)
+	if result.Added > 0 {
+		err = d.store.Save(persistence.DocServers, &rows)
+		if err == nil {
+			d.serverList = rows
+		}
+	}
+	d.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if result.Added > 0 {
+		d.broadcastServers()
+	}
+	return result, nil
+}
+
 // hAddServer imports one server from a share link ({link}) or stores a
 // full record ({server}, ID assigned when empty).
 func (d *Daemon) hAddServer(p json.RawMessage) (any, error) {
@@ -2818,7 +2937,7 @@ func (d *Daemon) hRemoveServer(p json.RawMessage) (any, error) {
 	if err := json.Unmarshal(p, &req); err != nil || req.ID == "" {
 		return nil, fmt.Errorf("bad remove request")
 	}
-	if d.machine.Connected() && d.machine.ServerID() == req.ID {
+	if d.hasSession() && d.machine.ServerID() == req.ID {
 		return nil, fmt.Errorf("disconnect first: %s is the active connection", "this server")
 	}
 	d.mu.Lock()
@@ -2903,17 +3022,24 @@ func (d *Daemon) hExportServer(p json.RawMessage) (any, error) {
 
 func (d *Daemon) hAddSubscription(p json.RawMessage) (any, error) {
 	var req struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		UserAgent string `json:"userAgent"`
+		Interval  int    `json:"updateIntervalMin"`
+		Enabled   *bool  `json:"enabled"`
 	}
 	if err := json.Unmarshal(p, &req); err != nil {
 		return nil, fmt.Errorf("bad subscription request: %w", err)
 	}
+	if req.Interval < 0 || req.Interval > 525600 {
+		return nil, fmt.Errorf("invalid refresh interval")
+	}
 	sub := &subscriptions.Subscription{
-		ID:      servers.NewID(),
-		Name:    req.Name,
-		URL:     req.URL,
-		Enabled: true,
+		ID:        servers.NewID(),
+		Name:      req.Name,
+		URL:       req.URL,
+		UserAgent: req.UserAgent, UpdateInterval: time.Duration(req.Interval) * time.Minute,
+		Enabled: req.Enabled == nil || *req.Enabled,
 	}
 	if sub.Name == "" {
 		sub.Name = sub.URL
@@ -2959,12 +3085,12 @@ func (d *Daemon) hListSubscriptions(p json.RawMessage) (any, error) {
 // enabled flag, auto-update interval in minutes, user agent).
 func (d *Daemon) hEditSubscription(p json.RawMessage) (any, error) {
 	var req struct {
-		ID             string `json:"id"`
-		Name           string `json:"name"`
-		URL            string `json:"url"`
-		Enabled        *bool  `json:"enabled"`
-		UpdateInterval int    `json:"updateIntervalMin"`
-		UserAgent      string `json:"userAgent"`
+		ID             string  `json:"id"`
+		Name           string  `json:"name"`
+		URL            string  `json:"url"`
+		Enabled        *bool   `json:"enabled"`
+		UpdateInterval *int    `json:"updateIntervalMin"`
+		UserAgent      *string `json:"userAgent"`
 	}
 	if err := json.Unmarshal(p, &req); err != nil || req.ID == "" {
 		return nil, fmt.Errorf("bad edit request")
@@ -2985,11 +3111,15 @@ func (d *Daemon) hEditSubscription(p json.RawMessage) (any, error) {
 			if req.Enabled != nil {
 				cand.Enabled = *req.Enabled
 			}
-			if req.UpdateInterval >= 0 {
-				cand.UpdateInterval = time.Duration(req.UpdateInterval) * time.Minute
+			if req.UpdateInterval != nil {
+				if *req.UpdateInterval < 0 || *req.UpdateInterval > 525600 {
+					d.mu.Unlock()
+					return nil, fmt.Errorf("invalid subscription interval")
+				}
+				cand.UpdateInterval = time.Duration(*req.UpdateInterval) * time.Minute
 			}
-			if req.UserAgent != "" {
-				cand.UserAgent = req.UserAgent
+			if req.UserAgent != nil {
+				cand.UserAgent = *req.UserAgent
 			}
 			if err := subscriptions.Validate(&cand); err != nil {
 				d.mu.Unlock()
@@ -3056,7 +3186,7 @@ func (d *Daemon) hRemoveSubscription(p json.RawMessage) (any, error) {
 	// would keep running on a vanished record), and never leave
 	// the manual selection pointing at a deleted server.
 	activeID := d.machine.ServerID()
-	if d.machine.Connected() {
+	if d.hasSession() {
 		for _, s := range d.serverList {
 			if s.SubscriptionID == req.ID && s.ID == activeID {
 				d.mu.Unlock()

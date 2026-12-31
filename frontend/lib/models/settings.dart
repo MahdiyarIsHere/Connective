@@ -4,6 +4,40 @@ const int kMaxSplitApps = 200;
 
 /// Application settings mirror (backend/internal/settings JSON).
 class AppSettings {
+  // The Go engine embeds settings.Advanced in the top-level JSON object.
+  // Keep a closed set of keys so older clients never echo unknown IPC data.
+  static const advancedDefaults = <String, Object>{
+    'disableRecovery': false,
+    'reconnectOnDrop': false,
+    'reconnectSec': 0,
+    'retryLimit': 0,
+    'failureThreshold': 0,
+    'connectTimeoutSec': 0,
+    'resumeAfterSleep': false,
+    'testRetries': 0,
+    'downloadMB': 0,
+    'downloadUrl': '',
+    'mobileTimeout': 0,
+    'mobileWorkers': 0,
+    'mobileDownloadMB': 0,
+    'remoteDns': '',
+    'localDns': '',
+    'ipStrategy': '',
+    'dnsCacheSec': 0,
+    'stack': '',
+    'autoMtu': false,
+    'lanMode': '',
+    'blockQuic': false,
+    'subRoute': '',
+    'keepDuplicates': false,
+    'logLevel': '',
+  };
+  final Map<String, Object> advanced;
+  Object option(String key) => advanced[key] ?? advancedDefaults[key]!;
+  bool get reconnectOnDrop => option('reconnectOnDrop') == true;
+  AppSettings patch(Map<String, dynamic> values) =>
+      AppSettings.fromJson({...toJson(), ...values});
+
   /// Interface MTU bounds. Keep in sync with backend
   /// internal/settings.MinMTU / MaxMTU / DefaultMTU: the daemon rejects
   /// anything outside this range and the UI never persists it either.
@@ -40,6 +74,7 @@ class AppSettings {
   final List<String> domainRules;
 
   const AppSettings({
+    this.advanced = const {},
     this.autoConnect = false,
     this.routingMode = 'global',
     this.dnsMode = 'proxy-aware',
@@ -68,6 +103,7 @@ class AppSettings {
   });
 
   AppSettings copyWith({
+    Map<String, Object>? advanced,
     bool? autoConnect,
     String? routingMode,
     String? dnsMode,
@@ -94,6 +130,7 @@ class AppSettings {
     List<String>? domainRules,
   }) =>
       AppSettings(
+        advanced: advanced ?? this.advanced,
         autoConnect: autoConnect ?? this.autoConnect,
         routingMode: routingMode ?? this.routingMode,
         dnsMode: dnsMode ?? this.dnsMode,
@@ -121,6 +158,11 @@ class AppSettings {
       );
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
+        advanced: Map.unmodifiable({
+          for (final e in advancedDefaults.entries)
+            if (j[e.key]?.runtimeType == e.value.runtimeType)
+              e.key: j[e.key] as Object
+        }),
         autoConnect: j['autoConnect'] as bool? ?? false,
         routingMode: j['routingMode'] as String? ?? 'global',
         dnsMode: j['dnsMode'] as String? ?? 'proxy-aware',
@@ -151,6 +193,7 @@ class AppSettings {
       );
 
   Map<String, dynamic> toJson() => {
+        for (final k in advancedDefaults.keys) k: option(k),
         'autoConnect': autoConnect,
         'routingMode': routingMode,
         'dnsMode': dnsMode,

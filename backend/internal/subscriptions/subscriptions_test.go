@@ -27,6 +27,41 @@ func TestSplitLinksPlain(t *testing.T) {
 	}
 }
 
+func TestUserAgentDedupAndScopedMerge(t *testing.T) {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "Test Client" {
+			t.Errorf("unexpected User-Agent %q", r.UserAgent())
+		}
+		fmt.Fprintln(w, vlessA+"\n"+vlessA)
+	}))
+	defer feed.Close()
+	s := &Subscription{ID: "a", Name: "A", URL: feed.URL, UserAgent: "Test Client"}
+	f := NewHTTPFetcher(time.Second)
+	one, err := UpdateOne(t.Context(), f, s)
+	if err != nil || len(one.Servers) != 1 {
+		t.Fatalf("dedup: %v", err)
+	}
+	f.KeepDuplicates = true
+	two, err := UpdateOne(t.Context(), f, s)
+	if err != nil || len(two.Servers) != 2 {
+		t.Fatalf("duplicates: %v", err)
+	}
+	one.Servers[0].SubscriptionID = "other"
+	two.Servers[1].CustomName = "My alias"
+	fresh, err := UpdateOne(t.Context(), f, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := Merge(append(one.Servers, two.Servers...), fresh.Servers)
+	if merged[0].ID != two.Servers[0].ID || merged[1].ID != two.Servers[1].ID || merged[0].ID == merged[1].ID || merged[1].CustomName != "My alias" {
+		t.Fatal("merge lost identity or alias")
+	}
+	s.UserAgent = "abc\r\nX-Test: hi"
+	if Validate(s) == nil {
+		t.Fatal("accepted a multiline header")
+	}
+}
+
 func TestSplitLinksBase64(t *testing.T) {
 	blob := base64.StdEncoding.EncodeToString([]byte(vlessA + "\n" + vlessB + "\n"))
 	links := SplitLinks(blob)

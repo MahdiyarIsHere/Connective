@@ -52,12 +52,12 @@ Future<void> main() async {
   await _bootBackend(store);
   await store.startInsights();
   runApp(ConnectiveApp(store: store, launcher: _launcher));
+  unawaited(store.connectOnLaunch());
 }
 
 /// Android boot: attach to the Kotlin service over channels, load
-/// everything from the Go engine, run the phone layout. No tray, no
-/// window manager, no login integration, no updater — and no boot
-/// auto-connect (the engine forces it off).
+/// everything from the Go engine and run the phone layout. The dashboard
+/// handles launch connection after app unlock and pending shortcuts.
 Future<void> _bootAndroid() async {
   final store = AppStore();
   final bridge = AndroidBridge();
@@ -213,6 +213,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   bool _trayMenuReady = false;
   late Future<void> _traySetup;
   bool _trayConnected = false;
+  bool _trayHasSession = false;
 
   /// Tray Exit, Ctrl+Q, updates and system signals always request a full quit.
   bool _closing = false;
@@ -327,7 +328,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
 
   void _onStoreChanged() {
     _stitchState.launchOnLoginState = widget.store.launchOnLogin;
-    if (_trayActive && _trayConnected != _connected) {
+    if (_trayActive && _trayNeedsUpdate) {
       _traySetup = _traySetup.then((_) => _syncTray());
     }
     final theme = widget.store.settings.theme;
@@ -462,6 +463,13 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   bool get _connected =>
       ConnectionStates.isConnected(widget.store.connectionState);
 
+  // Only a verified tunnel gets the protected icon. During recovery the
+  // menu must still offer Disconnect, including after a failed retry.
+  bool get _trayNeedsUpdate =>
+      _trayConnected != _connected ||
+      _trayHasSession !=
+          ConnectionStates.hasSession(widget.store.connectionState);
+
   Future<void> _setTrayIcon(bool connected) async {
     final icon = connected ? 'tray-connected' : 'tray';
     final extension = Platform.isWindows ? 'ico' : 'png';
@@ -472,7 +480,7 @@ class _ConnectiveAppState extends State<ConnectiveApp>
   // Serialize with setup and teardown. The state can change while the native
   // icon is being installed, including during initial preference loading.
   Future<void> _syncTray() async {
-    if (!mounted || !_trayActive || _trayConnected == _connected) return;
+    if (!mounted || !_trayActive || !_trayNeedsUpdate) return;
     try {
       while (mounted && _trayActive && _trayConnected != _connected) {
         await _setTrayIcon(_connected);
@@ -550,10 +558,11 @@ class _ConnectiveAppState extends State<ConnectiveApp>
 
   Future<void> _refreshTrayMenu() async {
     if (!_trayActive) return;
+    _trayHasSession = ConnectionStates.hasSession(widget.store.connectionState);
     try {
       await trayManager.setContextMenu(Menu(
           items: buildTrayMenuItems(
-        connected: _connected,
+        connected: _trayHasSession,
         onShowApp: _showWindow,
         onToggleConnection: () => widget.store.toggleConnection(),
         onExit: _quit,
@@ -823,9 +832,16 @@ class _ConnectiveAndroidAppState extends State<ConnectiveAndroidApp>
   }
 
   Future<void> _maybeAutoSyncSubs() async {
-    if (!await _updates.autoSyncDue()) return;
-    unawaited(widget.store.updateSubscriptions());
-    await _updates.stampAutoSync();
+    final store = widget.store;
+    if (!store.insights.flag('migratedMobileSync')) {
+      if (!await _updates.autoSyncEnabled()) {
+        await store.updateSettings(
+            store.settings.copyWith(updateOnStart: false, autoSyncSubs: false));
+        if (store.lastError != null) return;
+      }
+      store.insights.set('migratedMobileSync', true);
+    }
+    await store.syncMobileSubscriptions(startup: true);
   }
 
   @override

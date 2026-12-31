@@ -38,6 +38,27 @@ void main() {
     expect(store.settings.testConcurrency, 7);
   });
 
+  test('manual imports persist as a batch without changing the pinned server',
+      () async {
+    await seedServers();
+    final selected = store.servers.first.id;
+    expect(await store.selectServer(selected), isTrue);
+    const first = 'trojan://a@one.test:443#One';
+    const second = 'trojan://b@two.test:443#Two';
+    expect(await store.importServers('$first\n$second $first\ninvalid'),
+        (added: 2, duplicates: 1, invalid: 1));
+    expect(await store.importServers(first),
+        (added: 0, duplicates: 1, invalid: 0));
+    await store.refreshAll();
+    expect(
+        store.servers
+            .where((s) => s.subscriptionId.isEmpty)
+            .map((s) => s.displayName),
+        unorderedEquals(['One', 'Two']));
+    expect(store.selectedServerId, selected);
+    expect(store.activeServerId, isEmpty);
+  });
+
   test(
       'offline backup preserves disabled subscriptions, selection and full server records',
       () async {
@@ -111,6 +132,62 @@ void main() {
     expect(store.testingServers, isEmpty);
     expect(store.servers.every((s) => s.latencyMs >= 0), isTrue);
   });
+
+  test('failed test allows manual connect and a 502 outage recovers in place',
+      () async {
+    if (skipIfHostTunPolluted(lab)) return;
+    await seedServers();
+    final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => probe.close(force: true));
+    var healthy = false;
+    probe.listen((request) {
+      request.response.statusCode =
+          healthy ? HttpStatus.noContent : HttpStatus.badGateway;
+      request.response.close();
+    });
+    await store.updateSettings(store.settings.copyWith(
+      tunEnabled: false,
+      killSwitch: false,
+      mixedPort: lab.mixedPort,
+      clashApiPort: lab.clashPort,
+      corePath: lab.singBox,
+      healthIntervalSec: 5,
+      connectionTestUrl: 'http://127.0.0.1:${probe.port}/generate_204',
+    ));
+    expect(store.lastError, isNull);
+    final id = store.servers.first.id;
+    final done =
+        store.client.events.firstWhere((e) => e['type'] == 'event.testsDone');
+    await store.testServers([id]);
+    await done.timeout(const Duration(seconds: 15));
+    expect(store.servers.firstWhere((s) => s.id == id).health, 'unhealthy');
+
+    healthy = true;
+    await store.connectToServer(id);
+    await store.refreshAll();
+    expect(store.connectionState, 'connected', reason: store.lastError);
+    expect(store.activeServerId, id);
+
+    // Require a direct reconnecting -> connected transition. A teardown,
+    // fresh core startup or switch would emit different state events.
+    Future<void> expectNextState(String state) async {
+      final event = await store.client.events
+          .firstWhere((e) => e['type'] == 'event.state')
+          .timeout(const Duration(seconds: 25));
+      expect(event['payload']['to'], state);
+      expect(event['payload']['server'], id);
+      expect(store.connectionState, state);
+      expect(store.activeServerId, id);
+    }
+
+    healthy = false;
+    await expectNextState('reconnecting');
+    healthy = true;
+    await expectNextState('connected');
+    await store.toggleConnection();
+    await store.refreshAll();
+    expect(store.connectionState, 'disconnected');
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('server import / duplicate / export / remove', () async {
     await seedServers();

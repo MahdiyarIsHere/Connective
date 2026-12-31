@@ -58,8 +58,8 @@ import java.util.concurrent.Executors
  *   state reported honestly;
  * - explicit full-close: MainActivity app.close → engine disconnect
  *   → stopCore → stopSelf;
- * - no boot receiver, no auto-connect: the service never starts
- *   itself.
+ * - boot and scheduled resume require existing consent, a saved
+ *   selection and an uplink allowed by the user's policy.
  */
 class ConnectiveVpnService :
     VpnService(),
@@ -263,6 +263,31 @@ class ConnectiveVpnService :
             }
         }
         goForeground("Connective VPN is starting…")
+        if (intent?.action == MobilePolicy.AUTO) {
+            bgExecutor.execute {
+                try {
+                    val engine = EngineHolder.ensure(applicationContext)
+                    // BOOT_COMPLETED can precede the first usable uplink.
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 45000L
+                    while (instance === this && ready && MobilePolicy.uplink(this) == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        Thread.sleep(500)
+                    }
+                    if (instance !== this || !ready) return@execute
+                    val state = org.json.JSONObject(engine.handle("state.get", "{}"))
+                    if (state.optString("state") !in listOf("disconnected", "error")) return@execute
+                    if (!MobilePolicy.allowed(this) || state.optString("selectedServer").isBlank()) {
+                        stopSelf(startId)
+                        return@execute
+                    }
+                    engine.setUplinkMTU(MobilePolicy.mtu(this))
+                    engine.connect("")
+                    ConnectionWidget.refresh(this, true)
+                } catch (_: Exception) {
+                    DebugLog.w("Kotlin", "Could not resume the selected VPN")
+                    if (activeConfig == null) stopSelf(startId)
+                }
+            }
+        }
         // START_NOT_STICKY on purpose: after a crash the system must
         // NOT resurrect the VPN by itself — that would be boot-style
         // auto-connect through the back door.
@@ -536,6 +561,7 @@ class ConnectiveVpnService :
     fun onUnderlyingNetworkChanged(available: Boolean) {
         DebugLog.i("Kotlin", "underlying network changed available=$available")
         try {
+            EngineHolder.peek()?.setUplinkMTU(MobilePolicy.mtu(this, networkMonitor.defaultNetwork))
             val st = EngineHolder.peek()?.onNetworkChanged(available)
             DebugLog.d("Kotlin", "engine onNetworkChanged -> $st")
         } catch (e: Exception) {
@@ -558,6 +584,13 @@ class ConnectiveVpnService :
         )
     }
 
+    fun updateDetails(status: String, name: String) {
+        if (activeConfig == null || !ready || status !in listOf("connected", "reconnecting")) return
+        val details = MobilePolicy.prefs(this).getBoolean("details", false)
+        val label = if (status == "connected") "Connected" else "Reconnecting"
+        goForeground(if (details && name.isNotBlank()) "$label · ${name.take(100)}" else label)
+    }
+
     private fun goForeground(text: String) {
         val stopIntent = PendingIntent.getService(
             this, 0,
@@ -575,6 +608,8 @@ class ConnectiveVpnService :
         )
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Connective")
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(openIntent)

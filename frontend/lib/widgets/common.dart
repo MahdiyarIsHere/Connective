@@ -19,6 +19,35 @@ const Duration _hoverDuration = ConnectiveMotion.hover;
 const Duration _switchDuration = ConnectiveMotion.switchThumb;
 const Duration _errorDuration = ConnectiveMotion.validation;
 
+/// Keep the controllers alive until the dialog's exit transition has finished.
+class DialogFields extends StatefulWidget {
+  const DialogFields({super.key, required this.initial, required this.builder});
+  final List<String> initial;
+  final Widget Function(BuildContext, StateSetter, List<TextEditingController>)
+      builder;
+
+  @override
+  State<DialogFields> createState() => _DialogFieldsState();
+}
+
+class _DialogFieldsState extends State<DialogFields> {
+  late final fields = [
+    for (final value in widget.initial) TextEditingController(text: value)
+  ];
+
+  @override
+  void dispose() {
+    for (final field in fields) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, setState, fields);
+}
+
 const double _gap6 = 6;
 const double _captionGap = 2;
 const double _disabledOpacity = 0.45;

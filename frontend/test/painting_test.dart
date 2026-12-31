@@ -25,10 +25,13 @@ void main() {
         ));
     final dial = find.byKey(const Key('connect-button'));
     final canvas = find.byType(PaintedPicture);
-    final artist = find.byKey(const Key('roaming-blob'));
+    final artist = find.byKey(const Key('painting-robot'));
     PaintedPicture painting() => tester.widget<PaintedPicture>(canvas);
     await show();
     await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(minutes: 31));
+    expect(artist, findsNothing);
+    expect(canvas, findsNothing);
     await tester.longPress(dial);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 650));

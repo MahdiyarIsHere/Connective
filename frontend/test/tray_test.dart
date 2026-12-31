@@ -102,8 +102,15 @@ void main() {
       (tester) async {
     final ready = Completer<void>();
     final icons = <String>[];
+    String? toggle;
     final ext = Platform.isWindows ? 'ico' : 'png';
     await startApp(tester, trayEnabled: true, onTrayCall: (call) async {
+      if (call.method == 'setContextMenu') {
+        final items = call.arguments['menu']['items'] as List;
+        toggle = items.singleWhere(
+          (i) => i['key'] == 'toggle_connection',
+        )['label'];
+      }
       if (call.method == 'setIcon') {
         icons.add(
             File(call.arguments['iconPath'] as String).uri.pathSegments.last);
@@ -128,6 +135,12 @@ void main() {
       store.connectionState = state;
       store.notifyListeners();
       await tester.pump();
+      if (state == ConnectionStates.reconnecting) {
+        expect(toggle, 'Disconnect');
+        expect(find.text('Reconnecting…'), findsWidgets);
+        expect(find.text('Disconnected'), findsNothing);
+      }
+      if (state == ConnectionStates.error) expect(toggle, 'Connect');
     }
     expect(icons, [
       'tray.$ext',

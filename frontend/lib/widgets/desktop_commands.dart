@@ -14,9 +14,11 @@ Future<void> showCommands(BuildContext context, AppStore store,
     tr(context, 'Compact mode · Ctrl+M', 'نمای فشرده'): compact,
     for (final e in ['Dashboard', 'Routing', 'Settings', 'Logs'].indexed)
       localized(context, e.$2): () => navigate(e.$1),
-    localized(context,
-            store.connectionState == 'connected' ? 'Disconnect' : 'Connect'):
-        store.toggleConnection,
+    localized(
+        context,
+        ConnectionStates.hasSession(store.connectionState)
+            ? 'Disconnect'
+            : 'Connect'): store.toggleConnection,
     localized(context, 'Test delay'): store.testServers,
     localized(context, 'Refresh subscriptions'): store.updateSubscriptions,
   };
@@ -74,7 +76,7 @@ class CompactPanel extends StatelessWidget {
             leading: IconButton.filled(
                 tooltip: localized(
                     context,
-                    store.connectionState == 'connected'
+                    ConnectionStates.hasSession(store.connectionState)
                         ? 'Disconnect'
                         : 'Connect'),
                 onPressed: store.toggleConnection,

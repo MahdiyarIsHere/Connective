@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"connective/backend/internal/connection"
+	"connective/backend/internal/subscriptions"
 )
 
 type fakeController struct {
@@ -21,6 +22,8 @@ type fakeController struct {
 	stops     int
 	lastCfg   string
 	protects  int
+	vpnBinds  int
+	bindErr   error
 	startErr  error
 	statsJSON string
 }
@@ -45,6 +48,13 @@ func (f *fakeController) ProtectFd(fd int32) error {
 	defer f.mu.Unlock()
 	f.protects++
 	return nil
+}
+
+func (f *fakeController) BindVPNFd(fd int32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.vpnBinds++
+	return f.bindErr
 }
 
 func (f *fakeController) FetchStats() (string, error) {
@@ -252,6 +262,117 @@ func TestReconnectOnDropKeepsTunThroughFailedReload(t *testing.T) {
 	}
 }
 
+func TestMobileManualImport(t *testing.T) {
+	e := openTestEngine(t, &fakeController{})
+	e.PollEvents()
+	const text = "trojan://first@example.com:443#First\ntrojan://second@example.com:443#Second\nss://"
+	for _, added := range []int{2, 0} {
+		raw, err := e.Handle("servers.import", `{"text":`+quote(text)+`}`)
+		var result map[string]int
+		if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result["added"] != added || result["invalid"] != 1 || result["duplicates"] != 2-added {
+			t.Fatalf("unexpected result: %s, %v", raw, err)
+		}
+		if len(e.serverList) != 2 || e.sel.ServerID != "" || strings.Count(e.PollEvents(), "event.servers") != added/2 {
+			t.Fatal("expected one event per changed batch and no automatic selection")
+		}
+	}
+}
+
+func TestMobileSubscriptionSockets(t *testing.T) {
+	const link = "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#local"
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/feed" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		fetches.Add(1)
+		_, _ = w.Write([]byte(link))
+	}))
+	defer server.Close()
+	c := &fakeController{}
+	e := openTestEngine(t, c)
+	defer e.Disconnect()
+	e.subs = []*subscriptions.Subscription{{ID: "s", Name: "feed", URL: server.URL + "/feed", Enabled: true}}
+	pointProbeAt(t, e, server.URL)
+	if _, err := e.updateSettings(`{"subRoute":"vpn"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.updateSubs("s"); err == nil || fetches.Load() != 0 {
+		t.Fatal("disconnected VPN-only request")
+	}
+	id := addServer(t, e, link)
+	if _, err := e.Connect(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.updateSubs("s"); err != nil || c.vpnBinds != 1 || fetches.Load() != 1 {
+		t.Fatalf("VPN bind: %v", err)
+	}
+	c.bindErr = errors.New("VPN disappeared")
+	if _, err := e.updateSubs("s"); err == nil || fetches.Load() != 1 {
+		t.Fatal("VPN bind failure fell back to direct")
+	}
+	if _, err := e.updateSettings(`{"subRoute":"direct"}`); err != nil {
+		t.Fatal(err)
+	}
+	before := c.protects
+	if _, err := e.updateSubs("s"); err != nil || c.protects != before+1 || fetches.Load() != 2 {
+		t.Fatalf("direct refresh: %v", err)
+	}
+	if !e.applyHealthFailures(e.session, 3) {
+		t.Fatal("missing drop")
+	}
+	if _, err := e.updateSubs("s"); err != nil || c.protects != before+1 || fetches.Load() != 3 {
+		t.Fatalf("direct after drop: %v", err)
+	}
+}
+
+func TestInterruptVPNRefresh(t *testing.T) {
+	started := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/feed" {
+			started <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	e := openTestEngine(t, &fakeController{})
+	defer e.Disconnect()
+	e.subs = []*subscriptions.Subscription{{ID: "s", URL: server.URL + "/feed", Enabled: true}}
+	pointProbeAt(t, e, server.URL)
+	if _, err := e.updateSettings(`{"subRoute":"vpn"}`); err != nil {
+		t.Fatal(err)
+	}
+	id := addServer(t, e, "trojan://test@127.0.0.1:443#selected")
+	if _, err := e.Connect(id); err != nil {
+		t.Fatal(err)
+	}
+	for _, handover := range []bool{false, true} {
+		done := make(chan error, 1)
+		go func() { _, err := e.updateSubs("s"); done <- err }()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("refresh never reached test server")
+		}
+		if handover {
+			e.OnNetworkChanged(false)
+		} else if _, err := e.Handle("connection.cancelPending", "{}"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) || e.session.Err() != nil || e.subs[0].LastError != "" {
+				t.Fatalf("unexpected cancellation: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("refresh blocked after cancellation")
+		}
+	}
+}
+
 func TestConnectDisconnectLifecycle(t *testing.T) {
 	// Local 204 probe: deterministic traffic verification without internet.
 	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +443,7 @@ func TestConnectDisconnectLifecycle(t *testing.T) {
 		_, _ = w.Write([]byte("vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=none#refresh"))
 	}))
 	defer sub.Close()
-	if _, err := e.addSub("refresh", sub.URL); err != nil {
+	if _, err := e.addSub("refresh", sub.URL, "", 0, true); err != nil {
 		t.Fatal(err)
 	}
 	if c.protects != 0 {
@@ -426,8 +547,8 @@ func TestSettingsGuardrails(t *testing.T) {
 	}
 	var back map[string]any
 	_ = json.Unmarshal([]byte(out), &back)
-	if back["autoConnect"] != false {
-		t.Fatal("Android must force autoConnect off (no boot auto-connect)")
+	if back["autoConnect"] != true {
+		t.Fatal("Android must retain the user's launch preference")
 	}
 	if back["corePath"] != "" || back["helperPath"] != "" {
 		t.Fatal("Android must strip desktop core/helper paths")
@@ -496,9 +617,9 @@ func TestEngineIranDirectSettings(t *testing.T) {
 	}
 	st["killSwitch"] = true
 	buf, _ = json.Marshal(st)
-	if _, err := e.Handle("settings.update", string(buf)); err == nil ||
-		!strings.Contains(err.Error(), "Iran Direct") {
-		t.Fatalf("killswitch + iran-direct must be rejected by name, got %v", err)
+	out, err = e.Handle("settings.update", string(buf))
+	if err != nil || !strings.Contains(out, `"reconnectOnDrop":true`) || !strings.Contains(out, `"killSwitch":false`) || !strings.Contains(out, `"routingMode":"iran-direct"`) {
+		t.Fatalf("legacy reconnect must be independent of Iran Direct: %s %v", out, err)
 	}
 }
 

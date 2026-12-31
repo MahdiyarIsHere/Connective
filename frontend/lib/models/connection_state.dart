@@ -60,10 +60,11 @@ class ConnectionStates {
     }
   }
 
-  /// Only the backend's verified connected state counts. There is
-  /// no degraded/switching state: a dead path lands in error on the
-  /// same server instead of pretending to hunt for another one.
+  /// Only the backend's verified connected state counts.
   static bool isConnected(String s) => s == connected;
+
+  /// A session retrying the same path still owns its tunnel and can be stopped.
+  static bool hasSession(String s) => s == connected || s == reconnecting;
 
   static bool isBusy(String s) => _busy.contains(s);
 }

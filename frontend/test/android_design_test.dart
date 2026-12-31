@@ -11,6 +11,7 @@ import 'package:connective/services/android_bridge.dart';
 import 'package:connective/services/android_update_service.dart';
 import 'package:connective/services/backend_client.dart';
 import 'package:connective/services/debug_log_store.dart';
+import 'package:connective/services/scheduled_backup.dart';
 import 'package:connective/state/app_store.dart';
 import 'package:connective/theme/connective_theme.dart';
 import 'package:connective/widgets/app_identity.dart';
@@ -41,11 +42,18 @@ class _FakeClient extends BackendClient {
 
   final methods = <String>[];
   Map<String, dynamic>? testRequest;
+  Map<String, dynamic>? connectRequest;
+  String? imported;
 
   @override
   Future<dynamic> call(String method, [Map<String, dynamic>? payload]) async {
     methods.add(method);
+    if (method == 'servers.import') {
+      imported = payload!['text'] as String;
+      return {'added': 2, 'duplicates': 1, 'invalid': 1};
+    }
     if (method == 'servers.test') testRequest = payload;
+    if (method == 'connection.connect') connectRequest = payload;
     if (method == 'settings.update' && payload != null) return payload;
     return null;
   }
@@ -232,6 +240,29 @@ AppStore _seededStore() {
   return store;
 }
 
+AppStore _groupedStore() {
+  final store = _seededStore();
+  store.applyEvent({
+    'type': 'event.subscriptions',
+    'payload': [
+      {
+        'id': 'sub-1',
+        'name': 'Abbas Sub',
+        'traffic': {'hasLimit': true, 'download': 1e9, 'total': 5e9},
+      },
+      {'id': 'sub-2', 'name': 'Mamad Sub'},
+    ],
+  });
+  store.servers = [
+    ...store.servers,
+    _server('info', '28 Days - 18.29GB'),
+    _server('s4', 'Paris').copyWith(subscriptionId: 'sub-2'),
+    _server('s5', 'Madrid').copyWith(subscriptionId: 'sub-2'),
+    _server('s6', 'Manual node').copyWith(subscriptionId: ''),
+  ];
+  return store;
+}
+
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 6; i++) {
     await tester.pump(const Duration(milliseconds: 100));
@@ -321,6 +352,33 @@ void main() {
 
     await _stopTimers(tester);
     store.dispose();
+  });
+
+  testWidgets('Tapping a failed-test Android row connects without retesting',
+      (tester) async {
+    final store = _seededStore()..connectionState = 'disconnected';
+    addTearDown(store.dispose);
+    final fake = store.client as _FakeClient;
+    await tester.pumpWidget(_pageWrap(
+      DashboardScreen(store: store, bridge: _FakeBridge()),
+    ));
+    await _settle(tester);
+    final row = find.text('Japan-3');
+    expect(find.text('Test failed'), findsOneWidget);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await _settle(tester);
+    expect(fake.connectRequest?['serverId'], 's3');
+    expect(fake.testRequest, isNull);
+    expect(find.text('Test failed'), findsOneWidget);
+    store.applyEvent({
+      'type': 'event.state',
+      'payload': {'to': 'connected', 'server': 's3'},
+    });
+    await _settle(tester);
+    expect(find.text('Test failed'), findsNothing);
+    expect(find.byIcon(Icons.check_circle_outlined), findsOneWidget);
+    await _stopTimers(tester);
   });
 
   testWidgets(
@@ -506,6 +564,154 @@ void main() {
     store.dispose();
   });
 
+  testWidgets('Narrow Android subscription rows expand independently',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 720);
+    addTearDown(tester.view.reset);
+    final store = _groupedStore();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(_pageWrap(
+      DashboardScreen(store: store, bridge: _FakeBridge()),
+    ));
+    await _settle(tester);
+    expect(find.text('Subscriptions'), findsOneWidget);
+    expect(find.text('Abbas Sub'), findsOneWidget);
+    expect(find.text('Mamad Sub'), findsOneWidget);
+    expect(find.text('Manual Servers'), findsOneWidget);
+    expect(find.text('Manual node'), findsNothing);
+    expect(find.byIcon(Icons.speed), findsNWidgets(2));
+    expect(find.text('Japan-3'), findsNothing);
+    expect(find.text('Paris'), findsNothing);
+
+    Future<void> toggle(String id) async {
+      final button = find.byKey(Key('sub-toggle-$id'));
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.tap(button);
+      await _settle(tester);
+    }
+
+    await toggle('sub-1');
+    expect(find.text('1 GB / 5 GB'), findsOneWidget);
+    expect(find.text('Japan-3'), findsOneWidget);
+    expect(find.text('28 Days - 18.29GB'), findsNothing);
+    await toggle('sub-2');
+    expect(find.text('Japan-3'), findsOneWidget);
+    expect(find.text('Paris'), findsOneWidget);
+    await toggle('sub-1');
+    expect(find.text('Japan-3'), findsNothing);
+    expect(find.text('Paris'), findsOneWidget);
+    final search = find.byType(TextField);
+    await tester.enterText(search, 'jApAn');
+    await _settle(tester);
+    expect(find.text('Japan-3'), findsOneWidget);
+    expect(find.text('Mamad Sub'), findsNothing);
+    await tester.tap(find.byKey(const Key('manual-servers-tab')));
+    await _settle(tester);
+    expect(find.text('Japan-3'), findsNothing);
+    expect(find.text('Mamad Sub'), findsNothing);
+    expect(find.text('Manual node'), findsOneWidget);
+    expect(find.byKey(const Key('manual-add')), findsOneWidget);
+    await tester.enterText(search, 'Paris');
+    await _settle(tester);
+    expect(find.text('No search results'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('subscriptions-tab')));
+    await _settle(tester);
+    expect(find.text('Japan-3'), findsNothing);
+    expect(find.text('Paris'), findsOneWidget);
+    expect(find.text('Manual node'), findsNothing);
+    expect(find.byKey(const Key('manual-add')), findsNothing);
+    await _stopTimers(tester);
+  });
+
+  testWidgets('Android manual clipboard import and tests preserve selection',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.reset);
+    final store = _groupedStore()..selectedServerId = 's2';
+    addTearDown(store.dispose);
+    final fake = store.client as _FakeClient;
+    const links = 'trojan://a@one.test:443\ntrojan://b@two.test:443\n'
+        'trojan://a@one.test:443\ninvalid';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return {'text': links};
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(_pageWrap(
+      DashboardScreen(store: store, bridge: _FakeBridge()),
+    ));
+    await _settle(tester);
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await _settle(tester);
+    }
+
+    await tap(find.byKey(const Key('manual-servers-tab')));
+    await tap(find.byKey(const Key('manual-test-all')));
+    await tap(find.text('Real delay test'));
+    expect(fake.testRequest?['serverIds'], ['s6']);
+    await tap(find.byTooltip('Stop tests'));
+    await tap(find.byKey(const Key('manual-add')));
+    expect(find.text('Write/paste manually'), findsOneWidget);
+    await tap(find.text('Add from clipboard'));
+    expect(fake.imported, links);
+    expect(
+        find.text('Added 2 servers · Duplicates skipped: 1 · Invalid links: 1'),
+        findsOneWidget);
+    expect(fake.methods.where((m) => m == 'servers.import'), hasLength(1));
+    expect(fake.methods, isNot(contains('servers.select')));
+    expect(fake.connectRequest, isNull);
+    expect(store.selectedServerId, 's2');
+    await _stopTimers(tester);
+  });
+
+  testWidgets('Android tests a whole subscription when collapsed or searched',
+      (tester) async {
+    final store = _groupedStore();
+    addTearDown(store.dispose);
+    final fake = store.client as _FakeClient;
+    await tester.pumpWidget(_pageWrap(
+      DashboardScreen(store: store, bridge: _FakeBridge()),
+    ));
+    await _settle(tester);
+
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await _settle(tester);
+    }
+
+    final second = find.byKey(const Key('sub-test-sub-2'));
+    await tap(second);
+    await tap(find.text('Download speed test'));
+    expect(fake.testRequest?['mode'], 'download');
+    expect(fake.testRequest?['serverIds'], ['s4', 's5']);
+    expect(find.text('Paris'), findsNothing);
+    expect(find.byTooltip('Stop tests'), findsOneWidget);
+    expect(find.descendant(of: second, matching: find.byTooltip('Stop tests')),
+        findsOneWidget);
+    await tap(find.byTooltip('Stop tests'));
+    expect(fake.methods, contains('servers.cancelTest'));
+
+    await tester.enterText(find.byType(TextField), 'Japan');
+    await _settle(tester);
+    expect(find.text('Germany-1 ♾'), findsNothing);
+    await tap(find.byKey(const Key('sub-test-sub-1')));
+    await tap(find.text('Real delay test'));
+    expect(fake.testRequest?['mode'], 'delay');
+    expect(fake.testRequest?['serverIds'], ['s1', 's2', 's3']);
+    expect(fake.connectRequest, isNull);
+    await _stopTimers(tester);
+  });
+
   testWidgets('Dashboard empty state guides to add a subscription',
       (tester) async {
     final store = AppStore();
@@ -515,12 +721,116 @@ void main() {
     ));
     await _settle(tester);
 
-    expect(find.text('All servers'), findsOneWidget);
+    expect(find.text('Subscriptions'), findsOneWidget);
     expect(
       find.textContaining('No servers yet — add a subscription'),
       findsOneWidget,
     );
 
+    await _stopTimers(tester);
+    store.dispose();
+  });
+
+  test('scheduled backups reject simultaneous edits and unverified credentials',
+      () async {
+    final store = AppStore();
+    addTearDown(store.dispose);
+    store.insights.set('backupDays', '7');
+    final gate = Completer<String>();
+    final calls = <String>[];
+    final service = ScheduledBackup(credentials: (op, [value]) async {
+      calls.add(op);
+      if (op == 'store') return gate.future;
+      return '';
+    });
+    final first = service.configure(store, 1, 'not a real password');
+    await expectLater(service.configure(store, 0), throwsStateError);
+    gate.complete('');
+    await expectLater(first, throwsStateError);
+    expect(calls, ['store', 'lookup', 'clear']);
+    expect(store.insights.value('backupDays'), isEmpty);
+    expect(store.insights.flag('backupFailed'), isTrue);
+    await service.configure(store, 0);
+    expect(store.insights.flag('backupFailed'), isFalse);
+  });
+
+  testWidgets('subscription refresh queues only changed server groups',
+      (tester) async {
+    final store = _groupedStore();
+    addTearDown(store.dispose);
+    store.insights.set('testOnRefresh', true);
+    store.network = 'mobile';
+    final client = store.client as _FakeClient;
+    final event = {
+      'type': 'event.subscriptions',
+      'payload': [
+        {
+          'id': 'sub-1',
+          'lastUpdate': '2026-02-20T15:00:00Z',
+          'lastError': 'failed'
+        },
+        {'id': 'sub-2', 'lastUpdate': '2026-02-20T15:00:00Z'},
+      ]
+    };
+    store.applyEvent(event);
+    store.applyEvent(event);
+    await tester.pump(const Duration(seconds: 1));
+    expect(client.testRequest?['serverIds'], ['s4', 's5']);
+    expect(client.testRequest?['cellular'], true);
+    expect(client.methods.where((m) => m == 'servers.test'), hasLength(1));
+    expect(client.methods, isNot(contains('connection.connect')));
+  });
+
+  testWidgets('narrow settings search, profiles and section reset',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(340, 650);
+    addTearDown(tester.view.reset);
+    final store = AppStore()..client = _FakeClient();
+    store.settings = store.settings.patch({
+      'retryLimit': 4,
+      'testRetries': 3,
+      'downloadUrl': 'https://tests.invalid/private'
+    });
+    await tester.pumpWidget(
+        _pageWrap(SettingsScreen(store: store, bridge: _FakeBridge())));
+    await _settle(tester);
+    Future<void> tap(String label) async {
+      final target = find.text(label).last;
+      await tester.ensureVisible(target);
+      await _settle(tester);
+      await tester.tap(target);
+      await _settle(tester);
+    }
+
+    Future<void> search(String value) async {
+      await tester.enterText(find.byType(TextField).first, value);
+      await _settle(tester);
+    }
+
+    await search('quad9');
+    expect(find.textContaining('Remote DNS'), findsOneWidget);
+    expect(find.text('Mobile'), findsNothing);
+    await search('configuration profiles');
+    await tap('Configuration profiles');
+    await tap('Save current settings…');
+    await tester.enterText(find.byType(TextField).last, 'Travel');
+    await tap('Save');
+    final profile = store.insights.group('configurations')['Travel'] as Map;
+    expect(profile['retryLimit'], 4);
+    expect(profile.containsKey('downloadUrl'), isFalse);
+    await search('');
+    await tap('Connection');
+    await tap('Reset section');
+    await tap('Confirm');
+    expect(store.settings.option('retryLimit'), 0);
+    expect(store.settings.option('testRetries'), 3);
+    await search('configuration profiles');
+    await tap('Configuration profiles');
+    await tap('Travel');
+    await tap('Apply profile');
+    expect(store.settings.option('retryLimit'), 4);
+    expect(tester.takeException(), isNull);
     await _stopTimers(tester);
     store.dispose();
   });
@@ -535,13 +845,15 @@ void main() {
     ));
     await _settle(tester);
 
+    await tester.tap(find.text('DNS & networking'));
+    await _settle(tester);
     await tester.scrollUntilVisible(
       find.text('MTU'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
     await _settle(tester);
-    final field = find.byType(TextField).first;
+    final field = find.byKey(const Key('android-mtu'));
 
     await tester.tap(find.byTooltip('Help with MTU'));
     await _settle(tester);
@@ -593,6 +905,14 @@ void main() {
           .copyWith(platform: TargetPlatform.android),
       home: Scaffold(body: SettingsScreen(store: store, bridge: _FakeBridge())),
     ));
+    await _settle(tester);
+    await tester.enterText(find.byType(TextField).first, 'مهلت اتصال');
+    await _settle(tester);
+    expect(find.text('مهلت اتصال'), findsNWidgets(2));
+    expect(find.text('DNS و شبکه'), findsNothing);
+    await tester.enterText(find.byType(TextField).first, '');
+    await _settle(tester);
+    await tester.tap(find.text('DNS و شبکه'));
     await _settle(tester);
     final help = find.byTooltip('راهنمای MTU');
     await tester.scrollUntilVisible(help, 250,

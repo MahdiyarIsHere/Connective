@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import '../../widgets/connection_robot.dart';
@@ -10,13 +9,6 @@ import '../theme.dart';
 import 'painting.dart';
 import 'robot.dart' show ToolboxPainter, drawStrokePath;
 
-const _wanderLines = [
-  '🚶 just exploring...',
-  '👀 nice latency!',
-  '🎵 doodoodoo~',
-  '👋 hi there!'
-];
-
 class _Drop {
   final Offset from;
   final Offset to;
@@ -26,16 +18,13 @@ class _Drop {
   _Drop(this.from, this.to, this.r, this.color, this.t0);
 }
 
-enum _Mode { idle, roam, scared, flee, dropping }
+enum _Mode { idle, painting, scared, flee, dropping }
 
-class RoamingRobotOverlay extends StatefulWidget {
+class PaintingRobotOverlay extends StatefulWidget {
   /// Key of the dial (#vpn-robot) for home position.
   final GlobalKey dialKey;
 
-  /// Keys of the bento panels by bento-id ('connection','traffic',...).
-  final Map<String, GlobalKey> panelKeys;
-
-  /// dialWrap opacity toggle (setOpacity 0 while escaped).
+  /// Hide the dial robot while the artist is on screen.
   final ValueChanged<bool> onDialHidden;
 
   /// Toolbox visibility + lid angle (-36deg while open).
@@ -44,31 +33,27 @@ class RoamingRobotOverlay extends StatefulWidget {
   /// Dial speech bubble + sweat after return ('whew! 💦' -> 'whoosh~').
   final void Function(String? bubble, bool sweat) onDialReaction;
 
-  const RoamingRobotOverlay({
+  const PaintingRobotOverlay({
     super.key,
     required this.dialKey,
-    required this.panelKeys,
     required this.onDialHidden,
     required this.onToolbox,
     required this.onDialReaction,
   });
 
   @override
-  State<RoamingRobotOverlay> createState() => RoamingRobotOverlayState();
+  State<PaintingRobotOverlay> createState() => PaintingRobotOverlayState();
 }
 
-class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
+class PaintingRobotOverlayState extends State<PaintingRobotOverlay>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final math.Random _rng = math.Random();
   late final Ticker _ticker;
   Duration _last = Duration.zero;
-  Timer? _autoTimer;
   bool _appVisible = true;
 
   _Mode _mode = _Mode.idle;
-  bool _paint = true; // escapeActivity paint=true wander=false
   double _rx = 0, _ry = 0, _homeX = 0, _homeY = 0;
-  double _wpX = 0, _wpY = 0;
   static const _setup = .65;
   static const _showUntil = _setup + BrushPass.duration + 3;
   int _picture = -1;
@@ -79,7 +64,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
   bool _onStage = true;
   bool _showPicture = false;
   double _animT = 0;
-  int _lineIdx = 0;
   Size _size = Size.zero;
 
   String _bubble = '';
@@ -104,7 +88,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
   double _legLcy = -4, _legRcy = -4;
   double _bodyBob = 0, _bodyTilt = 0, _bodyShake = 0, _bodyY = 300;
   bool _bodyScaleSweat = false;
-  double _eyesX = 0;
 
   final List<_Drop> _drops = [];
   double _paintOpacity = 1;
@@ -131,36 +114,12 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     return box.globalToLocal(global);
   }
 
-  Rect? _panelRect(String id) {
-    final ctx = widget.panelKeys[id]?.currentContext;
-    final box = ctx?.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return null;
-    final tl = _toLocal(box.localToGlobal(Offset.zero));
-    return tl & box.size;
-  }
-
   Offset _dialCenter() {
     final box = widget.dialKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return const Offset(100, 100);
     final tl = _toLocal(box.localToGlobal(Offset.zero));
     return Offset(
         tl.dx + box.size.width / 2 - 48, tl.dy + box.size.height / 2 - 48);
-  }
-
-  void _pickWaypoint() {
-    final ids = widget.panelKeys.keys.toList()..shuffle(_rng);
-    Rect? picked;
-    for (final id in ids) {
-      picked = _panelRect(id);
-      if (picked != null) break;
-    }
-    final box = picked ?? const Rect.fromLTWH(100, 100, 460, 320);
-    final minX = math.max(80.0, box.left + 80);
-    final maxX = math.min(_size.width - 120, box.left + box.width - 96);
-    final minY = math.max(80.0, box.top + 28);
-    final maxY = math.min(_size.height - 120, box.top + box.height - 96);
-    _wpX = minX + _rng.nextDouble() * math.max(40.0, maxX - minX);
-    _wpY = minY + _rng.nextDouble() * math.max(40.0, maxY - minY);
   }
 
   void _paintFrame() {
@@ -219,38 +178,34 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     });
   }
 
-  void triggerEscape([String? forced]) {
+  void startPainting() {
     if (_mode != _Mode.idle ||
+        !_appVisible ||
         !_onStage ||
         _reduced ||
         widget.dialKey.currentContext == null) {
       return;
     }
-    _paint = forced != null ? forced == 'paint' : _rng.nextDouble() < 0.55;
     final c = _dialCenter();
     _homeX = c.dx;
     _homeY = c.dy;
     _rx = c.dx;
     _ry = c.dy;
-    _mode = _Mode.roam;
+    _mode = _Mode.painting;
     _animT = 0;
     _paintOpacity = 1;
-    _showPicture = _paint;
-    if (_paint) {
-      _picture = (_picture + 1) % paintings.length;
-      _paintFrame();
-    } else {
-      _pickWaypoint();
-    }
+    _showPicture = true;
+    _picture = (_picture + 1) % paintings.length;
+    _paintFrame();
     _syncTicker();
     widget.onDialReaction(null, false);
-    _lineIdx = 0;
     _beats.clear();
 
     widget.onDialHidden(true);
     _bucketOpacity = 0;
-    _bubble = '🦾 arms & legs!';
-    _bubbleVisible = !_paint;
+    _bubbleVisible = false;
+    _bodyShake = 0;
+    _bodyScaleSweat = false;
 
     _limbScale = 0.05;
     _limbOpacity = 0;
@@ -261,16 +216,11 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     _limbTargetDx = 0;
     _limbTargetDy = 0;
     _beat(0.016, _openToolboxBriefly);
-    _beat(0.900, () {
-      if (!_paint && _mode == _Mode.roam) {
-        _bubble = _wanderLines[0];
-      }
-    });
     if (mounted) setState(() {});
   }
 
   void _catchRobot() {
-    if (_mode != _Mode.roam) return;
+    if (_mode != _Mode.painting) return;
     _mode = _Mode.scared;
     _bubbleVisible = true;
     _bubble = '😱 EEK!';
@@ -278,20 +228,16 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     _handL = const Offset(-54, -116);
     _armRd = 'M42 -58 Q70 -96 54 -116';
     _handR = const Offset(54, -116);
-    if (_paint) {
-      _bucketOpacity = 1;
-      _bucketPos = const Offset(54, -40);
-      _bucketAngle = -10;
-      _beat(0.260, () {
-        _bucketPos = const Offset(66, -28);
-        _bucketAngle = 68;
-        _bubble = '💦 splash!';
-        _spawnWaterSplash(_rx + 60, _ry + 48);
-        _beat(0.360, _startFlee);
-      });
-    } else {
-      _beat(0.280, _startFlee);
-    }
+    _bucketOpacity = 1;
+    _bucketPos = const Offset(54, -40);
+    _bucketAngle = -10;
+    _beat(0.260, () {
+      _bucketPos = const Offset(66, -28);
+      _bucketAngle = 68;
+      _bubble = '💦 splash!';
+      _spawnWaterSplash(_rx + 60, _ry + 48);
+      _beat(0.360, _startFlee);
+    });
   }
 
   void _startFlee() {
@@ -329,12 +275,9 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     _ticker = createTicker((elapsed) {
       final dt = (elapsed - _last).inMicroseconds / 1e6;
       _last = elapsed;
-      _tick(_mode == _Mode.roam && _paint ? dt : math.min(dt, .05));
+      _tick(_mode == _Mode.painting ? dt : math.min(dt, .05));
       _syncTicker();
       setState(() {});
-    });
-    _autoTimer = Timer.periodic(const Duration(minutes: 30), (_) {
-      if (_appVisible) triggerEscape();
     });
   }
 
@@ -415,32 +358,8 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
     }
 
     switch (_mode) {
-      case _Mode.roam:
-        if (_paint) {
-          _paintFrame();
-          return;
-        }
-        final dx = _wpX - _rx;
-        final dy = _wpY - _ry;
-        final dist = math.sqrt(dx * dx + dy * dy);
-        if (dist < 10) {
-          _pickWaypoint();
-          const lines = _wanderLines;
-          _lineIdx = (_lineIdx + 1) % lines.length;
-          _bubble = lines[_lineIdx];
-        } else {
-          const speed = 92.0;
-          _rx += (dx / dist) * speed * dt;
-          _ry += (dy / dist) * speed * dt;
-        }
-        _bodyBob = math.sin(_animT * 9).abs() * 7;
-        _bodyTilt = math.sin(_animT * 9) * 6;
-        _bodyY = 300 - _bodyBob;
-        _bodyShake = 0;
-        _bodyScaleSweat = false;
-        _legLcy = -4 - math.max(0, math.sin(_animT * 9)) * 8;
-        _legRcy = -4 - math.max(0, -math.sin(_animT * 9)) * 8;
-        _eyesX = math.sin(_animT * 2.5) * 4;
+      case _Mode.painting:
+        _paintFrame();
       case _Mode.scared:
         _bodyShake = math.sin(_animT * 55) * 5;
         _bodyY = 292;
@@ -472,7 +391,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _autoTimer?.cancel();
     _ticker.dispose();
     super.dispose();
   }
@@ -515,7 +433,7 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
               width: 96,
               height: 96,
               child: GestureDetector(
-                key: const Key('roaming-blob'),
+                key: const Key('painting-robot'),
                 behavior: HitTestBehavior.opaque,
                 onTap: _catchRobot,
                 child: MouseRegion(
@@ -552,14 +470,14 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
                             ),
                           ),
                         ),
-                      if (_mode == _Mode.roam && _paint)
+                      if (_mode == _Mode.painting)
                         CustomPaint(
                             size: const Size.square(96),
                             painter: ArtistPainter(_tip, _pass, _animT))
                       else
                         CustomPaint(
                           size: const Size(96, 96),
-                          painter: _RoamPainter(
+                          painter: _ReturnPainter(
                             bobY: _bodyY,
                             tilt: _bodyTilt,
                             shake: _bodyShake,
@@ -577,7 +495,6 @@ class RoamingRobotOverlayState extends State<RoamingRobotOverlay>
                             bucketOpacity: _bucketOpacity,
                             bucketPos: _bucketPos,
                             bucketAngle: _bucketAngle,
-                            eyesX: _eyesX,
                           ),
                         ),
                     ],
@@ -612,7 +529,7 @@ class _SplashPainter extends CustomPainter {
   bool shouldRepaint(_SplashPainter old) => true;
 }
 
-class _RoamPainter extends CustomPainter {
+class _ReturnPainter extends CustomPainter {
   final double bobY, tilt, shake;
   final bool sweatScale;
   final double limbScale, limbOpacity, limbDx, limbDy;
@@ -621,9 +538,8 @@ class _RoamPainter extends CustomPainter {
   final Offset handL, handR;
   final double bucketOpacity, bucketAngle;
   final Offset bucketPos;
-  final double eyesX;
 
-  _RoamPainter({
+  _ReturnPainter({
     required this.bobY,
     required this.tilt,
     required this.shake,
@@ -641,7 +557,6 @@ class _RoamPainter extends CustomPainter {
     required this.bucketOpacity,
     required this.bucketAngle,
     required this.bucketPos,
-    required this.eyesX,
   });
 
   @override
@@ -741,13 +656,13 @@ class _RoamPainter extends CustomPainter {
 
     canvas.translate(-85, -126);
     BlobPainter(sweatScale ? RobotPose.disconnected : RobotPose.connected, 0,
-            Offset(eyesX / 4, 0), 1, sweatScale)
+            Offset.zero, 1, sweatScale)
         .paint(canvas, const Size.square(170));
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_RoamPainter old) => true;
+  bool shouldRepaint(_ReturnPainter old) => true;
 }
 
 Path _svgPath(String d) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../widgets/settings_sections.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/l10n_ext.dart';
@@ -67,9 +68,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'iran-direct' => 'Iran Direct',
         _ => 'Rules',
       };
-  String get _dns =>
-      store.settings.dnsMode == 'system' ? 'System' : 'Proxy-aware';
-  bool get _reconnectOn => store.settings.killSwitch;
 
   _SplitMode get _splitMode => switch (store.settings.splitMode) {
         'bypass' => _SplitMode.bypass,
@@ -85,6 +83,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _mtuController =
       TextEditingController(text: '${store.settings.mtu}');
   Timer? _mtuDebounce;
+  late int _lastMtu;
 
   List<_PickerApp> _apps = const [];
   bool _appsLoaded = false;
@@ -92,6 +91,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _lastMtu = store.settings.mtu;
     store.addListener(_onStore);
     widget.updateService?.addListener(_onStore);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,6 +101,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _onStore() {
+    if (_lastMtu != store.settings.mtu) {
+      _lastMtu = store.settings.mtu;
+      if (_mtuDebounce?.isActive != true && _mtuController.text != '$_lastMtu') {
+        _mtuController.text = '$_lastMtu';
+      }
+    }
     if (mounted) setState(() {});
   }
 
@@ -143,15 +149,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _SplitMode.bypass => 'bypass',
       _SplitMode.only => 'only',
     };
-    // Kill switch blocks non-tunnel egress, so split tunneling
-    // conflicts with it (backend Conflict()). Pre-check HERE with a
-    // visible error: previously the mode write was silently rejected
-    // and the picker opened over a mode that stayed off.
-    if (value != 'off' && store.settings.killSwitch) {
-      setState(() => _splitError =
-          'Kill switch is on — it blocks split-tunneled apps. Turn off "Reconnect on drop" (kill switch) first.');
-      return;
-    }
     if (value == 'only' && store.settings.routingMode == 'iran-direct') {
       setState(() => _splitError =
           'Split "only" mode conflicts with Iran Direct — choose bypass/off or another routing mode.');
@@ -257,770 +254,332 @@ class _SettingsScreenState extends State<SettingsScreen> {
       topGlowAlpha: 0.08,
       child: Stack(
         children: [
-          SingleChildScrollView(
-            padding: const EdgeInsets.only(top: 65),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.lg,
-                AppSpacing.lg,
-                AppSpacing.lg,
-              ),
-              child: Column(
-                children: [
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SectionHeading('Routing',
-                            guide: SettingGuide.routing),
-                        const SizedBox(height: AppSpacing.sm),
-                        StitchCard(
-                          child: Column(
-                            children: [
-                              RadioRow(
-                                title: 'Global',
-                                subtitle:
-                                    'Route IPv4 and IPv6 through the VPN by default',
-                                selected: _routing == 'Global',
-                                onTap: () => store.updateSettings(store.settings
-                                    .copyWith(routingMode: 'global')),
-                              ),
-                              const CardDivider(),
-                              RadioRow(
-                                title: 'Rules',
-                                subtitle:
-                                    'Bypass LAN/private, route the rest by rule',
-                                selected: _routing == 'Rules',
-                                onTap: () => store.updateSettings(store.settings
-                                    .copyWith(routingMode: 'rules')),
-                              ),
-                              const CardDivider(),
-                              RadioRow(
-                                title: 'Iran Direct',
-                                subtitle:
-                                    'Iranian sites direct (Shecan DNS), rest via VPN',
-                                selected: _routing == 'Iran Direct',
-                                onTap: () {
-                                  // Backend rejects kill-switch+Iran
-                                  // and split-only+Iran namedly; say
-                                  // so inline instead of a silent no-op.
-                                  if (store.settings.killSwitch) {
-                                    setState(() => _splitError =
-                                        'Iran Direct conflicts with the kill switch — turn "Reconnect on drop" off first.');
-                                    return;
-                                  }
-                                  if (store.settings.splitMode == 'only') {
-                                    setState(() => _splitError =
-                                        'Split "only" mode conflicts with Iran Direct — choose bypass/off or another routing mode.');
-                                    return;
-                                  }
-                                  if (_splitError != null) {
-                                    setState(() => _splitError = null);
-                                  }
-                                  store.updateSettings(store.settings.copyWith(
-                                      routingMode: 'iran-direct',
-                                      dnsMode: 'proxy-aware'));
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 70),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SectionHeading('DNS', guide: SettingGuide.dns),
-                        const SizedBox(height: AppSpacing.sm),
-                        StitchCard(
-                          child: Column(
-                            children: [
-                              RadioRow(
-                                title: 'Proxy-aware',
-                                subtitle:
-                                    'Lookups go through the tunnel (anti-leak)',
-                                selected: _dns == 'Proxy-aware',
-                                onTap: () => store.updateSettings(store.settings
-                                    .copyWith(dnsMode: 'proxy-aware')),
-                              ),
-                              const CardDivider(),
-                              RadioRow(
-                                title: 'System',
-                                subtitle: 'Use the network resolver directly',
-                                selected: _dns == 'System',
-                                onTap: () => store.updateSettings(
-                                    store.settings.copyWith(dnsMode: 'system')),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 120),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SectionHeading('Kill switch',
-                            guide: SettingGuide.reconnect),
-                        const SizedBox(height: AppSpacing.sm),
-                        StitchCard(
-                          padding: const EdgeInsets.all(AppSpacing.md),
-                          clip: false,
-                          child: Column(
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
+          Positioned.fill(
+            top: 65,
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.lg,
+                  AppSpacing.lg,
+                  AppSpacing.lg,
+                ),
+                child: SettingsSections(
+                    store: store,
+                    mobile: true,
+                    mtuEditor: _mtuEditor(),
+                    additional: {
+                      'Routing Global Iran Direct Rules مسیریابی ایران مستقیم قوانین':
+                          EntranceSection(
+                        delay: const Duration(milliseconds: 20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SectionHeading('Routing',
+                                guide: SettingGuide.routing),
+                            const SizedBox(height: AppSpacing.sm),
+                            StitchCard(
+                              child: Column(
                                 children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          localized(
-                                              context, 'Reconnect on drop'),
-                                          style: AppText.titleMd(
-                                            AppColors.onSurface,
-                                          ),
-                                        ),
-                                        Text(
-                                          localized(context,
-                                              'Keep VPN routes active and retry the same server if the connection drops. Internet access may pause until you reconnect or disconnect.'),
-                                          style: AppText.bodySm(
-                                            AppColors.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                  RadioRow(
+                                    title: 'Global',
+                                    subtitle:
+                                        'Route IPv4 and IPv6 through the VPN by default',
+                                    selected: _routing == 'Global',
+                                    onTap: () => store.updateSettings(store
+                                        .settings
+                                        .copyWith(routingMode: 'global')),
                                   ),
-                                  const SizedBox(width: AppSpacing.md),
-                                  StitchSwitch(
-                                    value: _reconnectOn,
-                                    onChanged: (v) {
-                                      // Reverse direction of the split
-                                      // pre-check: enabling the kill
-                                      // switch while split tunneling is
-                                      // on is rejected by the backend —
-                                      // say so here instead of silently
-                                      // leaving the toggle lying.
-                                      if (v &&
-                                          store.settings.splitMode != 'off') {
+                                  const CardDivider(),
+                                  RadioRow(
+                                    title: 'Rules',
+                                    subtitle:
+                                        'Bypass LAN/private, route the rest by rule',
+                                    selected: _routing == 'Rules',
+                                    onTap: () => store.updateSettings(store
+                                        .settings
+                                        .copyWith(routingMode: 'rules')),
+                                  ),
+                                  const CardDivider(),
+                                  RadioRow(
+                                    title: 'Iran Direct',
+                                    subtitle:
+                                        'Iranian sites direct (Shecan DNS), rest via VPN',
+                                    selected: _routing == 'Iran Direct',
+                                    onTap: () {
+                                      if (store.settings.splitMode == 'only') {
                                         setState(() => _splitError =
-                                            'Split tunneling is on — the kill switch would block split-tunneled apps. Turn split tunneling off first.');
+                                            'Split "only" mode conflicts with Iran Direct — choose bypass/off or another routing mode.');
                                         return;
                                       }
-                                      if (v &&
-                                          store.settings.routingMode ==
-                                              'iran-direct') {
-                                        setState(() => _splitError =
-                                            'Iran Direct is on — the kill switch would block Iranian direct traffic. Turn Iran Direct off first.');
-                                        return;
+                                      if (_splitError != null) {
+                                        setState(() => _splitError = null);
                                       }
                                       store.updateSettings(store.settings
-                                          .copyWith(killSwitch: v));
+                                          .copyWith(
+                                              routingMode: 'iran-direct',
+                                              dnsMode: store.settings.dnsMode ==
+                                                      'custom'
+                                                  ? 'custom'
+                                                  : 'proxy-aware'));
                                     },
-                                    semanticLabel: 'Reconnect on drop',
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: AppSpacing.md),
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
+                            ),
+                          ],
+                        ),
+                      ),
+                      'Android VPN settings Kill switch Notifications Always-on Block connections اعلان‌ها تنظیمات اندروید قطع اضطراری':
+                          EntranceSection(
+                        delay: const Duration(milliseconds: 120),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SectionHeading('Android VPN & notifications'),
+                            const SizedBox(height: AppSpacing.sm),
+                            StitchCard(
+                              padding: const EdgeInsets.all(AppSpacing.md),
+                              clip: false,
+                              child: Column(
                                 children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          localized(context, 'Notifications'),
-                                          style: AppText.titleMd(
-                                            AppColors.onSurface,
-                                          ),
-                                        ),
-                                        Text(
-                                          localized(context,
-                                              'Status changes: connected, disconnected, failover'),
-                                          style: AppText.bodySm(
-                                            AppColors.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: AppSpacing.md),
-                                  StitchSwitch(
-                                    value: store.notificationsEnabled,
-                                    onChanged: (v) => store.setNotifications(v),
-                                    semanticLabel: 'Notifications',
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: AppSpacing.md),
-                              Container(
-                                decoration: const BoxDecoration(
-                                  border: Border(
-                                    top: BorderSide(color: Color(0x1AF4F4F5)),
-                                  ),
-                                ),
-                                padding: const EdgeInsets.only(
-                                  top: AppSpacing.md,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    Text(
-                                      localized(context,
-                                          'For full coverage, choose Global, Proxy-aware DNS and Split tunneling Off. Reconnect after changes. To block traffic if the VPN stops, enable Always-on VPN and Block connections without VPN in Android settings.'),
-                                      style: AppText.bodySm(
-                                        AppColors.onSurfaceVariant,
-                                      ),
-                                    ),
-                                    const SizedBox(height: AppSpacing.sm),
-                                    Pressable(
-                                      onTap: () =>
-                                          widget.bridge.openVpnSettings(),
-                                      scale: 0.98,
-                                      child: (context, hovered, pressed) =>
-                                          AnimatedContainer(
-                                        duration: AppMotion.stateChange,
-                                        curve: AppMotion.stateChangeCurve,
-                                        alignment: Alignment.center,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: AppSpacing.md,
-                                          vertical: AppSpacing.sm,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.surfaceContainerHigh,
-                                          borderRadius: AppRadius.fullAll,
-                                          border: Border.all(
-                                            color: hovered
-                                                ? AppColors.primary.withValues(
-                                                    alpha: 0.6,
-                                                  )
-                                                : AppColors.onSurface
-                                                    .withValues(
-                                                    alpha: 0.15,
-                                                  ),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          localized(context,
-                                              'Open Android VPN settings'),
-                                          style: AppText.labelLg(
-                                            AppColors.onSurface,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 170),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SectionHeading('Split tunneling',
-                            guide: SettingGuide.split),
-                        const SizedBox(height: AppSpacing.sm),
-                        StitchCard(
-                          child: Column(
-                            children: [
-                              RadioRow(
-                                title: 'Off',
-                                subtitle:
-                                    'Everything follows the routing mode above',
-                                selected: _splitMode == _SplitMode.off,
-                                onTap: () => _onSplitMode(_SplitMode.off),
-                              ),
-                              const CardDivider(),
-                              RadioRow(
-                                title: 'Bypass VPN for these apps',
-                                subtitle:
-                                    'Listed apps connect directly, rest uses the VPN',
-                                selected: _splitMode == _SplitMode.bypass,
-                                onTap: () => _onSplitMode(_SplitMode.bypass),
-                              ),
-                              const CardDivider(),
-                              RadioRow(
-                                title: 'Only these apps use VPN',
-                                subtitle:
-                                    'Listed apps use the VPN, rest connects directly',
-                                selected: _splitMode == _SplitMode.only,
-                                onTap: () => _onSplitMode(_SplitMode.only),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (_splitError != null) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          ErrorBanner(
-                            message: _splitError!,
-                            onDismiss: () => setState(() => _splitError = null),
-                          ),
-                        ],
-                        if (splitVisible) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.md,
-                              vertical: AppSpacing.sm,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceContainerLow.withValues(
-                                alpha: 0.8,
-                              ),
-                              borderRadius: AppRadius.mdAll,
-                              border: Border.all(
-                                color: AppColors.primary.withValues(alpha: 0.3),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Column(
+                                  Row(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Text(
-                                        tr(
-                                            context,
-                                            '${_splitMode == _SplitMode.bypass ? 'Bypassing' : 'VPN only for'} ${selectedNames.length} ${selectedNames.length == 1 ? 'app' : 'apps'}',
-                                            '${_splitMode == _SplitMode.bypass ? 'اتصال مستقیم برای' : 'VPN فقط برای'} ${selectedNames.length} برنامه'),
-                                        style: AppText.labelLg(
-                                          AppColors.onSurface,
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              localized(
+                                                  context, 'Notifications'),
+                                              style: AppText.titleMd(
+                                                AppColors.onSurface,
+                                              ),
+                                            ),
+                                            Text(
+                                              localized(context,
+                                                  'Notify when the VPN connects or disconnects'),
+                                              style: AppText.bodySm(
+                                                AppColors.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
-                                      Text(
-                                        selectedNames.isEmpty
-                                            ? localized(
-                                                context, 'No apps selected')
-                                            : store.private
-                                                ? '••••'
-                                                : selectedNames.join(', '),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppText.monoSm(
-                                          AppColors.onSurfaceVariant,
-                                        ),
+                                      const SizedBox(width: AppSpacing.md),
+                                      StitchSwitch(
+                                        value: store.notificationsEnabled,
+                                        onChanged: (v) =>
+                                            store.setNotifications(v),
+                                        semanticLabel: 'Notifications',
                                       ),
                                     ],
                                   ),
-                                ),
-                                const SizedBox(width: AppSpacing.sm),
-                                Pressable(
-                                  scale: 0.95,
-                                  onTap: _openAppPicker,
-                                  child: (context, hovered, pressed) =>
-                                      Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: AppSpacing.md,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.primaryContainer,
-                                      borderRadius: AppRadius.fullAll,
-                                    ),
-                                    child: Text(
-                                      localized(context, 'Choose apps'),
-                                      style: AppText.labelSm(
-                                        AppColors.onPrimaryContainer,
+                                  const SizedBox(height: AppSpacing.md),
+                                  Container(
+                                    decoration: const BoxDecoration(
+                                      border: Border(
+                                        top: BorderSide(
+                                            color: Color(0x1AF4F4F5)),
                                       ),
                                     ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 220),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SectionHeading('Network'),
-                        const SizedBox(height: AppSpacing.sm),
-                        StitchCard(
-                          padding: const EdgeInsets.all(AppSpacing.md),
-                          clip: false,
-                          child: Column(
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Expanded(
+                                    padding: const EdgeInsets.only(
+                                      top: AppSpacing.md,
+                                    ),
                                     child: Column(
                                       crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                          CrossAxisAlignment.stretch,
                                       children: [
-                                        GuideLabel(
-                                          'MTU',
-                                          guide: SettingGuide.mtu,
-                                          style: AppText.titleMd(
-                                            AppColors.onSurface,
-                                          ),
-                                        ),
                                         Text(
                                           localized(context,
-                                              '1280–9000 · default 1500'),
-                                          style: AppText.monoSm(
+                                              'For full coverage, choose Global, Proxy-aware DNS and Split tunneling Off. Reconnect after changes. To block traffic if the VPN stops, enable Always-on VPN and Block connections without VPN in Android settings.'),
+                                          style: AppText.bodySm(
                                             AppColors.onSurfaceVariant,
-                                          ).copyWith(
-                                            fontFeatures: AppText.tabularNums,
                                           ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        const SizedBox(height: AppSpacing.sm),
+                                        Pressable(
+                                          onTap: () =>
+                                              widget.bridge.openVpnSettings(),
+                                          scale: 0.98,
+                                          child: (context, hovered, pressed) =>
+                                              AnimatedContainer(
+                                            duration: AppMotion.stateChange,
+                                            curve: AppMotion.stateChangeCurve,
+                                            alignment: Alignment.center,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: AppSpacing.md,
+                                              vertical: AppSpacing.sm,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AppColors
+                                                  .surfaceContainerHigh,
+                                              borderRadius: AppRadius.fullAll,
+                                              border: Border.all(
+                                                color: hovered
+                                                    ? AppColors.primary
+                                                        .withValues(
+                                                        alpha: 0.6,
+                                                      )
+                                                    : AppColors.onSurface
+                                                        .withValues(
+                                                        alpha: 0.15,
+                                                      ),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              localized(context,
+                                                  'Open Android VPN settings'),
+                                              style: AppText.labelLg(
+                                                AppColors.onSurface,
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ],
-                                    ),
-                                  ),
-                                  SizedBox(
-                                    width: 96,
-                                    child: TextField(
-                                      controller: _mtuController,
-                                      onChanged: (v) {
-                                        // Debounced: no IPC write per keystroke.
-                                        _mtuDebounce?.cancel();
-                                        _mtuDebounce = Timer(
-                                            const Duration(milliseconds: 600),
-                                            () {
-                                          final n = int.tryParse(v.trim());
-                                          if (n != null &&
-                                              n >= AppSettings.mtuMin &&
-                                              n <= AppSettings.mtuMax) {
-                                            store.updateSettings(store.settings
-                                                .copyWith(mtu: n));
-                                          }
-                                        });
-                                      },
-                                      onEditingComplete: () {
-                                        final n = int.tryParse(
-                                            _mtuController.text.trim());
-                                        if (n == null ||
-                                            n < AppSettings.mtuMin ||
-                                            n > AppSettings.mtuMax) {
-                                          _mtuController.text =
-                                              '${store.settings.mtu}';
-                                        }
-                                        FocusScope.of(context).unfocus();
-                                      },
-                                      keyboardType: TextInputType.number,
-                                      textAlign: TextAlign.right,
-                                      style: AppText.monoMd(AppColors.onSurface)
-                                          .copyWith(
-                                        fontFeatures: AppText.tabularNums,
-                                      ),
-                                      cursorColor:
-                                          Theme.of(context).colorScheme.primary,
-                                      inputFormatters: [
-                                        FilteringTextInputFormatter.digitsOnly,
-                                      ],
-                                      decoration: InputDecoration(
-                                        isDense: true,
-                                        filled: true,
-                                        fillColor: AppColors.surfaceDim,
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                          horizontal: AppSpacing.md,
-                                          vertical: 6,
-                                        ),
-                                        border: OutlineInputBorder(
-                                          borderRadius: AppRadius.smAll,
-                                          borderSide: BorderSide(
-                                            color: AppColors.onSurface
-                                                .withValues(alpha: 0.15),
-                                          ),
-                                        ),
-                                        enabledBorder: OutlineInputBorder(
-                                          borderRadius: AppRadius.smAll,
-                                          borderSide: BorderSide(
-                                            color: AppColors.onSurface
-                                                .withValues(alpha: 0.15),
-                                          ),
-                                        ),
-                                        focusedBorder: OutlineInputBorder(
-                                          borderRadius: AppRadius.smAll,
-                                          borderSide: BorderSide(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                          ),
-                                        ),
-                                      ),
                                     ),
                                   ),
                                 ],
                               ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      'Split tunneling bypass apps only مسیریابی برنامه‌ها تونل تفکیک شده':
+                          EntranceSection(
+                        delay: const Duration(milliseconds: 170),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SectionHeading('Split tunneling',
+                                guide: SettingGuide.split),
+                            const SizedBox(height: AppSpacing.sm),
+                            StitchCard(
+                              child: Column(
+                                children: [
+                                  RadioRow(
+                                    title: 'Off',
+                                    subtitle:
+                                        'Everything follows the routing mode above',
+                                    selected: _splitMode == _SplitMode.off,
+                                    onTap: () => _onSplitMode(_SplitMode.off),
+                                  ),
+                                  const CardDivider(),
+                                  RadioRow(
+                                    title: 'Bypass VPN for these apps',
+                                    subtitle:
+                                        'Listed apps connect directly, rest uses the VPN',
+                                    selected: _splitMode == _SplitMode.bypass,
+                                    onTap: () =>
+                                        _onSplitMode(_SplitMode.bypass),
+                                  ),
+                                  const CardDivider(),
+                                  RadioRow(
+                                    title: 'Only these apps use VPN',
+                                    subtitle:
+                                        'Listed apps use the VPN, rest connects directly',
+                                    selected: _splitMode == _SplitMode.only,
+                                    onTap: () => _onSplitMode(_SplitMode.only),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (_splitError != null) ...[
+                              const SizedBox(height: AppSpacing.sm),
+                              ErrorBanner(
+                                message: _splitError!,
+                                onDismiss: () =>
+                                    setState(() => _splitError = null),
+                              ),
+                            ],
+                            if (splitVisible) ...[
                               const SizedBox(height: AppSpacing.sm),
                               Container(
-                                decoration: const BoxDecoration(
-                                  border: Border(
-                                    top: BorderSide(color: Color(0x1AF4F4F5)),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.md,
+                                  vertical: AppSpacing.sm,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      AppColors.surfaceContainerLow.withValues(
+                                    alpha: 0.8,
+                                  ),
+                                  borderRadius: AppRadius.mdAll,
+                                  border: Border.all(
+                                    color: AppColors.primary
+                                        .withValues(alpha: 0.3),
                                   ),
                                 ),
-                                padding: const EdgeInsets.only(
-                                  top: AppSpacing.xs,
-                                ),
-                                child: Wrap(
-                                  alignment: WrapAlignment.spaceBetween,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: AppSpacing.xs,
-                                  runSpacing: AppSpacing.xs,
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(
-                                      localized(context, 'Presets'),
-                                      style: AppText.labelSm(
-                                        AppColors.onSurfaceVariant,
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            tr(
+                                                context,
+                                                '${_splitMode == _SplitMode.bypass ? 'Bypassing' : 'VPN only for'} ${selectedNames.length} ${selectedNames.length == 1 ? 'app' : 'apps'}',
+                                                '${_splitMode == _SplitMode.bypass ? 'اتصال مستقیم برای' : 'VPN فقط برای'} ${selectedNames.length} برنامه'),
+                                            style: AppText.labelLg(
+                                              AppColors.onSurface,
+                                            ),
+                                          ),
+                                          Text(
+                                            selectedNames.isEmpty
+                                                ? localized(
+                                                    context, 'No apps selected')
+                                                : store.private
+                                                    ? '••••'
+                                                    : selectedNames.join(', '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppText.monoSm(
+                                              AppColors.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    Wrap(
-                                        spacing: AppSpacing.xs,
-                                        runSpacing: AppSpacing.xs,
-                                        children: [
-                                          for (final preset in const [
-                                            AppSettings.mtuMin,
-                                            1420,
-                                            AppSettings.mtuDefault,
-                                            AppSettings.mtuMax,
-                                          ])
-                                            _mtuPresetButton(preset),
-                                        ]),
+                                    const SizedBox(width: AppSpacing.sm),
+                                    Pressable(
+                                      scale: 0.95,
+                                      onTap: _openAppPicker,
+                                      child: (context, hovered, pressed) =>
+                                          Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: AppSpacing.md,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.primaryContainer,
+                                          borderRadius: AppRadius.fullAll,
+                                        ),
+                                        child: Text(
+                                          localized(context, 'Choose apps'),
+                                          style: AppText.labelSm(
+                                            AppColors.onPrimaryContainer,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
                             ],
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 270),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.xs,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Flexible(
-                                child: SectionHeading(
-                                  'Diagnostics & Logs',
-                                  paddingHorizontal: 0,
-                                ),
-                              ),
-                              Flexible(
-                                child: Text(
-                                  tr(
-                                      context,
-                                      'Live · ${_filteredLogs().length} entries',
-                                      'زنده · ${_filteredLogs().length} مورد'),
-                                  textAlign: TextAlign.end,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppText.monoSm(AppColors.tertiary),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: AppSpacing.sm),
-                        StitchCard(
-                          padding: const EdgeInsets.all(AppSpacing.md),
-                          clip: false,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _buildLogHeader(),
-                              const SizedBox(height: AppSpacing.sm),
-                              Text(
-                                localized(context,
-                                    'Secrets are redacted before they reach this view.'),
-                                style: AppText.bodySm(
-                                  AppColors.onSurfaceVariant,
-                                ),
-                              ),
-                              const SizedBox(height: AppSpacing.sm),
-                              _buildLogList(),
-                              const SizedBox(height: AppSpacing.sm),
-                              Text(
-                                _versionLine,
-                                style: AppText.monoSm(
-                                  AppColors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (widget.onOpenSessionLogs != null) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          Pressable(
-                            scale: 0.98,
-                            onTap: widget.onOpenSessionLogs,
-                            child: (context, hovered, pressed) => Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.receipt_long_outlined,
-                                  size: 15,
-                                  color: hovered
-                                      ? AppColors.onSurface
-                                      : AppColors.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: AppSpacing.xs),
-                                Text(
-                                  localized(context, 'Session logs'),
-                                  style: AppText.labelLg(
-                                    hovered
-                                        ? AppColors.onSurface
-                                        : AppColors.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: AppSpacing.lg),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  EntranceSection(
-                    delay: const Duration(milliseconds: 310),
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: AppSpacing.lg),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SectionHeading('App updates'),
-                          const SizedBox(height: AppSpacing.sm),
-                          Pressable(
-                            scale: 0.99,
-                            onTap: () => Navigator.of(context)
-                                .pushNamed('/updates', arguments: true),
-                            child: (context, hovered, pressed) =>
-                                AnimatedContainer(
-                              duration: AppMotion.stateChange,
-                              curve: AppMotion.stateChangeCurve,
-                              padding: const EdgeInsets.all(AppSpacing.md),
-                              decoration: BoxDecoration(
-                                color: AppColors.surfaceContainerLow
-                                    .withValues(alpha: 0.8),
-                                borderRadius: AppRadius.mdAll,
-                                border: Border.all(
-                                  color: hovered
-                                      ? AppColors.primary.withValues(
-                                          alpha: 0.5,
-                                        )
-                                      : AppColors.onSurface.withValues(
-                                          alpha: 0.1,
-                                        ),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Expanded(
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          width: 36,
-                                          height: 36,
-                                          decoration: BoxDecoration(
-                                            color: AppColors.primaryContainer
-                                                .withValues(alpha: 0.2),
-                                            borderRadius: AppRadius.mdAll,
-                                            border: Border.all(
-                                              color: AppColors.primary
-                                                  .withValues(alpha: 0.35),
-                                            ),
-                                          ),
-                                          child: const Center(
-                                            child: Icon(
-                                              Icons.system_update,
-                                              size: 15,
-                                              color: AppColors.primary,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(
-                                          width: AppSpacing.md,
-                                        ),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                localized(context,
-                                                    'Updates & Check for updates'),
-                                                style: AppText.titleMd(
-                                                  AppColors.onSurface,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                              Text(
-                                                'Connective Android · ${_updateStatusText()}',
-                                                style: AppText.monoSm(
-                                                  AppColors.onSurfaceVariant,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: AppSpacing.md),
-                                  const Icon(
-                                    Icons.chevron_right,
-                                    size: 15,
-                                    color: AppColors.onSurfaceVariant,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
                       ),
-                    ),
-                  ),
-                ],
+                      ..._diagnostics(),
+                    }),
               ),
             ),
           ),
@@ -1030,9 +589,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             right: 0,
             child: StitchTopHeader(
               title: context.l10n.settingsTitle,
-              connected: ConnectionStates.isConnected(
-                store.connectionState,
-              ),
+              connected: ConnectionStates.isConnected(store.connectionState),
               backLabel: 'Back to dashboard',
               onBack: () => backToNamed(context, '/', popIfPossible: true),
             ),
@@ -1049,6 +606,340 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+
+  Widget _mtuEditor() => StitchCard(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        clip: false,
+        child: Column(
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      GuideLabel(
+                        'MTU',
+                        guide: SettingGuide.mtu,
+                        style: AppText.titleMd(
+                          AppColors.onSurface,
+                        ),
+                      ),
+                      Text(
+                        localized(context, '1280–9000 · default 1500'),
+                        style: AppText.monoSm(
+                          AppColors.onSurfaceVariant,
+                        ).copyWith(
+                          fontFeatures: AppText.tabularNums,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 96,
+                  child: TextField(
+                    key: const Key('android-mtu'),
+                    controller: _mtuController,
+                    onChanged: (v) {
+                      // Debounced: no IPC write per keystroke.
+                      _mtuDebounce?.cancel();
+                      _mtuDebounce =
+                          Timer(const Duration(milliseconds: 600), () {
+                        final n = int.tryParse(v.trim());
+                        if (n != null &&
+                            n >= AppSettings.mtuMin &&
+                            n <= AppSettings.mtuMax) {
+                          store.updateSettings(store.settings.copyWith(mtu: n));
+                        }
+                      });
+                    },
+                    onEditingComplete: () {
+                      final n = int.tryParse(_mtuController.text.trim());
+                      if (n == null ||
+                          n < AppSettings.mtuMin ||
+                          n > AppSettings.mtuMax) {
+                        _mtuController.text = '${store.settings.mtu}';
+                      }
+                      FocusScope.of(context).unfocus();
+                    },
+                    keyboardType: TextInputType.number,
+                    textAlign: TextAlign.right,
+                    style: AppText.monoMd(AppColors.onSurface).copyWith(
+                      fontFeatures: AppText.tabularNums,
+                    ),
+                    cursorColor: Theme.of(context).colorScheme.primary,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                    ],
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: AppColors.surfaceDim,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: 6,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: AppRadius.smAll,
+                        borderSide: BorderSide(
+                          color: AppColors.onSurface.withValues(alpha: 0.15),
+                        ),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: AppRadius.smAll,
+                        borderSide: BorderSide(
+                          color: AppColors.onSurface.withValues(alpha: 0.15),
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: AppRadius.smAll,
+                        borderSide: BorderSide(
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Container(
+              decoration: const BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: Color(0x1AF4F4F5)),
+                ),
+              ),
+              padding: const EdgeInsets.only(
+                top: AppSpacing.xs,
+              ),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: AppSpacing.xs,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  Text(
+                    localized(context, 'Presets'),
+                    style: AppText.labelSm(
+                      AppColors.onSurfaceVariant,
+                    ),
+                  ),
+                  Wrap(
+                      spacing: AppSpacing.xs,
+                      runSpacing: AppSpacing.xs,
+                      children: [
+                        for (final preset in const [
+                          AppSettings.mtuMin,
+                          1420,
+                          AppSettings.mtuDefault,
+                          AppSettings.mtuMax,
+                        ])
+                          _mtuPresetButton(preset),
+                      ]),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Map<String, Widget> _diagnostics() => {
+        'Diagnostics & Logs session logs debug گزارش عیب‌یابی': EntranceSection(
+          delay: const Duration(milliseconds: 270),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.xs,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Flexible(
+                      child: SectionHeading(
+                        'Diagnostics & Logs',
+                        paddingHorizontal: 0,
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        tr(context, 'Live · ${_filteredLogs().length} entries',
+                            'زنده · ${_filteredLogs().length} مورد'),
+                        textAlign: TextAlign.end,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.monoSm(AppColors.tertiary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              StitchCard(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                clip: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildLogHeader(),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      localized(context,
+                          'Secrets are redacted before they reach this view.'),
+                      style: AppText.bodySm(
+                        AppColors.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    _buildLogList(),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      _versionLine,
+                      style: AppText.monoSm(
+                        AppColors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.onOpenSessionLogs != null) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Pressable(
+                  scale: 0.98,
+                  onTap: widget.onOpenSessionLogs,
+                  child: (context, hovered, pressed) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.receipt_long_outlined,
+                        size: 15,
+                        color: hovered
+                            ? AppColors.onSurface
+                            : AppColors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: AppSpacing.xs),
+                      Text(
+                        localized(context, 'Session logs'),
+                        style: AppText.labelLg(
+                          hovered
+                              ? AppColors.onSurface
+                              : AppColors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.lg),
+            ],
+          ),
+        ),
+        'App updates version channel به‌روزرسانی نسخه برنامه': EntranceSection(
+          delay: const Duration(milliseconds: 310),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SectionHeading('App updates'),
+                const SizedBox(height: AppSpacing.sm),
+                Pressable(
+                  scale: 0.99,
+                  onTap: () => Navigator.of(context)
+                      .pushNamed('/updates', arguments: true),
+                  child: (context, hovered, pressed) => AnimatedContainer(
+                    duration: AppMotion.stateChange,
+                    curve: AppMotion.stateChangeCurve,
+                    padding: const EdgeInsets.all(AppSpacing.md),
+                    decoration: BoxDecoration(
+                      color:
+                          AppColors.surfaceContainerLow.withValues(alpha: 0.8),
+                      borderRadius: AppRadius.mdAll,
+                      border: Border.all(
+                        color: hovered
+                            ? AppColors.primary.withValues(
+                                alpha: 0.5,
+                              )
+                            : AppColors.onSurface.withValues(
+                                alpha: 0.1,
+                              ),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: AppColors.primaryContainer
+                                      .withValues(alpha: 0.2),
+                                  borderRadius: AppRadius.mdAll,
+                                  border: Border.all(
+                                    color: AppColors.primary
+                                        .withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: const Center(
+                                  child: Icon(
+                                    Icons.system_update,
+                                    size: 15,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(
+                                width: AppSpacing.md,
+                              ),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      localized(context,
+                                          'Updates & Check for updates'),
+                                      style: AppText.titleMd(
+                                        AppColors.onSurface,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      'Connective Android · ${_updateStatusText()}',
+                                      style: AppText.monoSm(
+                                        AppColors.onSurfaceVariant,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.md),
+                        const Icon(
+                          Icons.chevron_right,
+                          size: 15,
+                          color: AppColors.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      };
 
   Widget _mtuPresetButton(int value) {
     final scheme = Theme.of(context).colorScheme;

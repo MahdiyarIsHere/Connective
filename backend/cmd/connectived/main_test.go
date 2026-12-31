@@ -77,6 +77,20 @@ func callErr(t *testing.T, d *Daemon, h func(json.RawMessage) (any, error), payl
 
 const testVLESS = "vless://11111111-2222-4333-8444-555555555555@10.0.0.1:443?encryption=none#A"
 
+func TestImportServers(t *testing.T) {
+	d := testDaemon(t)
+	selected := call(t, d, d.hAddServer, map[string]string{"link": testVLESS}).(*servers.Server)
+	d.sel.ServerID = selected.ID
+	result := call(t, d, d.hImportServers, map[string]string{"text": testVLESS + "\ntrojan://secret@example.com:443#Two\ninvalid"})
+	if result != (servers.ImportResult{Added: 1, Duplicates: 1, Invalid: 1}) || d.sel.ServerID != selected.ID || len(d.subs) != 0 {
+		t.Fatalf("unexpected import result: %+v", result)
+	}
+	var saved []*servers.Server
+	if _, err := d.store.Load(persistence.DocServers, &saved); err != nil || len(saved) != 2 || saved[0].ID != selected.ID || saved[1].SubscriptionID != "" {
+		t.Fatal("manual servers were not persisted correctly", err)
+	}
+}
+
 func TestServerCRUD(t *testing.T) {
 	d := testDaemon(t)
 	added := call(t, d, d.hAddServer, map[string]string{"link": testVLESS}).(*servers.Server)
@@ -490,6 +504,24 @@ func TestUpdateSettingsPartial(t *testing.T) {
 	if got.MixedPort != 18080 || got.Theme != "light" || !got.AutoConnect {
 		t.Fatalf("persisted settings wrong after partial update: port=%d theme=%q autoConnect=%v",
 			got.MixedPort, got.Theme, got.AutoConnect)
+	}
+}
+
+func TestAdvancedSettingsPersistence(t *testing.T) {
+	d := testDaemon(t)
+	call(t, d, d.hUpdateSettings, map[string]any{"reconnectSec": 10, "retryLimit": 4, "remoteDns": "tls://dns.google", "stack": "mixed", "autoMtu": true, "downloadMB": 50, "subRoute": "vpn", "logLevel": "info"})
+	call(t, d, d.hUpdateSettings, map[string]any{"connectTimeoutSec": 30})
+	for _, bad := range []map[string]any{{"localDns": "http://host"}, {"downloadUrl": "https://user:pass@host"}, {"connectionTestUrl": "https://host:99999"}, {"clashApiPort": d.settings.MixedPort}, {"lanMode": "direct", "killSwitch": true}} {
+		if callErr(t, d, d.hUpdateSettings, bad) == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	var saved settings.Settings
+	if ok, err := d.store.Load(persistence.DocSettings, &saved); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if saved.RetryDelay(0) != 10*time.Second || saved.RetryLimit != 4 || saved.ConnectBudget() != 30*time.Second || saved.RemoteDNS != "tls://dns.google" || saved.Stack != "mixed" || !saved.AutoMTU || saved.DownloadMB != 50 || saved.SubRoute != "vpn" || saved.CoreLogLevel() != "info" || saved.Advanced != d.settings.Advanced {
+		t.Fatalf("lost settings: %+v", saved.Advanced)
 	}
 }
 

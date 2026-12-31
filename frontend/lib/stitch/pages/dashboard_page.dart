@@ -8,6 +8,7 @@ import '../../l10n/labels.dart';
 import '../state.dart';
 import '../live_state.dart';
 import '../../widgets/server_order.dart';
+import '../../widgets/server_sources.dart';
 import '../../widgets/appearance_editor.dart';
 import '../../theme/app_accent.dart';
 import '../widgets/layout_toolbar.dart';
@@ -16,7 +17,7 @@ import '../theme.dart';
 import '../widgets/bento.dart';
 import '../widgets/common.dart';
 import '../widgets/flags.dart';
-import '../widgets/roaming_robot.dart';
+import '../widgets/painting_robot.dart';
 import '../../widgets/connection_robot.dart';
 import '../../widgets/dial_feedback.dart';
 import '../../widgets/dismissible_notice.dart';
@@ -38,8 +39,7 @@ class _Server {
   final String protocol;
   final String downloadLabel;
 
-  /// Owning subscription id for the merged panel's sections (''
-  /// = manual/demo bucket).
+  /// Empty for a standalone server.
   final String subscriptionId;
   _Server(this.name, this.ms, this.flag,
       {required this.offline,
@@ -53,13 +53,12 @@ class _Server {
   String get msText => offline || ms < 0 ? '---' : '$ms ms';
 }
 
-/// One collapsible subscription section in the merged Servers panel.
+/// One collapsible subscription section.
 class _SubSection {
-  final String id; // subscription id; '__manual__' / '__demo__' buckets
+  final String id;
   final String name;
   final String detail;
   final String badge;
-  final bool manual;
   final List<_Server> servers;
   const _SubSection({
     required this.id,
@@ -67,7 +66,6 @@ class _SubSection {
     required this.detail,
     required this.badge,
     required this.servers,
-    this.manual = false,
   });
 }
 
@@ -89,13 +87,8 @@ class _DashboardPageState extends State<DashboardPage> {
   final ScrollController _serverScroll = ScrollController();
   final ValueNotifier<Offset?> _pointer = ValueNotifier<Offset?>(null);
   final GlobalKey<ConnectionRobotState> _robotKey = GlobalKey();
-  final GlobalKey<RoamingRobotOverlayState> _roamingKey = GlobalKey();
+  final GlobalKey<PaintingRobotOverlayState> _paintingKey = GlobalKey();
   final GlobalKey _dialKey = GlobalKey();
-  final Map<String, GlobalKey> _panelKeys = {
-    'connection': GlobalKey(),
-    'traffic': GlobalKey(),
-    'servers': GlobalKey(),
-  };
 
   late final BentoController _bento = BentoController([
     BentoItemState(
@@ -142,21 +135,36 @@ class _DashboardPageState extends State<DashboardPage> {
     _Server('USA-2', 9999, 'us', offline: true, fav: false),
   ];
 
-  /// Live rows from the adapter when available, demo list otherwise.
+  bool get _manual =>
+      s is StitchLiveState && (s as StitchLiveState).store.manualTab;
+
+  void _showSource(bool manual) {
+    if (s case StitchLiveState(:final store)) {
+      _search.clear();
+      _filter = 'all';
+      if (_serverScroll.hasClients) _serverScroll.jumpTo(0);
+      store.showManualTab(manual);
+    }
+  }
+
+  /// Restrict both the display and batch operations to the selected source.
   List<_Server> get _servers {
     final live = s.liveServers;
     if (live == null) return _demoServers;
+    final known = s.liveSubscriptions?.map((sub) => sub.subId).toSet();
+    final manual = _manual;
     return [
       for (final r in live)
-        _Server(r.name, r.ms, r.flag,
-            offline: r.offline,
-            health: r.health,
-            score: r.score,
-            fav: r.fav,
-            id: r.id,
-            protocol: r.protocolLine,
-            downloadLabel: r.downloadLabel,
-            subscriptionId: r.subscriptionId),
+        if (known == null || known.contains(r.subscriptionId) != manual)
+          _Server(r.name, r.ms, r.flag,
+              offline: r.offline,
+              health: r.health,
+              score: r.score,
+              fav: r.fav,
+              id: r.id,
+              protocol: r.protocolLine,
+              downloadLabel: r.downloadLabel,
+              subscriptionId: r.subscriptionId),
     ];
   }
 
@@ -171,7 +179,7 @@ class _DashboardPageState extends State<DashboardPage> {
   Set<String>? _expandedSubs;
   bool _demoSubDeleted = false;
 
-  // dial extras driven by roaming robot
+  // Dial extras driven by the painting animation.
   bool _dialHidden = false;
   bool _toolboxOpen = false;
   double _lidDeg = 0;
@@ -274,13 +282,15 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget _testMenu(List<_Server> rows, {bool compact = false, Key? key}) {
     final ids = rows.map((row) => row.id).toList();
     return ServerTestMenu(
+      downloadMB:
+          s is StitchLiveState ? (s as StitchLiveState).store.downloadMB : 10,
       key: key,
       count: ids.length,
       color: context.palette.accent,
       compact: compact,
       onDelay: () => s.onDelayTest?.call(ids),
       onDownload: () => s.onDownloadTest?.call(ids),
-      onStop: !compact && s.testingServers ? s.onCancelTests : null,
+      onStop: !compact && ids.any(s.isTestingServer) ? s.onCancelTests : null,
     );
   }
 
@@ -296,13 +306,9 @@ class _DashboardPageState extends State<DashboardPage> {
     });
   }
 
-  // ---------------------------------------------------------- merged sections
+  // ---------------------------------------------------------- subscriptions
 
-  /// Subscription sections for the merged Servers panel: one per
-  /// subscription (live), plus a manual bucket for servers with no
-  /// (known) subscription. Demo synthesizes a single section.
-  List<_SubSection> _sections() {
-    final all = _servers;
+  List<_SubSection> _sections(List<_Server> all) {
     final liveSubs = s.liveSubscriptions;
     if (liveSubs == null) {
       if (_demoSubDeleted) return const [];
@@ -317,57 +323,28 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
       ];
     }
-    final sections = <_SubSection>[];
-    final known = <String>{};
-    for (final sub in liveSubs) {
-      known.add(sub.subId);
-      sections.add(_SubSection(
-        id: sub.subId,
-        name: sub.name,
-        detail: sub.detail,
-        badge: sub.badgeLetter,
-        servers: [
-          for (final srv in all)
-            if (srv.subscriptionId == sub.subId) srv,
-        ],
-      ));
+    final bySub = <String, List<_Server>>{};
+    for (final row in all) {
+      (bySub[row.subscriptionId] ??= []).add(row);
     }
-    final manual = [
-      for (final srv in all)
-        if (!known.contains(srv.subscriptionId)) srv,
+    return [
+      for (final sub in liveSubs)
+        _SubSection(
+          id: sub.subId,
+          name: sub.name,
+          detail: sub.detail,
+          badge: sub.badgeLetter,
+          servers: bySub[sub.subId] ?? const [],
+        ),
     ];
-    if (manual.isNotEmpty) {
-      sections.add(_SubSection(
-        id: '__manual__',
-        name: localized(context, 'Manual servers'),
-        detail: '${manual.length} servers',
-        badge: 'M',
-        servers: manual,
-        manual: true,
-      ));
-    }
-    return sections;
   }
 
   String _defaultExpandedId(List<_SubSection> sections) {
     if (sections.isEmpty) return '';
-    // Identity by server ID (names collide/rename; the old name
-    // match also compared against a FRESH _servers list instance,
-    // so sec.servers.contains(srv) could never be true and the
-    // active section was never actually expanded by default).
     final activeId = s.activeServerId;
     if (activeId.isNotEmpty) {
       for (final sec in sections) {
         if (sec.servers.any((srv) => srv.id == activeId)) return sec.id;
-      }
-    }
-    // Demo mode (rows have no ids): name fallback within the same
-    // memoized list instance the sections were built from.
-    for (final srv in _servers) {
-      if (srv.name == s.activeNode) {
-        for (final sec in sections) {
-          if (sec.servers.contains(srv)) return sec.id;
-        }
       }
     }
     return sections.first.id;
@@ -376,11 +353,22 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _sectionExpanded(_SubSection sec, List<_SubSection> sections) {
     // Searching/filtering forces matches open so results are visible.
     if (_search.text.trim().isNotEmpty || _filter != 'all') return true;
+    if (s case StitchLiveState(:final store)) {
+      return store.expandedGroup(sec.id) ??
+          sec.id == _defaultExpandedId(sections);
+    }
     final set = _expandedSubs ?? {_defaultExpandedId(sections)};
     return set.contains(sec.id);
   }
 
   void _toggleSection(_SubSection sec, List<_SubSection> sections) {
+    if (s case StitchLiveState(:final store)) {
+      store.expandGroups({
+        for (final item in sections)
+          item.id: _sectionExpanded(item, sections) != (sec.id == item.id)
+      });
+      return;
+    }
     setState(() {
       final set = {
         ...(_expandedSubs ?? {_defaultExpandedId(sections)})
@@ -417,7 +405,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Widget _dashboard(BuildContext context) {
     if (_dialStyle != 'robot' || MediaQuery.disableAnimationsOf(context)) {
-      // An appearance change can stop a roaming animation mid-flight.
+      // An appearance change can interrupt painting.
       _dialHidden = _toolboxOpen = _sweat = false;
       _lidDeg = 0;
       _dialBubble = null;
@@ -470,10 +458,9 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
         if (!MediaQuery.disableAnimationsOf(context) && _dialStyle == 'robot')
           Positioned.fill(
-            child: RoamingRobotOverlay(
-              key: _roamingKey,
+            child: PaintingRobotOverlay(
+              key: _paintingKey,
               dialKey: _dialKey,
-              panelKeys: _panelKeys,
               onDialHidden: (hidden) {
                 if (mounted) setState(() => _dialHidden = hidden);
               },
@@ -703,49 +690,42 @@ class _DashboardPageState extends State<DashboardPage> {
     return actions;
   }
 
-  Widget _panelWithKey(String id, Widget child) =>
-      KeyedSubtree(key: _panelKeys[id], child: child);
-
   // ---------------------------------------------------------------- connection
   Widget _connectionPanel() {
     final t = context.palette;
-    return _panelWithKey(
-        'connection',
-        Panel(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: _dial()),
-                  Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 12),
-                      child: Row(children: [
-                        FlagView(code: s.activeFlag, width: 30),
-                        const SizedBox(width: 12),
-                        Expanded(
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                              Text(
-                                  s.activeServerId.isEmpty && s.isLive
-                                      ? tr(context, 'No server', 'بدون سرور')
-                                      : s.activeNode,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: T.headlineMd(color: t.textPrimary)),
-                              Text(
-                                  s.isLive
-                                      ? s.activeProtocolLine
-                                      : 'VLESS / REALITY · EU-West',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: T.bodySm(color: t.textSecondary)),
-                            ])),
-                        const SizedBox(width: 8),
-                        _latencyChip(),
-                      ])),
-                ])));
+    return Panel(
+        padding: const EdgeInsets.all(14),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Expanded(child: _dial()),
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+              child: Row(children: [
+                FlagView(code: s.activeFlag, width: 30),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(
+                          s.activeServerId.isEmpty && s.isLive
+                              ? tr(context, 'No server', 'بدون سرور')
+                              : s.activeNode,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: T.headlineMd(color: t.textPrimary)),
+                      Text(
+                          s.isLive
+                              ? s.activeProtocolLine
+                              : 'VLESS / REALITY · EU-West',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: T.bodySm(color: t.textSecondary)),
+                    ])),
+                const SizedBox(width: 8),
+                _latencyChip(),
+              ])),
+        ]));
   }
 
   Widget _latencyChip() {
@@ -787,15 +767,17 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget _dial() {
     final busy = s.toggling || _toggling;
     final connected = s.isConnected;
-    final action = busy
-        ? ((s.isLive ? s.busyDisconnecting : connected)
-            ? 'Disconnecting…'
-            : s.isLive
-                ? 'Cancel'
-                : 'Connecting…')
-        : connected
-            ? 'Disconnect'
-            : 'Connect';
+    final action = s.isReconnecting
+        ? 'Disconnect'
+        : busy
+            ? ((s.isLive ? s.busyDisconnecting : connected)
+                ? 'Disconnecting…'
+                : s.isLive
+                    ? 'Cancel'
+                    : 'Connecting…')
+            : connected
+                ? 'Disconnect'
+                : 'Connect';
     final pose = switch (s.robotMode) {
       RobotMode.connected => RobotPose.connected,
       RobotMode.connecting => RobotPose.connecting,
@@ -834,7 +816,7 @@ class _DashboardPageState extends State<DashboardPage> {
             onTapDown: (_) => setState(() => _dialPressed = true),
             onTapUp: (_) => setState(() => _dialPressed = false),
             onTapCancel: () => setState(() => _dialPressed = false),
-            onLongPress: () => _roamingKey.currentState?.triggerEscape('paint'),
+            onLongPress: () => _paintingKey.currentState?.startPainting(),
             child: AnimatedScale(
                 scale: _dialPressed && !MediaQuery.disableAnimationsOf(context)
                     ? .96
@@ -970,8 +952,10 @@ class _DashboardPageState extends State<DashboardPage> {
                 FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
-                        localized(
-                            context, connected ? 'Connected' : 'Disconnected'),
+                        s.isReconnecting
+                            ? context.l10n.statusReconnecting
+                            : localized(context,
+                                connected ? 'Connected' : 'Disconnected'),
                         style: T.headlineLg(color: Colors.white))),
                 Text(_modeHelperText,
                     maxLines: 1,
@@ -990,44 +974,41 @@ class _DashboardPageState extends State<DashboardPage> {
 
   // ------------------------------------------------------------------- traffic
   Widget _trafficPanel() {
-    return _panelWithKey(
-      'traffic',
-      Panel(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final t = context.palette;
-                return Row(children: [
-                  const Expanded(
-                      child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: SectionHeading(
-                                  Icons.show_chart_rounded, 'Live Traffic')))),
-                  if (constraints.maxWidth > 600) ...[
-                    _legendDot(t.chartDown, 'Download'),
-                    const SizedBox(width: 16),
-                    _legendDot(t.chartUp, 'Upload'),
-                    const SizedBox(width: 18),
-                  ],
-                  Text(localized(context, s.isConnected ? 'Live' : 'Paused'),
-                      style: T.labelSm(
-                          color: s.isConnected ? t.success : t.textSecondary)),
-                ]);
-              },
-            ),
-            const SizedBox(height: 16),
-            Expanded(child: _chartBox()),
-            const SizedBox(height: 16),
-            Divider(height: 1, color: context.palette.border),
-            const SizedBox(height: 14),
-            _statCards(),
-          ],
-        ),
+    return Panel(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final t = context.palette;
+              return Row(children: [
+                const Expanded(
+                    child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: SectionHeading(
+                                Icons.show_chart_rounded, 'Live Traffic')))),
+                if (constraints.maxWidth > 600) ...[
+                  _legendDot(t.chartDown, 'Download'),
+                  const SizedBox(width: 16),
+                  _legendDot(t.chartUp, 'Upload'),
+                  const SizedBox(width: 18),
+                ],
+                Text(localized(context, s.isConnected ? 'Live' : 'Paused'),
+                    style: T.labelSm(
+                        color: s.isConnected ? t.success : t.textSecondary)),
+              ]);
+            },
+          ),
+          const SizedBox(height: 16),
+          Expanded(child: _chartBox()),
+          const SizedBox(height: 16),
+          Divider(height: 1, color: context.palette.border),
+          const SizedBox(height: 14),
+          _statCards(),
+        ],
       ),
     );
   }
@@ -1263,8 +1244,7 @@ class _DashboardPageState extends State<DashboardPage> {
   /// beside the name and never toggle (inner detectors win the arena).
   Widget _subHeader(
       _SubSection sec, List<_SubSection> sections, bool expanded) {
-    final syncing =
-        sec.manual ? false : (s.isLive ? s.syncingSubscription : _syncSpinning);
+    final syncing = s.isLive ? s.syncingSubscription : _syncSpinning;
     return HoverBuilder(
       key: ValueKey(('section', sec.id)),
       builder: (context, hovered) => GestureDetector(
@@ -1319,49 +1299,47 @@ class _DashboardPageState extends State<DashboardPage> {
                     ],
                   ),
                 ),
-                if (!sec.manual) ...[
+                _subAction(
+                  key: Key('dash-sub-update-${sec.id}'),
+                  icon: Icons.sync,
+                  tip: 'Update subscription',
+                  spinning: syncing,
+                  onTap: () {
+                    final cb = s.onSubscriptionUpdate;
+                    if (cb != null) {
+                      cb(sec.id);
+                    } else {
+                      _syncSubscription();
+                    }
+                  },
+                ),
+                const SizedBox(width: C.xs),
+                _testMenu(sec.servers, key: Key('dash-sub-test-${sec.id}')),
+                const SizedBox(width: C.xs),
+                if (s.onSubscriptionEdit != null) ...[
                   _subAction(
-                    key: Key('dash-sub-update-${sec.id}'),
-                    icon: Icons.sync,
-                    tip: 'Update subscription',
-                    spinning: syncing,
-                    onTap: () {
-                      final cb = s.onSubscriptionUpdate;
-                      if (cb != null) {
-                        cb(sec.id);
-                      } else {
-                        _syncSubscription();
-                      }
-                    },
-                  ),
-                  const SizedBox(width: C.xs),
-                  _testMenu(sec.servers, key: Key('dash-sub-test-${sec.id}')),
-                  const SizedBox(width: C.xs),
-                  if (s.onSubscriptionEdit != null) ...[
-                    _subAction(
-                      key: Key('dash-sub-edit-${sec.id}'),
-                      icon: Icons.edit_outlined,
-                      tip: 'Edit subscription',
-                      onTap: () => s.onSubscriptionEdit?.call(context, sec.id),
-                    ),
-                    const SizedBox(width: C.xs),
-                  ],
-                  _subAction(
-                    key: Key('dash-sub-delete-${sec.id}'),
-                    icon: Icons.delete_outline,
-                    tip: 'Delete subscription',
-                    danger: true,
-                    onTap: () {
-                      final cb = s.onSubscriptionDelete;
-                      if (cb != null) {
-                        cb(context, sec.id);
-                      } else if (!s.isLive) {
-                        setState(() => _demoSubDeleted = true);
-                      }
-                    },
+                    key: Key('dash-sub-edit-${sec.id}'),
+                    icon: Icons.edit_outlined,
+                    tip: 'Edit subscription',
+                    onTap: () => s.onSubscriptionEdit?.call(context, sec.id),
                   ),
                   const SizedBox(width: C.xs),
                 ],
+                _subAction(
+                  key: Key('dash-sub-delete-${sec.id}'),
+                  icon: Icons.delete_outline,
+                  tip: 'Delete subscription',
+                  danger: true,
+                  onTap: () {
+                    final cb = s.onSubscriptionDelete;
+                    if (cb != null) {
+                      cb(context, sec.id);
+                    } else if (!s.isLive) {
+                      setState(() => _demoSubDeleted = true);
+                    }
+                  },
+                ),
+                const SizedBox(width: C.xs),
                 AnimatedRotation(
                   turns: expanded ? 0.5 : 0,
                   duration: _feedbackDuration(context, spring: true),
@@ -1377,33 +1355,40 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  /// Merged list body: subscription sections (header + expanded
-  /// server rows). Sections with no visible servers hide while
-  /// searching/filtering; unfiltered they stay (with an empty caption
-  /// when expanded) so subs never silently vanish.
-  List<Widget> _sectionWidgets() {
-    final sections = _sections();
-    final filtering = _search.text.trim().isNotEmpty || _filter != 'all';
-    final out = <Widget>[];
-    Map<String, int>? rank;
-    if (filtering && s is StitchLiveState) {
-      final store = (s as StitchLiveState).store;
+  bool get _filtering => _search.text.trim().isNotEmpty || _filter != 'all';
+
+  List<_Server> _visibleRows(List<_Server> all) {
+    if (!_filtering) return all;
+    if (s case StitchLiveState(:final store)) {
+      final scoped = {for (final row in all) row.id: row};
       final rows = store.applyServerView(
-          store.servers.where((row) => !row.isInfoEntry).toList(),
+          store.servers.where((row) => scoped.containsKey(row.id)).toList(),
           query: _search.text,
           filter: _filter);
-      rank = {for (final row in rows.indexed) row.$2.id: row.$1};
+      return [for (final row in rows) scoped[row.id]!];
+    }
+    final result = all.where(_serverVisible).toList();
+    if (_filter == 'fastest') result.sort((a, b) => a.ms.compareTo(b.ms));
+    return result;
+  }
+
+  /// Keep unfiltered groups intact for expansion and whole-subscription tests.
+  List<Widget> _sectionWidgets(List<_Server> all, List<_Server> matches) {
+    final sections = _sections(all);
+    final out = <Widget>[];
+    final bySub = <String, List<_Server>>{};
+    if (_filtering) {
+      for (final row in matches) {
+        (bySub[row.subscriptionId] ??= []).add(row);
+      }
     }
     for (final sec in sections) {
-      final visible = sec.servers
-          .where((row) => rank?.containsKey(row.id) ?? _serverVisible(row))
-          .toList();
-      if (rank != null) {
-        visible.sort((a, b) => rank![a.id]!.compareTo(rank[b.id]!));
-      } else if (_filter == 'fastest') {
-        visible.sort((a, b) => a.ms.compareTo(b.ms));
-      }
-      if (filtering && visible.isEmpty) continue;
+      final visible = !_filtering
+          ? sec.servers
+          : !s.isLive
+              ? matches
+              : bySub[sec.id] ?? const <_Server>[];
+      if (_filtering && visible.isEmpty) continue;
       if (out.isNotEmpty) out.add(const SizedBox(height: C.sm));
       final expanded = _sectionExpanded(sec, sections);
       out.add(_subHeader(sec, sections, expanded));
@@ -1447,50 +1432,60 @@ class _DashboardPageState extends State<DashboardPage> {
 
   // ------------------------------------------------------------------- servers
   Widget _serversPanel() {
-    final sections = _sectionWidgets();
-    return _panelWithKey(
-      'servers',
-      Panel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                const SectionHeading(Icons.dns_outlined, 'Servers'),
-                const SizedBox(width: C.sm),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: context.palette.neutralChip,
-                    borderRadius: BorderRadius.circular(C.rSm),
-                    border: Border.all(color: context.palette.border),
-                  ),
-                  child: Text('${_servers.length}',
-                      style: T.monoSm(color: context.palette.textPrimary)),
+    final manual = _manual;
+    final rows = _servers;
+    final visible = _visibleRows(rows);
+    final sections = manual ? const <Widget>[] : _sectionWidgets(rows, visible);
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (s.isLive) ...[
+            ServerSourceTabs(manual: manual, onChanged: _showSource),
+            const SizedBox(height: C.sm),
+          ],
+          Row(
+            children: [
+              const SectionHeading(Icons.dns_outlined, 'Servers'),
+              const SizedBox(width: C.sm),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: C.sm, vertical: 2),
+                decoration: BoxDecoration(
+                  color: context.palette.neutralChip,
+                  borderRadius: BorderRadius.circular(C.rSm),
+                  border: Border.all(color: context.palette.border),
                 ),
-                const SizedBox(width: C.md),
-                Expanded(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Flexible(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 320),
-                          child: DarkTextField(
-                            key: const Key('dash-search'),
-                            controller: _search,
-                            hint: tr(
-                                context, 'Search servers...', 'جستجوی سرور…'),
-                            search: true,
-                            onChanged: (_) => setState(() {}),
-                          ),
+                child: Text('${rows.length}',
+                    style: T.monoSm(color: context.palette.textPrimary)),
+              ),
+              const SizedBox(width: C.md),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 320),
+                        child: DarkTextField(
+                          key: const Key('dash-search'),
+                          controller: _search,
+                          hint:
+                              tr(context, 'Search servers...', 'جستجوی سرور…'),
+                          search: true,
+                          onChanged: (_) => setState(() {}),
                         ),
                       ),
-                      const SizedBox(width: C.sm),
-                      _testMenu(_servers, key: const Key('dash-test-all')),
-                      const SizedBox(width: C.sm),
+                    ),
+                    const SizedBox(width: C.sm),
+                    _testMenu(rows, key: const Key('dash-test-all')),
+                    const SizedBox(width: C.sm),
+                    if (manual && s is StitchLiveState)
+                      ManualServerButton(
+                          store: (s as StitchLiveState).store,
+                          onAdded: () => _showSource(true))
+                    else
                       HoverBuilder(
                         builder: (context, hovered) => GestureDetector(
                           key: const Key('dash-add-subscription'),
@@ -1528,110 +1523,127 @@ class _DashboardPageState extends State<DashboardPage> {
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                  ],
                 ),
+              ),
+            ],
+          ),
+          const SizedBox(height: C.md),
+          LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                for (final f in const [
+                  ('all', 'All'),
+                  ('healthy', 'Healthy'),
+                  ('favorites', 'Favorites'),
+                  ('fastest', 'Fastest')
+                ])
+                  _filterTab(
+                      tr(
+                          context,
+                          f.$2,
+                          const {
+                            'all': 'همه',
+                            'healthy': 'سالم',
+                            'favorites': 'محبوب',
+                            'fastest': 'سریع‌ترین'
+                          }[f.$1]!),
+                      _filter == f.$1,
+                      () => setState(() => _filter = f.$1),
+                      compact: constraints.maxWidth <= 700),
+                const Spacer(),
+                if (s case StitchLiveState live)
+                  ServerOrder(live.store, compact: constraints.maxWidth <= 750,
+                      onSort: () {
+                    if (_filter == 'fastest') setState(() => _filter = 'all');
+                  }),
               ],
             ),
-            const SizedBox(height: C.md),
-            LayoutBuilder(
-              builder: (context, constraints) => Row(
-                children: [
-                  for (final f in const [
-                    ('all', 'All'),
-                    ('healthy', 'Healthy'),
-                    ('favorites', 'Favorites'),
-                    ('fastest', 'Fastest')
-                  ])
-                    _filterTab(
-                        tr(
-                            context,
-                            f.$2,
-                            const {
-                              'all': 'همه',
-                              'healthy': 'سالم',
-                              'favorites': 'محبوب',
-                              'fastest': 'سریع‌ترین'
-                            }[f.$1]!),
-                        _filter == f.$1,
-                        () => setState(() => _filter = f.$1),
-                        compact: constraints.maxWidth <= 700),
-                  const Spacer(),
-                  if (s case StitchLiveState live)
-                    ServerOrder(live.store,
-                        compact: constraints.maxWidth <= 750, onSort: () {
-                      if (_filter == 'fastest') setState(() => _filter = 'all');
-                    }),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Divider(height: 1, color: context.palette.border),
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(C.rDefault),
-                child: Scrollbar(
-                  controller: _serverScroll,
-                  child: SingleChildScrollView(
-                    controller: _serverScroll,
-                    padding: const EdgeInsets.all(C.sm),
-                    child: Column(
-                      children: [
-                        if (sections.isEmpty || _servers.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(C.md),
-                            child: TextButton(
-                                onPressed: () {
-                                  if (_servers.isEmpty) {
-                                    s.onAddSubscription?.call(context);
-                                    return;
-                                  }
-                                  if (_search.text.isEmpty &&
-                                      ['fastest', 'healthy']
-                                          .contains(_filter)) {
-                                    s.onDelayTest?.call(
-                                        _servers.map((s) => s.id).toList());
-                                    return;
-                                  }
-                                  setState(() {
-                                    _search.clear();
-                                    _filter = 'all';
-                                  });
-                                },
-                                child: Text(_servers.isEmpty
-                                    ? tr(
-                                        context,
-                                        'No servers yet — add a subscription to get started',
-                                        'افزودن اشتراک برای شروع')
-                                    : _search.text.isNotEmpty
+          ),
+          const SizedBox(height: 10),
+          Divider(height: 1, color: context.palette.border),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(C.rDefault),
+              child: Scrollbar(
+                controller: _serverScroll,
+                child: manual && visible.isNotEmpty
+                    ? ListView.builder(
+                        controller: _serverScroll,
+                        padding: const EdgeInsets.all(C.sm),
+                        itemCount: visible.length,
+                        itemBuilder: (_, index) => Padding(
+                          key: ValueKey(visible[index].id),
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: _serverRow(visible[index]),
+                        ),
+                      )
+                    : SingleChildScrollView(
+                        controller: _serverScroll,
+                        padding: const EdgeInsets.all(C.sm),
+                        child: Column(
+                          children: [
+                            if (manual && rows.isEmpty)
+                              Padding(
+                                  padding: const EdgeInsets.all(C.md),
+                                  child: Text(manualServersHint(context),
+                                      style: T.bodyMd(
+                                          color:
+                                              context.palette.textSecondary)))
+                            else if (sections.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.all(C.md),
+                                child: TextButton(
+                                    onPressed: () {
+                                      if (rows.isEmpty) {
+                                        s.onAddSubscription?.call(context);
+                                        return;
+                                      }
+                                      if (_search.text.isEmpty &&
+                                          ['fastest', 'healthy']
+                                              .contains(_filter)) {
+                                        s.onDelayTest?.call(
+                                            rows.map((s) => s.id).toList());
+                                        return;
+                                      }
+                                      setState(() {
+                                        _search.clear();
+                                        _filter = 'all';
+                                      });
+                                    },
+                                    child: Text(rows.isEmpty
                                         ? tr(
                                             context,
-                                            'No results · Clear search',
-                                            'بدون نتیجه · پاک کردن جستجو')
-                                        : _filter == 'favorites'
+                                            'No servers yet — add a subscription to get started',
+                                            'افزودن اشتراک برای شروع')
+                                        : _search.text.isNotEmpty
                                             ? tr(
                                                 context,
-                                                'No favorites · Show all',
-                                                'بدون علاقه‌مندی · نمایش همه')
-                                            : _filter == 'healthy'
+                                                'No results · Clear search',
+                                                'بدون نتیجه · پاک کردن جستجو')
+                                            : _filter == 'favorites'
                                                 ? tr(
                                                     context,
-                                                    'No healthy servers · Test delay',
-                                                    'سرور سالمی یافت نشد · آزمایش تأخیر')
-                                                : tr(
-                                                    context,
-                                                    'No measured servers · Test delay',
-                                                    'سروری آزمایش نشده · آزمایش تأخیر'))),
-                          ),
-                        ...sections,
-                      ],
-                    ),
-                  ),
-                ),
+                                                    'No favorites · Show all',
+                                                    'بدون علاقه‌مندی · نمایش همه')
+                                                : _filter == 'healthy'
+                                                    ? tr(
+                                                        context,
+                                                        'No healthy servers · Test delay',
+                                                        'سرور سالمی یافت نشد · آزمایش تأخیر')
+                                                    : tr(
+                                                        context,
+                                                        'No measured servers · Test delay',
+                                                        'سروری آزمایش نشده · آزمایش تأخیر'))),
+                              ),
+                            ...sections,
+                          ],
+                        ),
+                      ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1685,23 +1697,20 @@ class _DashboardPageState extends State<DashboardPage> {
     final isActive = srv.id.isNotEmpty
         ? srv.id == s.activeServerId
         : srv.name == s.activeNode;
-    final selected = isActive && !srv.offline && (s.isConnected || !s.isLive);
+    final selected = isActive && (s.isConnected || !s.isLive);
     return HoverBuilder(
       builder: (context, hovered) {
         return GestureDetector(
-          onTap: srv.offline
-              ? null
-              : () => _switchToNode(srv.name, srv.msText, srv.flag, id: srv.id),
+          onTap: () =>
+              _switchToNode(srv.name, srv.msText, srv.flag, id: srv.id),
           onSecondaryTapDown: srv.id.isEmpty
               ? null
               : (d) => s.onServerMenu?.call(context, d.globalPosition, srv.id),
           child: MouseRegion(
-            cursor: srv.offline
-                ? SystemMouseCursors.basic
-                : SystemMouseCursors.click,
+            cursor: SystemMouseCursors.click,
             child: AnimatedOpacity(
               duration: _feedbackDuration(context),
-              opacity: srv.offline && !hovered ? 0.75 : 1,
+              opacity: srv.offline && !selected && !hovered ? 0.85 : 1,
               child: AnimatedContainer(
                 duration: _feedbackDuration(context),
                 curve: C.easeStateChange,
@@ -1715,7 +1724,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 decoration: BoxDecoration(
                   color: selected
                       ? context.palette.accentTint
-                      : (hovered && !srv.offline
+                      : (hovered
                           ? context.palette.surfaceHover.withValues(alpha: 0.75)
                           : Colors.transparent),
                   borderRadius: BorderRadius.circular(C.rDefault),
@@ -1761,7 +1770,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     ),
                     const SizedBox(width: C.md),
                     AnimatedScale(
-                        scale: hovered && !srv.offline ? 1.10 : 1,
+                        scale: hovered ? 1.10 : 1,
                         duration: _feedbackDuration(context, spring: true),
                         curve: _settle,
                         child: FlagView(code: srv.flag, width: 20)),
@@ -1820,37 +1829,6 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Widget _serverRight(_Server srv, bool selected) {
-    if (srv.offline) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('---', style: T.monoMd(color: context.palette.danger)),
-          const SizedBox(width: C.md),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: C.md, vertical: 2),
-            decoration: BoxDecoration(
-              color: context.palette.danger.withValues(alpha: 0.40),
-              borderRadius: BorderRadius.circular(C.rSm),
-              border: Border.all(
-                  color: context.palette.danger.withValues(alpha: 0.40)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                        color: context.palette.danger, shape: BoxShape.circle)),
-                const SizedBox(width: C.xs),
-                Text(localized(context, 'Offline'),
-                    style: T.monoSm(color: context.palette.danger)),
-              ],
-            ),
-          ),
-        ],
-      );
-    }
     if (selected) {
       return Row(
         mainAxisSize: MainAxisSize.min,
@@ -1882,6 +1860,9 @@ class _DashboardPageState extends State<DashboardPage> {
         if (s.isTestingServer(srv.id))
           const SizedBox.square(
               dimension: 14, child: CircularProgressIndicator(strokeWidth: 2))
+        else if (srv.offline)
+          Text(localized(context, 'Test failed'),
+              style: T.monoSm(color: context.palette.danger))
         else
           Tooltip(
               message: localized(context, srv.health),

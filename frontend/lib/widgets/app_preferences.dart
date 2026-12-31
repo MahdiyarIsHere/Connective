@@ -54,10 +54,21 @@ class _PreferencesState extends State<AppPreferences>
         ? ''
         : store.activeServer?.displayName ?? '';
     final secure = store.insights.flag('lock') || store.private;
-    final key = '${store.connectionState}/$server/$secure';
+    final prefs = store.insights;
+    final policy = {
+      'boot': prefs.flag('boot'),
+      'wifi': !prefs.flag('skipWifi'),
+      'cellular': !prefs.flag('skipCellular'),
+      'tile': prefs.value('tile', 'toggle'),
+      'trusted': prefs.value('trusted'),
+      'details': prefs.flag('details'),
+      'status': store.connectionState,
+    };
+    final key = '$policy/$server/$secure';
     if (key == lastStatus) return;
     lastStatus = key;
     channel.invokeMethod<void>('state', {
+      ...policy,
       'connected': store.connectionState == 'connected',
       'name': server,
       'secure': secure

@@ -35,6 +35,7 @@ import (
 
 	"connective/backend/internal/rulesets"
 	"connective/backend/internal/servers"
+	"connective/backend/internal/settings"
 )
 
 // AndroidSplit describes Android per-app VPN membership. Mode is
@@ -49,6 +50,7 @@ type AndroidSplit struct {
 
 // AndroidOptions tunes generation for the Android/libbox path.
 type AndroidOptions struct {
+	Network settings.Advanced
 	// Mode selects the routing posture (ModeGlobal/ModeRules).
 	Mode Mode
 	// LogLevel for the sing-box log section.
@@ -122,6 +124,9 @@ func GenerateAndroid(s *servers.Server, opts AndroidOptions) ([]byte, error) {
 	cfg := androidBase(opts)
 	cfg["outbounds"] = append([]any{outbound}, systemOutbounds()...)
 	cfg["route"] = androidRouteConfig(opts.Mode, "proxy", opts.RuleSetDir, opts.DNSMode, opts.DomainRules...)
+	if err := applyNetwork(cfg, opts.Network, opts.DNSMode); err != nil {
+		return nil, err
+	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 

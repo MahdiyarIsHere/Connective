@@ -116,6 +116,12 @@ class Subscription {
   final int serverCount;
   final String lastError;
   final DateTime? lastUpdate;
+  final int updateIntervalMin;
+  final String userAgent;
+  bool due(DateTime now) =>
+      lastUpdate == null ||
+      now.difference(lastUpdate!) >=
+          Duration(minutes: updateIntervalMin > 0 ? updateIntervalMin : 1440);
 
   const Subscription({
     required this.id,
@@ -126,9 +132,14 @@ class Subscription {
     this.serverCount = 0,
     this.lastError = '',
     this.lastUpdate,
+    this.updateIntervalMin = 0,
+    this.userAgent = '',
   });
 
   factory Subscription.fromJson(Map<String, dynamic> j) => Subscription(
+        updateIntervalMin:
+            ((j['updateInterval'] as num?)?.toInt() ?? 0) ~/ 60000000000,
+        userAgent: j['userAgent'] as String? ?? '',
         id: j['id'] as String? ?? '',
         name: j['name'] as String? ?? '',
         url: j['url'] as String? ?? '',

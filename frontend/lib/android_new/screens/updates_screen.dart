@@ -45,7 +45,6 @@ class UpdatesScreen extends StatefulWidget {
 class _UpdatesScreenState extends State<UpdatesScreen> {
   AndroidUpdateService get svc => widget.updateService;
 
-  bool _autoSync = true;
   String _currentVersion = '6.1.5';
   String _libboxVersion = '1.14.9';
   String _singboxVersion = '1.14.9';
@@ -78,7 +77,6 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
 
   Future<void> _load() async {
     await svc.loadPrefs();
-    _autoSync = await svc.autoSyncEnabled();
     try {
       final info = await widget.bridge.debugInfo();
       final v = info['versionName']?.toString();
@@ -240,18 +238,6 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                                     'Check for app and core updates in background',
                                 value: svc.autoCheck,
                                 onChanged: svc.setAutoCheck,
-                              ),
-                              const CardDivider(),
-                              _switchRow(
-                                title: 'Auto-sync subscriptions',
-                                guide: SettingGuide.sync,
-                                subtitle:
-                                    'Refresh server list and quota every 12 hours',
-                                value: _autoSync,
-                                onChanged: (v) {
-                                  setState(() => _autoSync = v);
-                                  svc.setAutoSync(v);
-                                },
                               ),
                             ],
                           ),

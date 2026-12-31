@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
  * - backgrounding / activity recreation: nothing happens to the VPN;
  * - explicit "Close app": [closeApp] disconnects, stops the service,
  *   removes the task;
- * - no boot receiver exists anywhere in the manifest.
+ * - reboot connections are separately opted into in Mobile settings.
  */
 class MainActivity : FlutterFragmentActivity() {
     companion object {
@@ -36,10 +36,22 @@ class MainActivity : FlutterFragmentActivity() {
         private const val METHODS = "connective/backend"
         private const val EVENTS = "connective/events"
         private const val CONSENT_REQUEST = 0xC0
+        private const val WIFI_PERMISSION = 312
         var connectFromTile = false
     }
 
     private var actions: MethodChannel? = null
+    private var wifiPermissionResult: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != WIFI_PERMISSION) return
+        val pending = wifiPermissionResult ?: return
+        wifiPermissionResult = null
+        val fine = permissions.indexOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        pending.success(grantResults.getOrNull(fine) == PackageManager.PERMISSION_GRANTED)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -47,6 +59,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun consumeAction(): String? {
+        if (intent?.component?.className == "$packageName.WidgetLaunch") {
+            setIntent(Intent())
+            return "widget"
+        }
         if (connectFromTile) {
             connectFromTile = false
             return "connect"
@@ -54,6 +70,7 @@ class MainActivity : FlutterFragmentActivity() {
         val action = when (intent?.action) {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.take(65536)?.let { "share:$it" }
             "com.connective.app.SERVERS" -> "servers"
+            "com.connective.app.OPEN" -> "open"
             else -> null
         }
         if (action != null) setIntent(Intent())
@@ -84,10 +101,59 @@ class MainActivity : FlutterFragmentActivity() {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "take" -> result.success(consumeAction())
+                    "allowAuto" -> result.success(MobilePolicy.allowed(this@MainActivity))
+                    "trustedPermission" -> {
+                        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
+                        if (checkSelfPermission(fine) == PackageManager.PERMISSION_GRANTED) {
+                            result.success(true)
+                        } else if (wifiPermissionResult != null) {
+                            result.error("busy", "Location permission request pending", null)
+                        } else {
+                            wifiPermissionResult = result
+                            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, fine), WIFI_PERMISSION)
+                        }
+                    }
+                    "vibrate" -> {
+                        @Suppress("DEPRECATION")
+                        getSystemService(android.os.Vibrator::class.java).vibrate(android.os.VibrationEffect.createOneShot(90, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                        result.success(null)
+                    }
+                    "backupKey" -> background.execute {
+                        try {
+                            result.success(MobilePolicy.backupKey(applicationContext, call.argument<String>("op").orEmpty(), call.argument("value")))
+                        } catch (_: Exception) { result.error("keystore", "Secure storage unavailable", null) }
+                    }
+                    "pause" -> backend.execute {
+                        try {
+                            val minutes = call.argument<Int>("minutes") ?: 0
+                            if (minutes == 0) MobilePolicy.schedule(applicationContext, 0)
+                            else {
+                                require(minutes in listOf(5, 15, 30, 60))
+                                val engine = EngineHolder.ensure(applicationContext)
+                                check(org.json.JSONObject(engine.handle("state.get", "{}")).optString("state") == "connected")
+                                MobilePolicy.schedule(applicationContext, System.currentTimeMillis() + minutes * 60000L)
+                                try { engine.disconnect() } catch (e: Exception) {
+                                    MobilePolicy.schedule(applicationContext, 0)
+                                    throw e
+                                }
+                            }
+                            result.success(null)
+                        } catch (_: Exception) { result.error("pause", "Cannot pause VPN", null) }
+                    }
+                    "pauseUntil" -> result.success(MobilePolicy.prefs(this@MainActivity).getLong("until", 0))
                     "state" -> {
                         val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
                         if (call.argument<Boolean>("secure") == true) window.addFlags(secure) else window.clearFlags(secure)
+                        MobilePolicy.prefs(this@MainActivity).edit()
+                            .putBoolean("boot", call.argument<Boolean>("boot") == true)
+                            .putBoolean("wifi", call.argument<Boolean>("wifi") != false)
+                            .putBoolean("cellular", call.argument<Boolean>("cellular") != false)
+                            .putString("trusted", call.argument<String>("trusted"))
+                            .putString("tile", call.argument<String>("tile"))
+                            .putBoolean("details", call.argument<Boolean>("details") == true && call.argument<Boolean>("secure") != true)
+                            .apply()
                         ConnectionWidget.refresh(this@MainActivity, call.argument<Boolean>("connected") == true, call.argument<String>("name") ?: "")
+                        ConnectiveVpnService.instance?.updateDetails(call.argument<String>("status").orEmpty(), call.argument<String>("name").orEmpty())
                         result.success(null)
                     }
                     "batteryStatus" -> {
@@ -159,6 +225,10 @@ class MainActivity : FlutterFragmentActivity() {
                             try {
                                 interrupt?.get()
                                 val engine = EngineHolder.ensure(this)
+                                if (method == "connection.connect") {
+                                    MobilePolicy.schedule(this, 0)
+                                    engine.setUplinkMTU(MobilePolicy.mtu(this))
+                                }
                                 val out = engine.handle(method, toJson(payload))
                                 val dt = System.currentTimeMillis() - t0
                                 if (method !in noisyMethods) {
@@ -346,6 +416,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        wifiPermissionResult?.success(false)
+        wifiPermissionResult = null
         DebugLog.i("Flutter-Activity", "onDestroy (activity destroyed; VPN session owned by service, unaffected)")
         DebugLog.flush()
         super.onDestroy()
@@ -688,6 +760,7 @@ class MainActivity : FlutterFragmentActivity() {
      * VPN): engine disconnect (backgrounded — core stop takes seconds),
      * then stop service and remove task on the UI thread. */
     private fun closeApp() {
+        MobilePolicy.schedule(this, 0)
         val interrupt = interruptConnect()
         // Serialized with backend.call on purpose: a disconnect issued
         // here must not overtake (or be overtaken by) a queued connect.

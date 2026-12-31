@@ -74,7 +74,7 @@ func TestManualSelectionAndLegacyAutoHeal(t *testing.T) {
 	}
 }
 
-// Regression: a confirmed-dead path ends in Error on the SAME server.
+// Regression: a confirmed-dead core ends in Error on the SAME server.
 // The watchdog must not mark the chosen server unhealthy (that fed
 // best-server re-picking), must not switch, and must not report any
 // degraded/connected state over a dead core.
@@ -109,7 +109,7 @@ func TestHealthFailureDoesNotSwitchServer(t *testing.T) {
 	}
 	d.checkHealth(m, d.settingsSnapshot())
 	if got := d.machine.State(); got != connection.StError {
-		t.Fatalf("confirmed dead path must land in error, got %q", got)
+		t.Fatalf("confirmed dead core must land in error, got %q", got)
 	}
 	if d.machine.Connected() {
 		t.Fatal("dead core must never report Connected")

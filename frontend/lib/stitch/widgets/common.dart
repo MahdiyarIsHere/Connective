@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../state.dart';
+import '../../l10n/l10n_ext.dart';
 import '../../l10n/labels.dart';
 import '../../widgets/guide_label.dart';
 import '../theme.dart';
@@ -995,9 +996,11 @@ class ConnectiveSidebar extends StatelessWidget {
                                     children: [
                                       Flexible(
                                         child: Text(
-                                          s.isConnected
-                                              ? 'Protected'
-                                              : 'Disconnected',
+                                          s.isReconnecting
+                                              ? context.l10n.statusReconnecting
+                                              : s.isConnected
+                                                  ? 'Protected'
+                                                  : 'Disconnected',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: T.monoSm(
@@ -1277,7 +1280,7 @@ class ConnectiveHeader extends StatelessWidget {
                             child: Text(
                                 state.isConnected
                                     ? 'Protected · ${state.activeNode} · ${state.activeMs}'
-                                    : 'Disconnected · ${state.activeNode}',
+                                    : '${state.isReconnecting ? context.l10n.statusReconnecting : 'Disconnected'} · ${state.activeNode}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: T.bodySm(

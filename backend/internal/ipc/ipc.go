@@ -44,6 +44,7 @@ const (
 	MethodListServers        = "servers.list"
 	MethodTestServer         = "servers.test"
 	MethodAddServer          = "servers.add"
+	MethodImportServers      = "servers.import"
 	MethodUpdateServer       = "servers.update"
 	MethodEditServer         = "servers.edit"
 	MethodRemoveServer       = "servers.remove"

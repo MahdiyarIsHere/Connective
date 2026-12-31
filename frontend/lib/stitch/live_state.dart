@@ -13,6 +13,7 @@ import '../models/update.dart';
 import '../state/app_store.dart';
 import '../utils/country.dart';
 import '../widgets/common.dart';
+import '../widgets/server_order.dart' show tr;
 import 'state.dart';
 
 /// Live [ConnectiveState]: proxies the real [AppStore] so the generated
@@ -60,10 +61,12 @@ class StitchLiveState extends ConnectiveState {
     // overrides it; picking any other routing mode leaves DNS alone.
     onRoutingModeChanged = (m) => store.updateSettings(store.settings.copyWith(
           routingMode: m,
-          dnsMode: m == 'iran-direct' ? 'proxy-aware' : store.settings.dnsMode,
+          dnsMode: m == 'iran-direct' && store.settings.dnsMode != 'custom'
+              ? 'proxy-aware'
+              : store.settings.dnsMode,
         ));
-    onDnsModeChanged = (m) => store.updateSettings(store.settings
-        .copyWith(dnsMode: m == 'system' ? 'system' : 'proxy-aware'));
+    onDnsModeChanged = (m) => store.updateSettings(
+        store.settings.copyWith(dnsMode: m == 'proxy' ? 'proxy-aware' : m));
     onSplitModeChanged = (m) => store.setSplitMode(m);
     onTunChanged =
         (v) => store.updateSettings(store.settings.copyWith(tunEnabled: v));
@@ -72,8 +75,6 @@ class StitchLiveState extends ConnectiveState {
     onAllowLanChanged =
         (v) => store.updateSettings(store.settings.copyWith(allowLan: v));
     onNotificationsChanged = (v) => store.setNotifications(v);
-    onAutoSyncSubsChanged =
-        (v) => store.updateSettings(store.settings.copyWith(autoSyncSubs: v));
     onMtuChanged = (v) {
       if (v >= AppSettings.mtuMin && v <= AppSettings.mtuMax) {
         store.updateSettings(store.settings.copyWith(mtu: v));
@@ -99,8 +100,6 @@ class StitchLiveState extends ConnectiveState {
     };
     onThemeChanged =
         (mode) => store.updateSettings(store.settings.copyWith(theme: mode));
-    onAutoConnectChanged =
-        (v) => store.updateSettings(store.settings.copyWith(autoConnect: v));
     onMixedPortChanged = (v) {
       if (v > 0 && v <= 65535) {
         store.updateSettings(store.settings.copyWith(mixedPort: v));
@@ -122,14 +121,30 @@ class StitchLiveState extends ConnectiveState {
     onDismissError = store.dismissError;
     onReconnect = () => store.reconnect();
     onReconnectToApply = () => store.reconnectToApply();
-    updateBannerBuilder = () => UpdateBanner(store: store);
+    updateBannerBuilder = () =>
+        Column(mainAxisSize: MainAxisSize.min, children: [
+          if (store.firewallHeld)
+            Builder(
+                builder: (context) => ListTile(
+                      leading: const Icon(Icons.shield_outlined),
+                      title: Text(tr(
+                          context,
+                          'VPN stopped. The kill switch is still blocking traffic.',
+                          'اتصال VPN قطع شد. کلید قطع اضطراری هنوز ترافیک را مسدود می‌کند.')),
+                      trailing: TextButton(
+                          onPressed: store.releaseFirewall,
+                          child: Text(tr(
+                              context, 'Release kill switch', 'رفع مسدودیت'))),
+                    )),
+          UpdateBanner(store: store),
+        ]);
   }
 
   void _onStoreChanged() {
     if (_disposed) return;
     final st = store.stats;
-    final connected = ConnectionStates.isConnected(store.connectionState);
-    if (!connected || st.durationMs == 0) {
+    if (!ConnectionStates.hasSession(store.connectionState) ||
+        st.durationMs == 0) {
       if (_downHist.isNotEmpty) {
         _downHist.clear();
         _upHist.clear();
@@ -189,6 +204,10 @@ class StitchLiveState extends ConnectiveState {
 
   @override
   bool get isConnected => ConnectionStates.isConnected(store.connectionState);
+
+  @override
+  bool get isReconnecting =>
+      store.connectionState == ConnectionStates.reconnecting;
 
   @override
   bool get toggling => ConnectionStates.isBusy(store.connectionState);
@@ -257,6 +276,7 @@ class StitchLiveState extends ConnectiveState {
   String _rowKey = '';
   List<StitchSubInfo>? _cachedLiveSubs;
   List<dynamic>? _liveSubsSrc;
+  Object? _pins, _order;
 
   @override
   List<StitchServerRow>? get liveServers {
@@ -331,14 +351,20 @@ class StitchLiveState extends ConnectiveState {
   @override
   List<StitchSubInfo>? get liveSubscriptions {
     final src = store.subscriptions;
+    final pins = store.insights.group('pins'),
+        order = store.insights.group('order');
     if (_cachedLiveSubs != null &&
+        identical(_pins, pins) &&
+        identical(_order, order) &&
         identical(_liveSubsSrc, src) &&
         _cachedLiveSubs!.every((s) => (s.name == '••••') == store.private)) {
       return _cachedLiveSubs;
     }
-    final built = [for (final sub in src) _subInfo(sub)];
+    final built = [for (final sub in store.orderedSubscriptions) _subInfo(sub)];
     _cachedLiveSubs = built;
     _liveSubsSrc = src;
+    _pins = pins;
+    _order = order;
     return built;
   }
 
@@ -365,8 +391,9 @@ class StitchLiveState extends ConnectiveState {
   String? get liveRoutingMode => store.settings.routingMode;
 
   @override
-  String? get liveDnsMode =>
-      store.settings.dnsMode == 'system' ? 'system' : 'proxy';
+  String? get liveDnsMode => store.settings.dnsMode == 'proxy-aware'
+      ? 'proxy'
+      : store.settings.dnsMode;
 
   @override
   String? get liveSplitMode => store.settings.splitMode;
@@ -384,21 +411,10 @@ class StitchLiveState extends ConnectiveState {
   bool? get liveNotifications => store.notificationsEnabled;
 
   @override
-  bool? get liveAutoSyncSubs => store.settings.autoSyncSubs;
-
-  @override
   int? get liveMtu => store.settings.mtu;
 
   @override
   int? get liveMixedPort => store.settings.mixedPort;
-
-  @override
-  bool? get liveAutoConnect => store.settings.autoConnect;
-
-  @override
-  String? get liveTestUrlText => store.settings.connectionTestUrl
-      .replaceFirst('http://', '')
-      .replaceFirst('https://', '');
 
   @override
   String? get errorText => store.private && store.lastError != null
@@ -558,14 +574,15 @@ class StitchLiveState extends ConnectiveState {
       context: ctx,
       position: RelativeRect.fromRect(
           Rect.fromLTWH(position.dx, position.dy, 0, 0), Rect.zero),
-      items: const [
-        PopupMenuItem(value: 'delay', child: Text('Real delay test')),
+      items: [
+        const PopupMenuItem(value: 'delay', child: Text('Real delay test')),
         PopupMenuItem(
-            value: 'download', child: Text('Download speed test · 10 MB')),
-        PopupMenuItem(value: 'edit', child: Text('Edit server')),
-        PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
-        PopupMenuItem(value: 'copy', child: Text('Copy share link')),
-        PopupMenuItem(value: 'delete', child: Text('Delete server')),
+            value: 'download',
+            child: Text('Download speed test · ${store.downloadMB} MB')),
+        const PopupMenuItem(value: 'edit', child: Text('Edit server')),
+        const PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
+        const PopupMenuItem(value: 'copy', child: Text('Copy share link')),
+        const PopupMenuItem(value: 'delete', child: Text('Delete server')),
       ],
     );
     if (choice == null || !ctx.mounted) return;
@@ -620,9 +637,10 @@ class StitchLiveState extends ConnectiveState {
         const PopupMenuItem(value: 'import', child: Text('Import server link')),
         if (sub != null) ...[
           const PopupMenuItem(value: 'test', child: Text('Real delay test')),
-          const PopupMenuItem(
+          PopupMenuItem(
               value: 'download',
-              child: Text('Download speed test · 10 MB per server')),
+              child: Text(
+                  'Download speed test · ${store.downloadMB} MB per server')),
           const PopupMenuItem(value: 'edit', child: Text('Edit subscription')),
           const PopupMenuItem(
               value: 'delete', child: Text('Delete subscription')),
@@ -634,7 +652,9 @@ class StitchLiveState extends ConnectiveState {
       case 'add-server':
         await showServerEditor(ctx, store, null);
       case 'import':
-        await showImportDialog(ctx, store);
+        if (await showImportDialog(ctx, store) && ctx.mounted) {
+          store.showManualTab(true);
+        }
       case 'test':
       case 'download':
       case 'edit':

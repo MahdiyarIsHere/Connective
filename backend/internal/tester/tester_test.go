@@ -18,6 +18,17 @@ import (
 	"connective/backend/internal/settings"
 )
 
+func TestCellularOverrides(t *testing.T) {
+	s := settings.Defaults()
+	s.MobileTimeout, s.MobileWorkers, s.MobileDownloadMB = 800, 1, 5
+	s.DownloadMB = 50
+	c := (Request{Cellular: true}).effectiveSettings(s)
+	w := (Request{}).effectiveSettings(s)
+	if c.TestTimeoutMs != 800 || c.TestConcurrency != 1 || c.DownloadMB != 5 || w.DownloadMB != 50 || w.TestTimeoutMs != s.TestTimeoutMs || w.TestConcurrency != s.TestConcurrency {
+		t.Fatal("network-specific options leaked")
+	}
+}
+
 // This relay accepts TCP for every config but only answers a VLESS request
 // with the correct UUID, destination and HTTP path. No Internet required.
 func relay(t *testing.T, respond func(net.Conn, *http.Request)) *servers.Server {

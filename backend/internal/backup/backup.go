@@ -45,6 +45,8 @@ func Restore(store *persistence.Store, old Records, raw []byte, mobile bool) (Re
 		st, in := &next.Settings, req.Settings
 		st.Theme, st.MTU, st.DomainRules = in.Theme, in.MTU, in.DomainRules
 		st.RoutingMode, st.DNSMode = in.RoutingMode, in.DNSMode
+		st.LocalDNS, st.RemoteDNS, st.IPStrategy = in.LocalDNS, in.RemoteDNS, in.IPStrategy
+		st.Stack, st.LANMode, st.AutoMTU, st.BlockQUIC, st.DNSCacheSec = in.Stack, in.LANMode, in.AutoMTU, in.BlockQUIC, in.DNSCacheSec
 		if !mobile {
 			st.KillSwitch, st.TunEnabled = in.KillSwitch, in.TunEnabled
 		} else {

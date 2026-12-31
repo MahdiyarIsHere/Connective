@@ -136,9 +136,8 @@ func (m *Machine) Reset(reason string) {
 
 // Connected reports whether traffic is flowing. There is deliberately
 // no "degraded" state: a session is either connected (core verified up
-// at connect time) or it is not. A failed health probe moves the
-// machine to StError on the SAME server — it never silently re-labels
-// the connection or hops to another server.
+// at connect time) or it is not. During outbound recovery the machine
+// reports StReconnecting until the same server passes verification.
 func (m *Machine) Connected() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

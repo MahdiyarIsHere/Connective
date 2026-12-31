@@ -143,7 +143,7 @@ type vmessJSON struct {
 }
 
 func parseVMess(link string) (*Server, error) {
-	raw := strings.TrimPrefix(link, "vmess://")
+	_, raw, _ := strings.Cut(link, "://")
 	raw = strings.TrimSpace(raw)
 	decoded, err := decodeBase64URL(raw)
 	if err != nil {
@@ -188,44 +188,37 @@ func parseVMess(link string) (*Server, error) {
 }
 
 func parseShadowsocks(link string) (*Server, error) {
-	rest := strings.TrimPrefix(strings.TrimPrefix(link, "ss://"), "shadowsocks://")
+	_, rest, _ := strings.Cut(link, "://")
 	name := ""
 	if i := strings.Index(rest, "#"); i >= 0 {
 		name, rest = rest[i+1:], rest[:i]
 	}
 	// Two shapes: ss://BASE64@host:port  or  ss://BASE64(method:pass@host:port)
-	var method, password, hostport string
-	if i := strings.LastIndex(rest, "@"); i >= 0 {
-		userPart, hostPart := rest[:i], rest[i+1:]
-		// userPart may itself be a URL with query (plugin opts); strip query.
-		if qi := strings.Index(userPart, "?"); qi >= 0 {
-			userPart = userPart[:qi]
-		}
-		if decoded, err := decodeBase64URL(userPart); err == nil && strings.Contains(string(decoded), ":") {
-			rest = string(decoded) + "@" + hostPart
-			return parseShadowsocks("ss://" + rest + "#" + name)
-		}
-		// Non-encoded method:password form.
-		if decoded, err := decodeBase64URL(userPart); err == nil {
-			parts := strings.SplitN(string(decoded), ":", 2)
-			if len(parts) == 2 {
-				method, password, hostport = parts[0], parts[1], hostPart
-			}
-		} else {
-			parts := strings.SplitN(userPart, ":", 2)
-			if len(parts) == 2 {
-				method, password, hostport = parts[0], parts[1], hostPart
-			}
-		}
-	} else {
+	if !strings.Contains(rest, "@") {
 		// Whole thing is base64 of method:password@host:port.
 		decoded, err := decodeBase64URL(rest)
 		if err != nil {
 			return nil, fmt.Errorf("invalid ss link: %w", err)
 		}
-		return parseShadowsocks("ss://" + string(decoded) + "#" + name)
+		rest = string(decoded)
 	}
-	if method == "" || hostport == "" {
+	// Decode each layer at most once. An empty or malformed ss:// link
+	// must fail without recursively trying to decode the same input.
+	at := strings.LastIndex(rest, "@")
+	if at < 1 {
+		return nil, fmt.Errorf("invalid ss link: missing credentials or endpoint")
+	}
+	user, hostport := rest[:at], rest[at+1:]
+	if !strings.Contains(user, ":") {
+		encoded, _, _ := strings.Cut(user, "?")
+		decoded, err := decodeBase64URL(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ss link: malformed credentials")
+		}
+		user = string(decoded)
+	}
+	method, password, _ := strings.Cut(user, ":")
+	if method == "" || password == "" || hostport == "" {
 		return nil, fmt.Errorf("invalid ss link: cannot determine method/host")
 	}
 	// hostport may carry a /?plugin= suffix.

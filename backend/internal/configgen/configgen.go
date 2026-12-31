@@ -17,6 +17,7 @@ import (
 
 	"connective/backend/internal/rulesets"
 	"connective/backend/internal/servers"
+	"connective/backend/internal/settings"
 )
 
 // Mode selects the routing posture.
@@ -37,6 +38,7 @@ const (
 
 // Options tunes generation.
 type Options struct {
+	Network    settings.Advanced
 	MixedPort  int  // localhost SOCKS5+HTTP inbound; 0 disables
 	AllowLan   bool // bind the mixed inbound on 0.0.0.0 instead of 127.0.0.1
 	TunEnabled bool // include a TUN inbound (requires privilege at runtime)
@@ -127,6 +129,9 @@ func Generate(s *servers.Server, opts Options) ([]byte, error) {
 	cfg := baseConfig(opts)
 	cfg["outbounds"] = append([]any{outbound}, systemOutbounds()...)
 	cfg["route"] = routeConfig(opts.Mode, "proxy", opts.SplitMode, opts.SplitApps, opts.RuleSetDir, opts.DNSMode, opts.DomainRules...)
+	if err := applyNetwork(cfg, opts.Network, opts.DNSMode); err != nil {
+		return nil, err
+	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 

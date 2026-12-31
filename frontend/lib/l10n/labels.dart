@@ -73,6 +73,7 @@ const _fa = {
   'Connected': 'متصل',
   'Disconnected': 'قطع شده',
   'Connecting…': 'در حال اتصال…',
+  'Reconnecting…': 'در حال اتصال مجدد…',
   'Disconnecting…': 'در حال قطع اتصال…',
   'Cancel': 'لغو',
   'Connect': 'اتصال',
@@ -92,8 +93,8 @@ const _fa = {
       'اجرای خودکار برنامه هنگام ورود به سیستم',
   'Keep running when minimized or closed. Use the tray menu to restore or exit.':
       'پس از بستن پنجره فعال بماند. از منوی سینی سیستم برای باز کردن یا خروج استفاده کنید.',
-  'Status changes: connected, disconnected, failover':
-      'تغییر وضعیت اتصال، قطع ارتباط و بازیابی',
+  'Notify when the VPN connects or disconnects': 'اعلان هنگام اتصال یا قطع VPN',
+  'Android VPN & notifications': 'VPN اندروید و اعلان‌ها',
   'Proxy Core & Ports': 'هسته و درگاه‌های پراکسی',
   'Mixed SOCKS5 / HTTP port': 'درگاه مشترک SOCKS5 و HTTP',
   'Allow LAN connections': 'اجازه اتصال از شبکه محلی',
@@ -310,7 +311,7 @@ const _fa = {
   'Could not export that server': 'صدور سرور ممکن نشد',
   'Config JSON copied': 'پیکربندی JSON کپی شد',
   'Subscriptions updated': 'اشتراک\u200cها به\u200cروز شدند',
-  'Offline — retesting…': 'آفلاین · آزمایش مجدد…',
+  'Test failed': 'آزمایش ناموفق',
   'Default': 'پیش\u200cفرض',
   'teal': 'فیروزه\u200cای',
   'orange': 'نارنجی',

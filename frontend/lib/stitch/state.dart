@@ -169,13 +169,11 @@ class ConnectiveState extends ChangeNotifier {
   bool? get liveKillSwitch => null;
   bool? get liveAllowLan => null;
   bool? get liveNotifications => null;
-  bool? get liveAutoSyncSubs => null;
   int? get liveMtu => null;
   int? get liveMixedPort => null;
-  bool? get liveAutoConnect => null;
-  String? get liveTestUrlText => null;
   String? get errorText => null;
   bool get busyDisconnecting => false;
+  bool get isReconnecting => false;
   bool get backendAlive => true;
   bool get routingPendingReconnect => false;
   String get foreignTunText => '';
@@ -234,7 +232,6 @@ class ConnectiveState extends ChangeNotifier {
   void Function(bool v)? onKillSwitchChanged;
   void Function(bool v)? onAllowLanChanged;
   void Function(bool v)? onNotificationsChanged;
-  void Function(bool v)? onAutoSyncSubsChanged;
   void Function(int v)? onMtuChanged;
   void Function(String id, bool selected)? onAppToggled;
   void Function(String id)? onAddApp;
@@ -243,7 +240,6 @@ class ConnectiveState extends ChangeNotifier {
   void Function()? onClearLogs;
   void Function()? onFlushDns;
   void Function(BuildContext context)? onCopyLogs;
-  void Function(bool v)? onAutoConnectChanged;
   void Function(int v)? onMixedPortChanged;
   void Function(BuildContext context)? onCheckForUpdates;
   void Function(BuildContext context)? onExportConfig;

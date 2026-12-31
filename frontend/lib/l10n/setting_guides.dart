@@ -124,7 +124,7 @@ enum SettingGuide {
   reconnect(
     GuideText(
         'If the server stops responding, Connective keeps the VPN routes in place and tries the same server again.',
-        'Enable this to ride out brief drops. Turn off split tunneling and Iran Direct first.',
+        'Enable this to ride out brief drops. Apps and sites set to bypass the VPN still go direct.',
         {
           'Changing networks':
               'When Wi-Fi drops, internet access may pause while the app retries on mobile data.',
@@ -133,7 +133,7 @@ enum SettingGuide {
         }),
     GuideText(
         'اگر سرور پاسخ ندهد، کانکتیو مسیرهای VPN را نگه می‌دارد و اتصال به همان سرور را دوباره امتحان می‌کند.',
-        'برای قطعی‌های کوتاه روشن کنید. ابتدا مسیریابی برنامه‌ها و ایران مستقیم را خاموش کنید.',
+        'برای قطعی‌های کوتاه روشن کنید. برنامه‌ها و سایت‌های مستثنا همچنان مستقیم وصل می‌شوند.',
         {
           'تغییر شبکه':
               'وقتی وای‌فای قطع می‌شود، اینترنت ممکن است تا اتصال دوباره از طریق دادهٔ همراه متوقف شود.',

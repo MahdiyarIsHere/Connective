@@ -146,7 +146,7 @@ class AndroidBridge extends BackendClient {
     // 5-minute engine-side budget.
     switch (method) {
       case 'connection.connect':
-        return const Duration(seconds: 120);
+        return const Duration(seconds: 195);
       case 'connection.disconnect':
       case 'backup.restore':
         return const Duration(seconds: 60);

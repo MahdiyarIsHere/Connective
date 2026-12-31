@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n_ext.dart';
+import 'server_order.dart';
+
+String downloadLimit(BuildContext context, int mb) => mb == 10
+    ? context.l10n.downloadLimit
+    : tr(context, 'Up to $mb MB per server', 'حداکثر $mb مگابایت برای هر سرور');
 
 class ServerTestMenu extends StatelessWidget {
   const ServerTestMenu({
@@ -10,6 +15,7 @@ class ServerTestMenu extends StatelessWidget {
     required this.onStop,
     required this.color,
     this.count = 1,
+    this.downloadMB = 10,
     this.compact = false,
   });
 
@@ -18,6 +24,7 @@ class ServerTestMenu extends StatelessWidget {
   final VoidCallback? onStop;
   final Color color;
   final int count;
+  final int downloadMB;
   final bool compact;
 
   @override
@@ -35,8 +42,8 @@ class ServerTestMenu extends StatelessWidget {
       tooltip: labels.serverTests,
       enabled: count > 0,
       padding: EdgeInsets.zero,
-      icon: Icon(compact ? Icons.more_vert : Icons.speed, color: color,
-          size: compact ? 18 : 22),
+      icon: Icon(compact ? Icons.more_vert : Icons.speed,
+          color: color, size: compact ? 18 : 22),
       onSelected: (download) => download ? onDownload() : onDelay(),
       itemBuilder: (_) => [
         PopupMenuItem(value: false, child: Text(labels.realDelay)),
@@ -48,7 +55,8 @@ class ServerTestMenu extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(labels.downloadSpeed),
-              Text('${labels.downloadLimit}${count > 1 ? ' × $count' : ''}',
+              Text(
+                  '${downloadLimit(context, downloadMB)}${count > 1 ? ' × $count' : ''}',
                   style: Theme.of(context).textTheme.bodySmall),
             ],
           ),

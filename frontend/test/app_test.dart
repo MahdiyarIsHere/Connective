@@ -145,7 +145,9 @@ void main() {
       await settle(tester);
       connected = store.connectionState == 'connected';
     }
-    expect(connected, isTrue, reason: 'connect-diag state=${store.connectionState} err=${store.lastError}');
+    expect(connected, isTrue,
+        reason:
+            'connect-diag state=${store.connectionState} err=${store.lastError}');
 
     // Disconnect again.
     await tester.tap(find.byKey(const Key('connect-button')));
@@ -155,7 +157,9 @@ void main() {
       await settle(tester);
       gone = store.connectionState == 'disconnected';
     }
-    expect(gone, isTrue, reason: 'connect-diag gone state=${store.connectionState} err=${store.lastError}');
+    expect(gone, isTrue,
+        reason:
+            'connect-diag gone state=${store.connectionState} err=${store.lastError}');
     // Drain the disconnect RPC response so its fake-zone 60s timeout
     // timer is cancelled rather than pending at test end.
     await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));
@@ -186,6 +190,8 @@ void main() {
     expect(find.text('Launch on system startup'), findsOneWidget);
     // Auto-connect switch drives the real backend setting.
     final before = store.settings.autoConnect;
+    await tester.tap(find.byKey(const ValueKey('Connection')));
+    await settle(tester);
     await tester.tap(find.bySemanticsLabel('Auto-connect on launch').last);
     for (var i = 0; i < 10 && store.settings.autoConnect == before; i++) {
       await tester

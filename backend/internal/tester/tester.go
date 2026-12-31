@@ -20,15 +20,15 @@ import (
 )
 
 const (
-	Delay       = "delay"
-	Download    = "download"
-	downloadURL = "https://speed.cloudflare.com/__down?bytes=10000000"
-	maxBytes    = 10_000_000
+	Delay    = "delay"
+	Download = "download"
+	maxBytes = 10_000_000
 )
 
 var ErrUplink = errors.New("test uplink unavailable")
 
 type Request struct {
+	Cellular  bool     `json:"cellular"`
 	ServerIDs []string `json:"serverIds"`
 	Mode      string   `json:"mode"`
 	RunID     string   `json:"runId"`
@@ -89,7 +89,23 @@ func (b *Runner) Cancel() {
 	}
 }
 
+func (req Request) effectiveSettings(st settings.Settings) settings.Settings {
+	if req.Cellular {
+		if st.MobileTimeout > 0 {
+			st.TestTimeoutMs = st.MobileTimeout
+		}
+		if st.MobileWorkers > 0 {
+			st.TestConcurrency = st.MobileWorkers
+		}
+		if st.MobileDownloadMB > 0 {
+			st.DownloadMB = st.MobileDownloadMB
+		}
+	}
+	return st
+}
+
 func (b *Runner) Start(mu *sync.Mutex, req Request, list *[]*servers.Server, st settings.Settings, control Control, emit func(string, any), save func()) error {
+	st = req.effectiveSettings(st)
 	if req.Mode == "" {
 		req.Mode = Delay
 	}
@@ -158,8 +174,15 @@ func run(ctx context.Context, list []*servers.Server, mode string, st settings.S
 		timeout = 5 * time.Second
 	}
 	url := st.ConnectionTestURL
+	limit := int64(maxBytes)
 	if mode == Download {
-		workers, timeout, url = 1, max(timeout, 10*time.Second), downloadURL
+		if st.DownloadMB > 0 {
+			limit = int64(st.DownloadMB) * 1_000_000
+		}
+		workers, timeout, url = 1, max(timeout, 10*time.Second), st.DownloadURL
+		if url == "" {
+			url = fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", limit)
+		}
 	}
 	jobs := make(chan *servers.Server)
 	var wg sync.WaitGroup
@@ -169,7 +192,10 @@ func run(ctx context.Context, list []*servers.Server, mode string, st settings.S
 				if ctx.Err() != nil {
 					return
 				}
-				value, err := measure(ctx, s, mode, url, timeout, control)
+				value, err := measureLimited(ctx, s, mode, url, timeout, control, limit)
+				for retry := 0; retry < st.TestRetries && err != nil && ctx.Err() == nil && !errors.Is(err, ErrUplink); retry++ {
+					value, err = measureLimited(ctx, s, mode, url, timeout, control, limit)
+				}
 				select {
 				case out <- Result{s, mode, value, err}:
 				case <-ctx.Done():
@@ -194,6 +220,10 @@ func run(ctx context.Context, list []*servers.Server, mode string, st settings.S
 }
 
 func measure(parent context.Context, s *servers.Server, mode, url string, timeout time.Duration, control Control) (int64, error) {
+	return measureLimited(parent, s, mode, url, timeout, control, maxBytes)
+}
+
+func measureLimited(parent context.Context, s *servers.Server, mode, url string, timeout time.Duration, control Control, limit int64) (int64, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	proxy, err := newOutbound(ctx, s, control)
@@ -212,7 +242,7 @@ func measure(parent context.Context, s *servers.Server, mode, url string, timeou
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if mode == Download {
-		return download(ctx, client, url)
+		return download(ctx, client, url, limit)
 	}
 	// v2rayNG's MeasureOutboundDelay keeps the fastest of two GETs on
 	// the same transport, including a warm connection when available.
@@ -265,7 +295,7 @@ func probe(ctx context.Context, client *http.Client, url string) error {
 	return err
 }
 
-func download(ctx context.Context, client *http.Client, url string) (int64, error) {
+func download(ctx context.Context, client *http.Client, url string, limit int64) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return -1, err
@@ -280,7 +310,7 @@ func download(ctx context.Context, client *http.Client, url string) (int64, erro
 		return -1, fmt.Errorf("unexpected download response %s", resp.Status)
 	}
 	start := time.Now()
-	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxBytes))
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, limit))
 	elapsed := time.Since(start)
 	// A slow but sustained transfer can reach the time cap before 10 MB.
 	if err != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {

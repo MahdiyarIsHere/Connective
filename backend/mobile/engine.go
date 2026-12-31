@@ -67,9 +67,11 @@ type Controller interface {
 	// StopCore stops the libbox service (CommandServer.closeService).
 	StopCore() error
 	// ProtectFd marks one socket fd as VPN-bypassed
-	// (VpnService.protect). Only explicit server tests need to measure
-	// the underlying connection while connected.
+	// (VpnService.protect) for server tests and direct refreshes.
 	ProtectFd(fd int32) error
+	// BindVPNFd pins subscription sockets to the active Android VPN. A
+	// disappearing tunnel must fail the request rather than use the uplink.
+	BindVPNFd(fd int32) error
 	// FetchStats returns live clash-API totals polled by Kotlin over
 	// loopback (never routed into the TUN): JSON
 	// {"up":..,"down":..,"upTotal":..,"downTotal":..}.
@@ -123,20 +125,23 @@ type Engine struct {
 	connectAt time.Time
 	// Network callbacks and stop requests must be able to interrupt a
 	// slow verification even while connect or recovery owns connMu.
-	networkMu      sync.Mutex
-	session        context.Context
-	cancelSession  context.CancelFunc
-	cancelHandover context.CancelFunc
-	cancelVerify   context.CancelFunc
-	offline        bool
-	lastUp         int64
-	lastDown       int64
-	lastStatsAt    time.Time
-	sessionUp      int64
-	sessionDown    int64
-	stopHealth     context.CancelFunc
-	healthGen      atomic.Int64
-	tests          tester.Runner
+	networkMu        sync.Mutex
+	session          context.Context
+	cancelSession    context.CancelFunc
+	cancelHandover   context.CancelFunc
+	cancelVerify     context.CancelFunc
+	refreshes        map[context.Context]context.CancelFunc
+	offline          bool
+	recoveryAttempts int
+	uplinkMTU        atomic.Int32
+	lastUp           int64
+	lastDown         int64
+	lastStatsAt      time.Time
+	sessionUp        int64
+	sessionDown      int64
+	stopHealth       context.CancelFunc
+	healthGen        atomic.Int64
+	tests            tester.Runner
 
 	eventsMu sync.Mutex
 	events   []map[string]any
@@ -155,9 +160,7 @@ type Engine struct {
 // Open creates (or reopens) an engine rooted at dataDir — the
 // app-private files directory supplied by Kotlin
 // (Context.getFilesDir). Empty dataDir is a loud error, never a silent
-// desktop fallback. Stored autoConnect is forced off: boot
-// auto-connect is intentionally out of scope for the Android
-// prototype (no boot receiver, no reconnect-after-reboot).
+// desktop fallback. Launch and reboot are managed separately by Android.
 func Open(dataDir string, controller Controller) (*Engine, error) {
 	if platform.AndroidDataDir(dataDir) == "" {
 		return nil, fmt.Errorf("mobile: dataDir is required (pass Context.getFilesDir)")
@@ -202,19 +205,17 @@ func Open(dataDir string, controller Controller) (*Engine, error) {
 	e.log.Info("mobile: engine opened version=%s flavor=%s commit=%s built=%s go=%s singbox=%s dataDir=%s servers=%d subs=%d",
 		DebugAppVersion, DebugFlavor, DebugGitCommit, DebugBuildTime,
 		runtime.Version(), DebugSingBox, dir, len(e.serverList), len(e.subs))
-	// Boot auto-connect is out of scope: stored true is corrected to
-	// false on every launch so a reinstall/upgrade can never resurrect
-	// an auto-connecting document.
-	if e.settings.AutoConnect {
-		e.settings.AutoConnect = false
-		_ = e.store.Save(persistence.DocSettings, &e.settings)
-	}
 	return e, nil
 }
 
 func (e *Engine) load() {
 	var st settings.Settings
 	if ok, _ := e.store.Load(persistence.DocSettings, &st); ok {
+		if st.KillSwitch {
+			st.KillSwitch = false
+			st.ReconnectOnDrop = true
+			_ = e.store.Save(persistence.DocSettings, &st)
+		}
 		if err := st.Conflict(); err != nil {
 			e.log.Warn("mobile: persisted settings conflict (%v) — healed on load", err)
 		}
@@ -379,9 +380,12 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 	case "connection.disconnect":
 		return e.Disconnect()
 	case "connection.cancelPending":
-		if busy(e.machine.State()) {
-			e.cancelConnection()
+		e.networkMu.Lock()
+		e.cancelRefreshesLocked()
+		if busy(e.machine.State()) && e.cancelSession != nil {
+			e.cancelSession()
 		}
+		e.networkMu.Unlock()
 		return `{}`, nil
 	case "servers.list":
 		return mustJSON(e.serversSnapshot()), nil
@@ -398,6 +402,8 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 		return `{}`, nil
 	case "servers.add":
 		return e.addServer(p)
+	case "servers.import":
+		return e.importServers(str("text"))
 	case "servers.update":
 		return e.updateServer(p)
 	case "servers.remove":
@@ -409,7 +415,14 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 	case "subscriptions.list":
 		return mustJSON(e.subsSnapshot()), nil
 	case "subscriptions.add":
-		return e.addSub(str("name"), str("url"))
+		var req struct {
+			Interval int   `json:"updateIntervalMin"`
+			Enabled  *bool `json:"enabled"`
+		}
+		if json.Unmarshal([]byte(payloadJSON), &req) != nil || req.Interval < 0 || req.Interval > 525600 {
+			return "", fmt.Errorf("invalid refresh interval")
+		}
+		return e.addSub(str("name"), str("url"), str("userAgent"), req.Interval, req.Enabled == nil || *req.Enabled)
 	case "subscriptions.edit":
 		return e.editSub(p)
 	case "subscriptions.update":
@@ -543,6 +556,7 @@ func (e *Engine) Connect(serverID string) (string, error) {
 	e.networkMu.Lock()
 	e.session, e.cancelSession = ctx, cancel
 	e.offline = false
+	e.recoveryAttempts = 0
 	e.cancelHandover = nil
 	e.networkMu.Unlock()
 	if err := e.machine.Transition(connection.StSelecting, "manual connect"); err != nil {
@@ -550,7 +564,12 @@ func (e *Engine) Connect(serverID string) (string, error) {
 		e.settleErrorLocked(err.Error())
 		return "", err
 	}
-	if _, err := e.tryConnectCandidate(ctx, target); err != nil {
+	e.mu.Lock()
+	budget := e.settings.ConnectBudget()
+	e.mu.Unlock()
+	attempt, done := context.WithTimeout(ctx, budget)
+	defer done()
+	if _, err := e.tryConnectCandidate(attempt, target); err != nil {
 		cancel()
 		return "", err
 	}
@@ -703,6 +722,9 @@ func (e *Engine) resolveTargetLocked() *servers.Server {
 	return nil
 }
 
+// SetUplinkMTU records the current physical network's LinkProperties MTU.
+func (e *Engine) SetUplinkMTU(mtu int32) { e.uplinkMTU.Store(mtu) }
+
 // buildConfig renders the sing-box JSON for the one manually chosen
 // server: a single outbound, no urltest/selector group for the core
 // to re-pick behind our back. VpnService.protect handles the core's dials.
@@ -751,10 +773,17 @@ func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byt
 	if serr != nil {
 		return nil, serr
 	}
+	if st.AutoMTU {
+		st.MTU = int(e.uplinkMTU.Load())
+		if st.MTU < settings.MinMTU || st.MTU > settings.MaxMTU {
+			st.MTU = settings.DefaultMTU
+		}
+	}
 	opts := configgen.AndroidOptions{
-		Mode: mode,
+		Network: st.Advanced,
+		Mode:    mode,
 		// Avoid a JNI callback and disk log for every routed connection.
-		LogLevel:    "warn",
+		LogLevel:    st.CoreLogLevel(),
 		ClashPort:   st.ClashAPIPort,
 		ClashSecret: clashSecret,
 		MTU:         st.MTU,
@@ -864,6 +893,7 @@ func (e *Engine) verifyTraffic(ctx context.Context) error {
 func (e *Engine) cancelConnection() {
 	e.networkMu.Lock()
 	defer e.networkMu.Unlock()
+	e.cancelRefreshesLocked()
 	if e.cancelSession != nil {
 		e.cancelSession()
 	}
@@ -953,6 +983,7 @@ func (e *Engine) OnNetworkChanged(available bool) string {
 	e.cancelTests()
 	e.log.Info("mobile: underlying network changed available=%v state=%s", available, e.machine.State())
 	e.networkMu.Lock()
+	e.cancelRefreshesLocked()
 	if e.session != nil && e.session.Err() == nil {
 		e.offline = !available
 		if e.machine.Connected() || e.machine.State() == connection.StApplyingRouting {
@@ -998,6 +1029,12 @@ func (e *Engine) recover(ctx context.Context, delay time.Duration) {
 	if ctx.Err() != nil || e.machine.State() != connection.StReconnecting {
 		return
 	}
+	e.mu.Lock()
+	budget := e.settings.ConnectBudget()
+	e.mu.Unlock()
+	attempt, done := context.WithTimeout(ctx, budget)
+	defer done()
+	e.recoveryAttempts++
 	e.stopHealthLocked()
 	e.verifySucceeded = false
 	if e.activeCfg == "" {
@@ -1019,13 +1056,17 @@ func (e *Engine) recover(ctx context.Context, delay time.Duration) {
 	}
 	e.mu.Unlock()
 	if target != nil {
-		if rebuilt, berr := e.buildConfig(ctx, target); berr == nil {
+		if rebuilt, berr := e.buildConfig(attempt, target); berr == nil {
 			cfg = string(rebuilt)
 		} else {
 			e.log.Warn("mobile: recover config rebuild failed (%v), reusing previous config", berr)
 		}
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if attempt.Err() != nil {
+		e.recoveryFailed(ctx, "configure", attempt.Err())
 		return
 	}
 	t0 := time.Now()
@@ -1038,7 +1079,7 @@ func (e *Engine) recover(ctx context.Context, delay time.Duration) {
 	e.log.Info("mobile: recovery core restarted in %dms", since(t0))
 	e.rebaselineStats()
 	e.tunEstablished = true
-	if err := e.verifyTraffic(ctx); err != nil {
+	if err := e.verifyTraffic(attempt); err != nil {
 		e.recoveryFailed(ctx, "verify", err)
 		return
 	}
@@ -1048,6 +1089,7 @@ func (e *Engine) recover(ctx context.Context, delay time.Duration) {
 		return
 	}
 	e.verifySucceeded = true
+	e.recoveryAttempts = 0
 	_ = e.machine.Transition(connection.StConnected, "recovered on new network")
 	e.log.Info("mobile: RECOVER SUCCEEDED in %dms", since(t0))
 	e.startHealth()
@@ -1056,21 +1098,25 @@ func (e *Engine) recover(ctx context.Context, delay time.Duration) {
 func (e *Engine) reconnectOnDrop() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.settings.KillSwitch
+	return e.settings.ReconnectOnDrop
 }
 
 // A superseding handover or retry still needs the saved config and VPN fd.
 func (e *Engine) recoveryFailed(ctx context.Context, phase string, err error) {
-	retry := e.reconnectOnDrop()
+	e.mu.Lock()
+	st := e.settings
+	e.mu.Unlock()
+	retry := st.ReconnectOnDrop && (st.RetryLimit == 0 || e.recoveryAttempts < st.RetryLimit)
 	e.networkMu.Lock()
 	if ctx.Err() != nil {
 		e.networkMu.Unlock()
 		return
 	}
 	if retry {
-		e.scheduleRecoveryLocked(15 * time.Second)
+		delay := st.RetryDelay(15 * time.Second)
+		e.scheduleRecoveryLocked(delay)
 		e.networkMu.Unlock()
-		e.log.Warn("mobile: recovery failed during %s, retaining VPN and retrying in 15s: %v", phase, err)
+		e.log.Warn("mobile: recovery failed during %s, retaining VPN and retrying in %s: %v", phase, delay, err)
 		return
 	}
 	e.cancelSession()
@@ -1243,7 +1289,10 @@ func (e *Engine) healthTick(ctx context.Context) error {
 // A confirmed drop ends this health loop. Reconnect on drop keeps the
 // TUN installed and retries the same server. Otherwise report failure.
 func (e *Engine) applyHealthFailures(ctx context.Context, fail int) bool {
-	if fail < 3 {
+	e.mu.Lock()
+	threshold := e.settings.Threshold(3)
+	e.mu.Unlock()
+	if fail < threshold {
 		return false
 	}
 	e.connMu.Lock()
@@ -1256,6 +1305,7 @@ func (e *Engine) applyHealthFailures(ctx context.Context, fail int) bool {
 		// stand down.
 		return true
 	}
+	e.cancelRefreshesLocked()
 	if retry {
 		e.stopHealthLocked()
 		_ = e.machine.Transition(connection.StReconnecting, "health probe failed")
@@ -1264,6 +1314,7 @@ func (e *Engine) applyHealthFailures(ctx context.Context, fail int) bool {
 		return true
 	}
 	e.log.Error("mobile: health confirmed dead on %s, moving to error on the same server; no failover, reconnect manually", e.activeID)
+	e.cancelSession()
 	_ = e.machine.Transition(connection.StError, "health probe failed: connection dead")
 	e.networkMu.Unlock()
 	e.cleanupCoreLocked()
@@ -1307,6 +1358,24 @@ func (e *Engine) testServers(req tester.Request) (string, error) {
 		return "", err
 	}
 	return `{"started":true}`, nil
+}
+
+func (e *Engine) importServers(text string) (string, error) {
+	batch, err := servers.ParseManualLinks(text)
+	if err != nil {
+		return "", err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rows, result := batch.AppendTo(e.serverList, e.settings.KeepDuplicates)
+	if result.Added > 0 {
+		if err := e.store.Save(persistence.DocServers, &rows); err != nil {
+			return "", err
+		}
+		e.serverList = rows
+		e.emit("event.servers", e.serversSnapshotLocked())
+	}
+	return mustJSON(result), nil
 }
 
 func (e *Engine) addServer(p map[string]any) (string, error) {
@@ -1427,8 +1496,8 @@ func (e *Engine) exportServer(id string) (string, error) {
 
 // --- subscriptions ---
 
-func (e *Engine) addSub(name, url string) (string, error) {
-	sub := &subscriptions.Subscription{ID: servers.NewID(), Name: name, URL: url, Enabled: true}
+func (e *Engine) addSub(name, url, agent string, interval int, enabled bool) (string, error) {
+	sub := &subscriptions.Subscription{ID: servers.NewID(), Name: name, URL: url, Enabled: enabled, UserAgent: agent, UpdateInterval: time.Duration(interval) * time.Minute}
 	if err := subscriptions.Validate(sub); err != nil {
 		return "", err
 	}
@@ -1463,7 +1532,14 @@ func (e *Engine) editSub(p map[string]any) (string, error) {
 				candidate.Enabled = v
 			}
 			if v, ok := p["updateIntervalMin"].(float64); ok {
+				if v < 0 || v > 525600 {
+					e.mu.Unlock()
+					return "", fmt.Errorf("invalid subscription interval")
+				}
 				candidate.UpdateInterval = time.Duration(v) * time.Minute
+			}
+			if v, ok := p["userAgent"].(string); ok {
+				candidate.UserAgent = v
 			}
 			if err := subscriptions.Validate(&candidate); err != nil {
 				e.mu.Unlock()
@@ -1548,6 +1624,37 @@ func (e *Engine) removeSub(id string) (string, error) {
 	return "", fmt.Errorf("mobile: subscription %q not found", id)
 }
 
+// A handover can replace the VPN without ending the session. Also interrupt
+// fetches before a queued disconnect on Android's serial backend executor.
+func (e *Engine) cancelRefreshesLocked() {
+	for _, cancel := range e.refreshes {
+		cancel()
+	}
+}
+
+func (e *Engine) refreshContext(vpn bool) (context.Context, context.CancelFunc, error) {
+	e.networkMu.Lock()
+	defer e.networkMu.Unlock()
+	parent := context.Background()
+	if vpn {
+		if e.session == nil || e.session.Err() != nil || !e.machine.Connected() {
+			return nil, nil, fmt.Errorf("subscription refresh requires a connected VPN")
+		}
+		parent = e.session
+	}
+	ctx, cancel := context.WithCancel(parent)
+	if e.refreshes == nil {
+		e.refreshes = make(map[context.Context]context.CancelFunc)
+	}
+	e.refreshes[ctx] = cancel
+	return ctx, func() {
+		cancel()
+		e.networkMu.Lock()
+		delete(e.refreshes, ctx)
+		e.networkMu.Unlock()
+	}, nil
+}
+
 // updateSubs refreshes one (or all, when id == "") subscription(s):
 // HTTPS fetch with timeout + 10 MiB cap, plain/base64 parsing,
 // userinfo traffic/expiry, merge preserving favorites/custom
@@ -1560,6 +1667,7 @@ func (e *Engine) updateSubs(id string) (string, error) {
 	// its servers merged straight back (resurrected).
 	e.mu.Lock()
 	var targets []subscriptions.Subscription
+	policy := e.settings.Advanced
 	for _, s := range e.subs {
 		if (id == "" || s.ID == id) && s.Enabled {
 			targets = append(targets, *s)
@@ -1570,8 +1678,39 @@ func (e *Engine) updateSubs(id string) (string, error) {
 		return `{"updated":0}`, nil
 	}
 	fetcher := subscriptions.NewHTTPFetcher(30 * time.Second)
+	fetcher.KeepDuplicates = policy.KeepDuplicates
 	// A pooled connection from before VPN establishment could still be direct.
 	fetcher.Client.Transport = &http.Transport{DisableKeepAlives: true}
+	parent, finish, err := e.refreshContext(policy.SubRoute == "vpn")
+	if err != nil {
+		return "", err
+	}
+	defer finish()
+	var bind func(int32) error
+	if policy.SubRoute == "vpn" {
+		bind = func(fd int32) error {
+			if parent.Err() != nil || !e.machine.Connected() {
+				return fmt.Errorf("VPN unavailable during subscription refresh")
+			}
+			return e.controller.BindVPNFd(fd)
+		}
+	} else if policy.SubRoute == "direct" {
+		bind = func(fd int32) error {
+			if st := e.machine.State(); st == connection.StDisconnected || st == connection.StError {
+				return nil
+			}
+			return e.controller.ProtectFd(fd)
+		}
+	}
+	if bind != nil {
+		fetcher.BindSockets(func(_, _ string, c syscall.RawConn) error {
+			var err error
+			if outer := c.Control(func(fd uintptr) { err = bind(int32(fd)) }); outer != nil {
+				return outer
+			}
+			return err
+		})
+	}
 	updated := 0
 	var firstErr error
 	for i := range targets {
@@ -1579,16 +1718,20 @@ func (e *Engine) updateSubs(id string) (string, error) {
 		st0 := time.Now()
 		e.log.Info("mobile: subscription fetch begin name=%q url=%s",
 			logging.Redact(sub.Name), RedactURL(sub.URL))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 		res, err := subscriptions.UpdateOne(ctx, fetcher, sub)
 		cancel()
+		if parent.Err() != nil {
+			firstErr = parent.Err()
+			break // Keep the previous subscription and its last error intact.
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			e.log.Warn("mobile: subscription %s update failed: %v", sub.ID, logging.Redact(err.Error()))
 			e.mu.Lock()
-			if cur := e.findSubLocked(sub.ID); cur != nil {
+			if cur := e.findSubLocked(sub.ID); cur != nil && cur.Enabled && cur.URL == sub.URL && cur.UserAgent == sub.UserAgent {
 				cur.LastError = logging.Redact(err.Error())
 			}
 			e.mu.Unlock()
@@ -1600,7 +1743,7 @@ func (e *Engine) updateSubs(id string) (string, error) {
 				firstErr = err
 			}
 			e.mu.Lock()
-			if cur := e.findSubLocked(sub.ID); cur != nil {
+			if cur := e.findSubLocked(sub.ID); cur != nil && cur.Enabled && cur.URL == sub.URL && cur.UserAgent == sub.UserAgent {
 				cur.LastError = err.Error()
 			}
 			e.mu.Unlock()
@@ -1611,10 +1754,10 @@ func (e *Engine) updateSubs(id string) (string, error) {
 		}
 		e.mu.Lock()
 		cur := e.findSubLocked(sub.ID)
-		if cur == nil {
+		if cur == nil || !cur.Enabled || cur.URL != sub.URL || cur.UserAgent != sub.UserAgent {
 			// Deleted while the fetch was in flight: applying the
 			// merge would resurrect the subscription's servers.
-			e.log.Warn("mobile: subscription %q removed during refresh; discarding fetch result", logging.Redact(sub.Name))
+			e.log.Warn("mobile: subscription %s changed during refresh; discarding fetch result", sub.ID)
 			e.mu.Unlock()
 			continue
 		}
@@ -1646,8 +1789,8 @@ func (e *Engine) updateSubs(id string) (string, error) {
 	e.mu.Lock()
 	_ = e.store.Save(persistence.DocSubscriptions, &e.subs)
 	e.mu.Unlock()
-	e.emit("event.subscriptions", e.subsSnapshot())
 	e.emit("event.servers", e.serversSnapshot())
+	e.emit("event.subscriptions", e.subsSnapshot())
 	if updated == 0 && firstErr != nil {
 		return mustJSON(map[string]any{"updated": updated}), firstErr
 	}
@@ -1687,10 +1830,11 @@ func (e *Engine) updateSettings(payloadJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(payloadJSON), &next); err != nil {
 		return "", err
 	}
-	// Android guardrails (never silently accept desktop-only values):
-	// no boot auto-connect, no desktop core/helper paths, no updater
-	// channels. UI hides these; the engine enforces them.
-	next.AutoConnect = false
+	// Migrate clients that still send the old reconnect flag.
+	if next.KillSwitch {
+		next.ReconnectOnDrop = true
+		next.KillSwitch = false
+	}
 	next.CorePath = ""
 	next.HelperPath = ""
 	next.UpdateChannel = "stable"

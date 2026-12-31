@@ -176,7 +176,7 @@ class _SubscriptionHeaderState extends State<SubscriptionHeader> {
                   itemBuilder: (context) => [
                     _menuItem(t, 'test', 'Real delay test'),
                     _menuItem(t, 'download',
-                        'Download speed test · 10 MB per server'),
+                        'Download speed test · ${store.downloadMB} MB per server'),
                     _menuItem(t, 'edit', 'Edit subscription'),
                     _menuItem(t, 'delete', 'Delete subscription'),
                   ],
@@ -560,16 +560,21 @@ Future<void> subscriptionMenu(
 Future<void> showSubscriptionDialog(
     BuildContext context, AppStore store, Subscription? existing) async {
   final isNew = existing == null;
-  final name = TextEditingController(text: existing?.name ?? '');
-  final url = TextEditingController(text: existing?.url ?? '');
   var enabled = existing?.enabled ?? true;
   var saving = false;
   String? errorText;
   String? urlError;
   await showConnectiveDialog<void>(
     context: context,
-    builder: (c) => StatefulBuilder(
-      builder: (c, setState) {
+    builder: (c) => DialogFields(
+      initial: [
+        existing?.name ?? '',
+        existing?.url ?? '',
+        existing?.userAgent ?? '',
+        '${existing?.updateIntervalMin ?? 0}'
+      ],
+      builder: (c, setState, fields) {
+        final [name, url, agent, interval] = fields;
         final t = ConnectiveTheme.of(c);
         final fieldsFilled =
             name.text.trim().isNotEmpty && url.text.trim().isNotEmpty;
@@ -590,6 +595,12 @@ Future<void> showSubscriptionDialog(
           final newName = name.text.trim();
           final newUrl = url.text.trim();
           if (newName.isEmpty || newUrl.isEmpty) return;
+          final minutes = int.tryParse(interval.text.trim());
+          if (minutes == null || minutes < 0 || minutes > 525600) {
+            setState(() => errorText = tr(c, 'Use 0–525600 minutes.',
+                'عدد بین ۰ تا ۵۲۵۶۰۰ دقیقه وارد کنید.'));
+            return;
+          }
           if (!validUrl(newUrl)) {
             setState(() {
               urlError = 'Enter a valid URL starting with https://';
@@ -602,9 +613,16 @@ Future<void> showSubscriptionDialog(
             urlError = null;
           });
           final failure = isNew
-              ? await store.tryAddSubscription(newName, newUrl)
+              ? await store.tryAddSubscription(newName, newUrl,
+                  userAgent: agent.text.trim(),
+                  updateIntervalMin: minutes,
+                  enabled: enabled)
               : await store.tryEditSubscription(existing.id,
-                  name: newName, url: newUrl, enabled: enabled);
+                  userAgent: agent.text.trim(),
+                  updateIntervalMin: minutes,
+                  name: newName,
+                  url: newUrl,
+                  enabled: enabled);
           if (!c.mounted || ModalRoute.of(c)?.isCurrent != true) return;
           if (failure == null) {
             Navigator.pop(c);
@@ -711,6 +729,24 @@ Future<void> showSubscriptionDialog(
                             errorText: urlError,
                             onChanged: (_) => setState(() => urlError = null),
                           ),
+                          const SizedBox(height: ConnectiveTheme.s16),
+                          TextField(
+                              controller: interval,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                  labelText: tr(c, 'Refresh interval (minutes)',
+                                      'فاصله به‌روزرسانی (دقیقه)'),
+                                  helperText: tr(
+                                      c,
+                                      '0 uses the 24-hour default',
+                                      '۰ یعنی مقدار پیش‌فرض ۲۴ ساعت'))),
+                          const SizedBox(height: ConnectiveTheme.s16),
+                          TextField(
+                              controller: agent,
+                              maxLength: 256,
+                              decoration: InputDecoration(
+                                  labelText: 'User-Agent',
+                                  hintText: tr(c, 'Default', 'پیش‌فرض'))),
                           const SizedBox(height: ConnectiveTheme.s16),
                           Row(
                             children: [

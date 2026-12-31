@@ -31,8 +31,7 @@ class _FailingAddClient extends BackendClient {
   Future<void> dispose() async => _events.close();
 
   @override
-  Future<dynamic> call(String method,
-      [Map<String, dynamic>? payload]) async {
+  Future<dynamic> call(String method, [Map<String, dynamic>? payload]) async {
     if (method == 'subscriptions.add') {
       addCalls++;
       throw Exception('daemon said no');
@@ -67,6 +66,16 @@ void main() {
     expect(find.text('Edit subscription'), findsOneWidget);
     expect(find.text('https://example.com/b'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, 'Name'), 'New name');
+    final interval =
+        find.widgetWithText(TextField, 'Refresh interval (minutes)');
+    await tester.enterText(interval, '525601');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pump();
+    expect(find.text('Use 0–525600 minutes.'), findsOneWidget);
+    expect(client.edit, isNull);
+    await tester.enterText(interval, '90');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'User-Agent'), 'Connective-Lab');
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pump();
     expect(client.edit, {
@@ -74,6 +83,8 @@ void main() {
       'name': 'New name',
       'url': 'https://example.com/b',
       'enabled': true,
+      'updateIntervalMin': 90,
+      'userAgent': 'Connective-Lab',
     });
     expect(client.addCalls, 0);
   });
@@ -100,11 +111,9 @@ void main() {
     }
     expect(find.text('Add subscription'), findsOneWidget);
 
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Lab');
     await tester.enterText(
-        find.widgetWithText(TextField, 'Name'), 'Lab');
-    await tester.enterText(
-        find.widgetWithText(
-            TextField, 'Subscription URL (https://…)'),
+        find.widgetWithText(TextField, 'Subscription URL (https://…)'),
         'https://provider.example/sub#fragment');
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     for (var i = 0; i < 10; i++) {
@@ -121,8 +130,8 @@ void main() {
     final errorLine = find.byKey(const Key('subscription-dialog-error'));
     expect(errorLine, findsOneWidget);
     expect(tester.widget<Text>(errorLine).data, 'daemon said no');
-    final save = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, 'Save'));
+    final save =
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'));
     expect(save.onPressed, isNotNull);
   });
 }

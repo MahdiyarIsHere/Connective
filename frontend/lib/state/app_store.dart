@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import '../services/scheduled_backup.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'insights.dart';
 
@@ -143,6 +145,8 @@ String? normalizeSplitAppId(String raw) {
   return lower;
 }
 
+typedef ServerImport = ({int added, int duplicates, int invalid});
+
 /// Central UI store. Presentation state only; every mutation goes
 /// through [BackendClient] (socket [DaemonClient] on desktop, channel
 /// [AndroidBridge] on Android) and every state change originates from
@@ -157,7 +161,176 @@ class AppStore extends ChangeNotifier {
   bool _disposed = false;
   final insights = Insights();
   StreamSubscription<List<ConnectivityResult>>? _networkEvents;
-  Timer? _reminders, _networkDelay;
+  Timer? _reminders,
+      _networkDelay,
+      _maintenance,
+      _testDelay,
+      _subscriptionTimer;
+  final scheduledBackup = ScheduledBackup();
+  static const mobileActions = MethodChannel('connective/actions');
+  final _pendingRefreshTests = <String>{};
+  final _sessionExpansion = <String, bool>{};
+  bool _syncing = false;
+  bool _startupSyncPending = false;
+  final _lastSyncAttempts = <String, DateTime>{};
+  int get downloadMB {
+    final cellular = settings.option('mobileDownloadMB') as int;
+    final normal = settings.option('downloadMB') as int;
+    return network == 'mobile' && cellular > 0
+        ? cellular
+        : normal > 0
+            ? normal
+            : 10;
+  }
+
+  List<Subscription> get orderedSubscriptions {
+    final pins = insights.group('pins'), order = insights.group('order');
+    final original = {for (final (i, s) in subscriptions.indexed) s.id: i};
+    int rank(String id) =>
+        order[id] is int ? order[id] : order.length + original[id]!;
+    return [...subscriptions]..sort((a, b) {
+        final p = pins[a.id] == true, q = pins[b.id] == true;
+        return p == q
+            ? rank(a.id).compareTo(rank(b.id))
+            : p
+                ? -1
+                : 1;
+      });
+  }
+
+  bool? expandedGroup(String id) =>
+      _sessionExpansion[id] ??
+      (insights.flag('rememberGroups')
+          ? insights.group('expandedGroups')[id] as bool?
+          : null);
+  void expandGroups(Map<String, bool> values) {
+    _sessionExpansion.addAll(values);
+    if (insights.flag('rememberGroups')) {
+      insights.set('expandedGroups',
+          <String, dynamic>{...insights.group('expandedGroups'), ...values});
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void resetGroups() {
+    _sessionExpansion.clear();
+    for (final key in ['expandedGroups', 'pins', 'order']) {
+      insights.set(key, <String, dynamic>{});
+    }
+  }
+
+  Future<bool> allowAutomaticConnection() async {
+    if (Platform.isAndroid) {
+      try {
+        if (await mobileActions.invokeMethod<bool>('allowAuto') != true) {
+          return false;
+        }
+      } on PlatformException {
+        return false;
+      } on MissingPluginException {
+        return false;
+      }
+    }
+    return !_disposed &&
+        !quitInProgress &&
+        !connectionActionPending &&
+        connectionState == ConnectionStates.disconnected &&
+        hasManualSelection;
+  }
+
+  Future<void> connectOnLaunch() async {
+    if (settings.autoConnect && await allowAutomaticConnection()) {
+      await toggleConnection();
+    }
+  }
+
+  Future<void> syncMobileSubscriptions({bool startup = false}) async {
+    if (startup) {
+      _startupSyncPending = settings.updateOnStart && subscriptions.isNotEmpty;
+    }
+    if (!settings.updateOnStart) _startupSyncPending = false;
+    if (_syncing ||
+        !backendAlive ||
+        _disposed ||
+        quitInProgress ||
+        (!_startupSyncPending && (startup || !settings.autoSyncSubs))) {
+      return;
+    }
+    if (settings.option('subRoute') == 'vpn' &&
+        !ConnectionStates.isConnected(connectionState)) {
+      return;
+    }
+    final all = _startupSyncPending;
+    _startupSyncPending = false;
+    _syncing = true;
+    try {
+      for (final s in subscriptions) {
+        if (_disposed || quitInProgress) break;
+        if (!s.enabled || updatingSubs.containsKey(s.id)) continue;
+        final now = DateTime.now();
+        final previous = _lastSyncAttempts[s.id];
+        final interval = s.updateIntervalMin > 0 && s.updateIntervalMin < 15
+            ? s.updateIntervalMin
+            : 15;
+        if (!all &&
+            (!s.due(now) ||
+                previous != null &&
+                    now.difference(previous) < Duration(minutes: interval))) {
+          continue;
+        }
+        _lastSyncAttempts[s.id] = now;
+        await updateSubscriptions(s.id);
+      }
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  void _acceptSubscriptions(List raw, {bool snapshot = false}) {
+    final next = [
+      for (final e in raw)
+        Subscription.fromJson(Map<String, dynamic>.from(e as Map))
+    ];
+    final old = {for (final s in subscriptions) s.id: s.lastUpdate};
+    subscriptions = next;
+    if (!insights.flag('testOnRefresh') || snapshot && old.isEmpty) return;
+    for (final s in next) {
+      if (s.enabled &&
+          s.lastError.isEmpty &&
+          s.lastUpdate != null &&
+          s.lastUpdate!.year > 1 &&
+          (old[s.id] == null || s.lastUpdate!.isAfter(old[s.id]!))) {
+        _pendingRefreshTests.add(s.id);
+      }
+    }
+    _scheduleTests();
+  }
+
+  void _scheduleTests() {
+    if (_pendingRefreshTests.isEmpty || _disposed) return;
+    _testDelay?.cancel();
+    // Coalesce refreshes and let the matching server snapshots arrive.
+    _testDelay = Timer(const Duration(milliseconds: 500), () {
+      if (_disposed ||
+          quitInProgress ||
+          _testRun != null ||
+          connectionActionPending ||
+          ConnectionStates.isBusy(connectionState)) {
+        return;
+      }
+      final targets = [
+        for (final s in servers)
+          if (_pendingRefreshTests.contains(s.subscriptionId) && !s.isInfoEntry)
+            s.id
+      ];
+      _pendingRefreshTests.clear();
+      if (targets.isNotEmpty && insights.flag('testOnRefresh')) {
+        testServers(targets);
+      }
+    });
+  }
+
   String network = 'unknown';
   bool get private => insights.flag('privacy');
   bool protectedRecords = false;
@@ -220,6 +393,29 @@ class AppStore extends ChangeNotifier {
     serverSort = insights.value('sort', 'original');
     insights.addListener(notifyListeners);
     _checkAlerts();
+    unawaited(scheduledBackup.runIfDue(this));
+    if (Platform.isAndroid) {
+      _subscriptionTimer = Timer.periodic(const Duration(minutes: 1),
+          (_) => unawaited(syncMobileSubscriptions()));
+    }
+    _maintenance = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (quitInProgress || !backendAlive) return;
+      unawaited(scheduledBackup.runIfDue(this));
+      if (_pendingRefreshTests.isNotEmpty) {
+        _scheduleTests();
+        return;
+      }
+      if (insights.flag('retestFailed') &&
+          _testRun == null &&
+          !connectionActionPending &&
+          network != 'none') {
+        final failed = [
+          for (final s in servers)
+            if (!s.isInfoEntry && s.health == 'unhealthy') s.id
+        ];
+        if (failed.isNotEmpty) testServers(failed);
+      }
+    });
     _reminders = Timer.periodic(const Duration(hours: 1), (_) {
       insights.prune();
       _checkAlerts();
@@ -269,8 +465,7 @@ class AppStore extends ChangeNotifier {
       if (profile['connect'] == true &&
           identical(profile, insights.group('profiles')[type]) &&
           !connectionActionPending &&
-          connectionState == ConnectionStates.disconnected &&
-          hasManualSelection) {
+          await allowAutomaticConnection()) {
         await toggleConnection();
       }
     });
@@ -315,6 +510,16 @@ class AppStore extends ChangeNotifier {
 
   // --- connection ---
   String connectionState = ConnectionStates.unknown;
+  bool _killSwitchActive = false;
+  bool get firewallHeld =>
+      _killSwitchActive && connectionState == ConnectionStates.error;
+
+  Future<void> releaseFirewall() async {
+    if (!firewallHeld || connectionActionPending) return;
+    await _guarded(() async {
+      await client.call('connection.disconnect');
+    });
+  }
 
   /// Connected (or last-connected) server reported by the daemon state
   /// machine (`state.get` → `server`, `event.state` → `server`).
@@ -329,12 +534,23 @@ class AppStore extends ChangeNotifier {
   String? lastError;
 
   /// Routing settings in effect when the running tunnel was built
-  /// (captured on every transition into a connected state). Null while
-  /// not connected; compared against [settings] by
+  /// (retained through in-place recovery). Compared against [settings] by
   /// [routingPendingReconnect] to drive the dashboard's
   /// "reconnect to apply" banner — routing/TUN/DNS/kill-switch/split
   /// changes only take effect on the next connect (§9, §10).
   AppSettings? _appliedRouting;
+
+  void _trackAppliedRouting(String previous) {
+    if (ConnectionStates.hasSession(connectionState)) {
+      // A full rebuild passes through connecting and applying-routing;
+      // a successful retry goes directly from reconnecting to connected.
+      if (_appliedRouting == null || !ConnectionStates.hasSession(previous)) {
+        _appliedRouting = settings;
+      }
+    } else if (!ConnectionStates.isBusy(connectionState)) {
+      _appliedRouting = null;
+    }
+  }
 
   bool _reconnectingToApply = false;
 
@@ -348,6 +564,29 @@ class AppStore extends ChangeNotifier {
         s.splitApps.join('\n'),
         s.domainRules.join('\n'),
         s.mtu,
+        s.corePath,
+        s.mixedPort,
+        s.clashApiPort,
+        s.allowLan,
+        s.healthIntervalSec,
+        s.connectionTestUrl,
+        for (final k in [
+          'stack',
+          'remoteDns',
+          'localDns',
+          'ipStrategy',
+          'dnsCacheSec',
+          'blockQuic',
+          'lanMode',
+          'autoMtu',
+          'logLevel',
+          'disableRecovery',
+          'retryLimit',
+          'failureThreshold',
+          'resumeAfterSleep',
+          'reconnectSec'
+        ])
+          s.option(k),
       ];
 
   /// True while connected with saved routing settings that differ from
@@ -422,6 +661,19 @@ class AppStore extends ChangeNotifier {
   /// Sorting options are defined in sortLabels.
   String serverFilter = 'all';
   String serverSort = 'latency';
+
+  // A manual-only installation should open directly on its existing rows.
+  // This is a view preference, independent of the pinned server and tunnel.
+  bool? _manualTab;
+  bool get manualTab =>
+      _manualTab ??
+      (subscriptions.isEmpty && servers.any((s) => !s.isInfoEntry));
+
+  void showManualTab(bool value) {
+    _manualTab = value;
+    serverFilter = 'all';
+    notifyListeners();
+  }
 
   List<String> get recentServerIds => insights.recentServerIds;
 
@@ -770,17 +1022,8 @@ class AppStore extends ChangeNotifier {
           final m = Map<String, dynamic>.from(p);
           final prev = connectionState;
           connectionState = m['to'] as String? ?? connectionState;
-          if (ConnectionStates.isConnected(connectionState)) {
-            // Capture the settings this session was *built* with, only
-            // when entering a connected state: a same-session state
-            // refresh must not overwrite the snapshot with routing
-            // changes made while the tunnel was up.
-            if (!ConnectionStates.isConnected(prev)) {
-              _appliedRouting = settings;
-            }
-          } else if (!ConnectionStates.isBusy(connectionState)) {
-            _appliedRouting = null;
-          }
+          _killSwitchActive = m['killSwitchActive'] == true;
+          _trackAppliedRouting(prev);
           final srv = m['server'] as String?;
           final previousServer = activeServerId;
           final eventServer = srv?.isNotEmpty == true
@@ -817,8 +1060,11 @@ class AppStore extends ChangeNotifier {
           // connect failed (user saw a bare "disconnected").
           if (ConnectionStates.isConnected(connectionState)) {
             lastError = null;
+            if (_startupSyncPending) unawaited(syncMobileSubscriptions());
           }
-          _announceTransition(prev, connectionState);
+          if (!ConnectionStates.isBusy(connectionState)) _scheduleTests();
+          _announceTransition(
+              prev, connectionState, m['reason']?.toString() ?? '');
           notifyListeners();
         }
       case 'event.servers':
@@ -832,11 +1078,7 @@ class AppStore extends ChangeNotifier {
         }
       case 'event.subscriptions':
         if (p is List) {
-          subscriptions = [
-            for (final e in p)
-              Subscription.fromJson(Map<String, dynamic>.from(e as Map))
-          ];
-          updatingSubs.clear();
+          _acceptSubscriptions(p);
           _checkAlerts();
           notifyListeners();
         }
@@ -888,20 +1130,42 @@ class AppStore extends ChangeNotifier {
 
   /// Announce user-meaningful transitions (§6, §23). Only genuine
   /// state changes notify — never progress noise.
-  void _announceTransition(String prev, String next) {
+  void _announceTransition(String prev, String next, String reason) {
     if (prev == next) return;
+    if (Platform.isAndroid &&
+        insights.flag('vibrate') &&
+        [
+          ConnectionStates.connected,
+          ConnectionStates.error,
+          ConnectionStates.disconnected
+        ].contains(next)) {
+      unawaited(mobileActions.invokeMethod<void>('vibrate').catchError((_) {}));
+    }
+    // Never forward raw network errors or URLs to the lock screen.
+    final detail = switch (reason.toLowerCase()) {
+      final r when r.contains('revoke') => 'Android revoked VPN access.',
+      final r when r.contains('health') || r.contains('outbound') =>
+        'The server stopped responding to health checks.',
+      final r when r.contains('network') =>
+        'The underlying network changed or became unavailable.',
+      final r when r.contains('core') => 'The VPN core stopped.',
+      _ => 'The connection dropped.',
+    };
+    final details =
+        insights.flag('reasons') && !private && !insights.flag('lock');
     final name =
         private || insights.flag('lock') ? '' : activeServer?.displayName ?? '';
     if (next == ConnectionStates.connected) {
       _notify('Connective: connected',
           name.isEmpty ? 'VPN is active.' : 'Connected via $name.');
+    } else if (details &&
+        next == ConnectionStates.reconnecting &&
+        ConnectionStates.isConnected(prev)) {
+      _notify('Connective: reconnecting', detail);
     } else if (next == ConnectionStates.error &&
-        prev == ConnectionStates.connected) {
-      _notify(
-          'Connective: disconnected unexpectedly',
-          private || insights.flag('lock')
-              ? 'The connection dropped.'
-              : lastError ?? 'The connection dropped.');
+        ConnectionStates.hasSession(prev)) {
+      _notify('Connective: disconnected unexpectedly',
+          details ? detail : 'The connection dropped.');
     }
   }
 
@@ -1114,12 +1378,14 @@ class AppStore extends ChangeNotifier {
           sudoStored = state['sudoStored'] == true;
         }
         connectionState = state['state'] as String? ?? connectionState;
+        _killSwitchActive = state['killSwitchActive'] == true;
         // Stale active id: the daemon reports its last server even
         // while disconnected; mirroring it kept a ghost "active"
         // server (and toggle fallbacks connected to it) forever.
-        if (ConnectionStates.isConnected(connectionState)) {
+        if (ConnectionStates.hasSession(connectionState)) {
           final id = state['server'] as String? ?? activeServerId;
-          if (prevState != connectionState || activeServerId != id) {
+          if (ConnectionStates.isConnected(connectionState) &&
+              (prevState != connectionState || activeServerId != id)) {
             insights.rememberServer(id);
           }
           activeServerId = id;
@@ -1141,17 +1407,7 @@ class AppStore extends ChangeNotifier {
           settings = AppSettings.fromJson(
               Map<String, dynamic>.from(state['settings'] as Map));
         }
-        // Snapshot the applied routing ONLY on entering connected
-        // (same rule as applyEvent): overwriting it on every
-        // refresh while connected erased routingPendingReconnect
-        // for changes made mid-session.
-        if (ConnectionStates.isConnected(connectionState)) {
-          if (!ConnectionStates.isConnected(prevState)) {
-            _appliedRouting = settings;
-          }
-        } else if (!ConnectionStates.isBusy(connectionState)) {
-          _appliedRouting = null;
-        }
+        _trackAppliedRouting(prevState);
         final list = await client.call('servers.list');
         if (list is List) {
           servers = [
@@ -1161,10 +1417,7 @@ class AppStore extends ChangeNotifier {
         }
         final subs = await client.call('subscriptions.list');
         if (subs is List) {
-          subscriptions = [
-            for (final e in subs)
-              Subscription.fromJson(Map<String, dynamic>.from(e as Map))
-          ];
+          _acceptSubscriptions(subs, snapshot: true);
           _checkAlerts();
         }
         notifyListeners();
@@ -1275,6 +1528,7 @@ class AppStore extends ChangeNotifier {
         });
       } finally {
         _cancelInFlight = false;
+        _scheduleTests();
       }
       return;
     }
@@ -1283,6 +1537,7 @@ class AppStore extends ChangeNotifier {
       await _toggleConnection();
     } finally {
       _toggleInFlight = false;
+      _scheduleTests();
       if (sudoEnabled && !_sudoBusy) unawaited(_refreshSudoStatus());
     }
   }
@@ -1357,7 +1612,9 @@ class AppStore extends ChangeNotifier {
   /// [toggleConnection] here would only disconnect, which is exactly
   /// what the server row's Connect/Reconnect button must not do.
   Future<void> connectToServer(String id) async {
-    if (connectionActionPending || ConnectionStates.isBusy(connectionState)) {
+    if (connectionActionPending ||
+        (ConnectionStates.isBusy(connectionState) &&
+            connectionState != ConnectionStates.reconnecting)) {
       return;
     }
     _selectingForConnect = true;
@@ -1367,8 +1624,9 @@ class AppStore extends ChangeNotifier {
       }
     } finally {
       _selectingForConnect = false;
+      _scheduleTests();
     }
-    if (ConnectionStates.isConnected(connectionState)) {
+    if (ConnectionStates.hasSession(connectionState)) {
       await reconnectToApply();
     } else {
       await toggleConnection();
@@ -1377,7 +1635,7 @@ class AppStore extends ChangeNotifier {
 
   Future<void> reconnectToApply() async {
     if (connectionActionPending ||
-        !ConnectionStates.isConnected(connectionState)) {
+        !ConnectionStates.hasSession(connectionState)) {
       return;
     }
     final target = selectedServerIdOrActive;
@@ -1394,6 +1652,7 @@ class AppStore extends ChangeNotifier {
     } finally {
       _connectCommand = false;
       _reconnectingToApply = false;
+      _scheduleTests();
       if (sudoEnabled && !_sudoBusy) unawaited(_refreshSudoStatus());
     }
   }
@@ -1433,6 +1692,7 @@ class AppStore extends ChangeNotifier {
     _testRun = null;
     testingServers.clear();
     testingDownload = false;
+    _scheduleTests();
     notifyListeners();
   }
 
@@ -1474,6 +1734,7 @@ class AppStore extends ChangeNotifier {
         'serverIds': targets,
         'runId': run,
         'mode': download ? 'download' : 'delay',
+        if (network == 'mobile') 'cellular': true,
       });
     });
     if (err != null && run == _testRun) _finishTests();
@@ -1488,9 +1749,18 @@ class AppStore extends ChangeNotifier {
   /// Like [addSubscription], but reports the outcome to the caller so an
   /// interactive dialog can stay open and show the failure in place.
   /// Returns null on success, otherwise a user-facing error message.
-  Future<String?> tryAddSubscription(String name, String url) =>
+  Future<String?> tryAddSubscription(String name, String url,
+          {String userAgent = '',
+          int updateIntervalMin = 0,
+          bool enabled = true}) =>
       _guardedResult(() async {
-        await client.call('subscriptions.add', {'name': name, 'url': url});
+        await client.call('subscriptions.add', {
+          'name': name,
+          'url': url,
+          if (userAgent.isNotEmpty) 'userAgent': userAgent,
+          if (updateIntervalMin != 0) 'updateIntervalMin': updateIntervalMin,
+          if (!enabled) 'enabled': false
+        });
         // The daemon fetches the new subscription before replying;
         // pull both lists so the freshly fetched servers show up
         // without waiting for a manual refresh.
@@ -1514,12 +1784,17 @@ class AppStore extends ChangeNotifier {
   /// error message (null on success) instead of only surfacing it via
   /// [lastError].
   Future<String?> tryEditSubscription(String id,
-          {String? name, String? url, bool? enabled, int? updateIntervalMin}) =>
+          {String? name,
+          String? url,
+          bool? enabled,
+          int? updateIntervalMin,
+          String? userAgent}) =>
       _guardedResult(() async {
         final payload = <String, dynamic>{'id': id};
         if (name != null) payload['name'] = name;
         if (url != null) payload['url'] = url;
         if (enabled != null) payload['enabled'] = enabled;
+        if (userAgent != null) payload['userAgent'] = userAgent;
         if (updateIntervalMin != null) {
           payload['updateIntervalMin'] = updateIntervalMin;
         }
@@ -1584,10 +1859,7 @@ class AppStore extends ChangeNotifier {
     try {
       final subs = await client.call('subscriptions.list');
       if (subs is List) {
-        subscriptions = [
-          for (final e in subs)
-            Subscription.fromJson(Map<String, dynamic>.from(e as Map))
-        ];
+        _acceptSubscriptions(subs);
         notifyListeners();
       }
     } catch (e) {
@@ -1597,6 +1869,20 @@ class AppStore extends ChangeNotifier {
   }
 
   // --- servers ---
+
+  Future<ServerImport?> importServers(String text) async {
+    ServerImport? result;
+    await _guarded(() async {
+      final response = await client.call('servers.import', {'text': text});
+      result = (
+        added: response['added'] as int,
+        duplicates: response['duplicates'] as int,
+        invalid: response['invalid'] as int,
+      );
+      if (result!.added > 0) await refreshServers();
+    });
+    return result;
+  }
 
   Future<void> importServer(String link) => _guarded(() async {
         await client.call('servers.add', {'link': link});
@@ -1984,6 +2270,9 @@ class AppStore extends ChangeNotifier {
     _networkDelay?.cancel();
     _networkEvents?.cancel();
     _reminders?.cancel();
+    _testDelay?.cancel();
+    _maintenance?.cancel();
+    _subscriptionTimer?.cancel();
     insights.dispose();
     _disposed = true;
     _cancelAutoRetry();
