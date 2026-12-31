@@ -28,7 +28,7 @@ import (
 // overwrites the unknowns at build time from git + the toolchain so every
 // diagnostics report identifies its exact APK.
 var (
-	DebugAppVersion  = "6.0.0"
+	DebugAppVersion  = "6.2.0"
 	DebugFlavor      = "android"
 	DebugGitCommit   = "unknown"
 	DebugBuildTime   = "unknown"
