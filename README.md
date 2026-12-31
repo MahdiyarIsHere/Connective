@@ -5,6 +5,8 @@ servers from your provider, compare their speeds and choose which apps and
 domains use the VPN. If the connection drops, automatic reconnection retries
 the server you selected.
 
+This guide covers [Connective 6.2.0](docs/RELEASE_NOTES_v6.2.0.md) on `main`.
+
 ## Download and install
 
 Open the [latest release](https://github.com/MahdiyarIsHere/Connective/releases/latest)
@@ -24,10 +26,10 @@ variant each time you update.
 Open **Servers** on the dashboard. Choose a tab based on what your provider
 sent you. Switching tabs keeps your current server and connection.
 
-> The two tabs and searchable settings are on `main`. If you're using
-> [v6.1.5](https://github.com/MahdiyarIsHere/Connective/releases/tag/v6.1.5),
-> right-click **+** on desktop and choose **Import server link** for a single
-> server. On Android, use **+ → Paste from clipboard**.
+> **Upgrading from [v6.1.5](https://github.com/MahdiyarIsHere/Connective/releases/tag/v6.1.5)?**
+> The two tabs and searchable settings are new in 6.2. In 6.1.5, right-click
+> **+** on desktop and choose **Import server link** for a single server.
+> On Android, use **+ → Paste from clipboard**.
 
 ### Subscriptions
 
