@@ -17,7 +17,7 @@ const _probeUrl = 'http://192.0.2.1/generate_204';
 ///
 /// Flow mirrors spec §32: launch → backend → IPC → subscription →
 /// servers → test → manual selection → connect → traffic/stats →
-/// outage → manual recovery → disconnect → cleanup.
+/// same-server recovery → retry limit → manual switch → disconnect → cleanup.
 void main() {
   const ss1Port = 18688;
   const ss2Port = 18689;
@@ -193,8 +193,9 @@ void main() {
       corePath: await _singBox(),
       testConcurrency: 5,
       connectionTestUrl: _probeUrl,
-      // Allow two failed health checks well inside the recovery deadline.
+      // Bound retries so the drive can also exercise a prolonged outage.
       healthIntervalSec: 5,
+      advanced: const {'reconnectSec': 5, 'retryLimit': 2},
       updateOnStart: false,
     ));
     expect(store.settings.connectionTestUrl, _probeUrl,
@@ -370,36 +371,44 @@ void main() {
             'connect-diag stats down=${store.stats.downTotal} state=${store.connectionState} err=${store.lastError}');
     await settle(tester);
 
-    // Manual-only: kill the ACTIVE server process. No auto-switch
-    // may move the tunnel to the other server on its own; the
-    // state must land in error/disconnected on the chosen server.
-    final active = store.activeServerId;
-    expect(active, isNotEmpty,
-        reason:
-            'connect-diag no active server state=${store.connectionState} err=${store.lastError}');
-    final aport = store.servers
-        .firstWhere((s) => s.id == active)
-        .port;
-    final victim = ssByPort[aport];
-    expect(victim, isNotNull,
-        reason: 'connect-diag no spawned ss process for port $aport');
-    victim!.kill(ProcessSignal.sigterm);
-    await victim.exitCode.timeout(const Duration(seconds: 5),
-        onTimeout: () {
-      victim.kill(ProcessSignal.sigkill);
-      return victim.exitCode;
-    });
-    var stopped = false;
-    for (var i = 0; i < 30 && !stopped; i++) {
-      await tester.pump(const Duration(seconds: 2));
-      stopped = store.connectionState == 'error' ||
-          store.connectionState == 'disconnected';
+    final active = drive1.id;
+    expect(store.activeServerId, active);
+    Future<void> stopDrive1() async {
+      final victim = ssByPort[drive1.port]!;
+      victim.kill(ProcessSignal.sigterm);
+      await victim.exitCode.timeout(const Duration(seconds: 5), onTimeout: () {
+        victim.kill(ProcessSignal.sigkill);
+        return victim.exitCode;
+      });
     }
-    expect(stopped, isTrue,
-        reason:
-            'connect-diag killed server state=${store.connectionState} active=${store.activeServerId} err=${store.lastError}');
-    expect(store.activeServerId, isNot(store.servers.firstWhere((s) => s.id != active).id),
-        reason: 'connect-diag auto-switched off $active to ${store.activeServerId}');
+
+    Future<void> expectTransition(String from, String to) async {
+      for (var i = 0; i < 60 && store.connectionState == from; i++) {
+        expect(store.activeServerId, active);
+        expect(store.selectedServerId, active);
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(store.connectionState, to,
+          reason: 'connect-diag expected $from → $to, '
+              'active=${store.activeServerId} err=${store.lastError}');
+      expect(store.selectedServerId, active);
+      expect(store.activeServerId, to == 'error' ? isEmpty : equals(active));
+    }
+
+    // Drive2 stays healthy. Restoring Drive1 must recover the same session
+    // without a button press, and traffic must work again through that server.
+    await stopDrive1();
+    await expectTransition('connected', 'reconnecting');
+    await startSS(drive1.port);
+    await expectTransition('reconnecting', 'connected');
+    expect(await tester.runAsync(() => _curlProxyRetry(mixedPort)), 204,
+        reason: 'connect-diag no traffic after same-server recovery');
+
+    // A longer outage exhausts the configured retry budget. The healthy
+    // alternative can only take over after the explicit selection below.
+    await stopDrive1();
+    await expectTransition('connected', 'reconnecting');
+    await expectTransition('reconnecting', 'error');
 
     // Manual recovery: pick the other server and connect again.
     final other = store.servers.firstWhere((s) => s.id != active);
