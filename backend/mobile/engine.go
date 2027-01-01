@@ -30,11 +30,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -51,6 +53,7 @@ import (
 	"connective/backend/internal/rulesets"
 	"connective/backend/internal/servers"
 	"connective/backend/internal/settings"
+	"connective/backend/internal/stats"
 	"connective/backend/internal/subscriptions"
 	"connective/backend/internal/tester"
 )
@@ -389,6 +392,29 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 		return `{}`, nil
 	case "servers.list":
 		return mustJSON(e.serversSnapshot()), nil
+	case "apps.hosts":
+		e.connMu.Lock()
+		cfg := e.activeCfg
+		e.connMu.Unlock()
+		var active struct {
+			Experimental struct {
+				Clash struct {
+					Address string `json:"external_controller"`
+					Secret  string
+				} `json:"clash_api"`
+			}
+		}
+		if !e.machine.Connected() || json.Unmarshal([]byte(cfg), &active) != nil {
+			return "", fmt.Errorf("connect first")
+		}
+		api := active.Experimental.Clash
+		_, port, _ := net.SplitHostPort(api.Address)
+		n, err := strconv.Atoi(port)
+		if err != nil || api.Secret == "" {
+			return "", fmt.Errorf("connection data unavailable")
+		}
+		hosts, err := stats.New(n, api.Secret).AppHosts(context.Background(), str("app"), true)
+		return mustJSON(hosts), err
 	case "servers.select":
 		return e.selectServer(str("serverId"))
 	case "servers.test":
@@ -398,7 +424,9 @@ func (e *Engine) Handle(method, payloadJSON string) (out string, err error) {
 		}
 		return e.testServers(req)
 	case "servers.cancelTest":
-		e.cancelTests()
+		e.mu.Lock()
+		e.tests.CancelRun(str("runId"))
+		e.mu.Unlock()
 		return `{}`, nil
 	case "servers.add":
 		return e.addServer(p)
@@ -534,10 +562,15 @@ func (e *Engine) Connect(serverID string) (string, error) {
 	if wanted != "" && wanted != "auto" {
 		for _, s := range e.serverList {
 			if s.ID == wanted {
-				target = s
+				copy := *s
+				target = &copy
 				break
 			}
 		}
+	}
+	if target != nil {
+		e.sel = selection{ServerID: wanted}
+		_ = e.store.Save(persistence.DocSelection, &e.sel)
 	}
 	e.mu.Unlock()
 	if wanted == "" || wanted == "auto" {
@@ -546,10 +579,6 @@ func (e *Engine) Connect(serverID string) (string, error) {
 	if target == nil {
 		return "", fmt.Errorf("mobile: server %q not found", wanted)
 	}
-	e.mu.Lock()
-	e.sel = selection{ServerID: wanted}
-	_ = e.store.Save(persistence.DocSelection, &e.sel)
-	e.mu.Unlock()
 	e.tunEstablished, e.verifySucceeded = false, false
 	e.cancelConnection()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -666,9 +695,13 @@ func (e *Engine) tryConnectCandidate(ctx context.Context, target *servers.Server
 	}
 	e.networkMu.Unlock()
 	if !handover && err != nil {
-		e.log.Error("mobile: traffic verification failed: %v", err)
 		e.cleanupCoreLocked()
 		e.activeCfg = ""
+		if errors.Is(err, context.Canceled) {
+			e.machine.Reset("connect cancelled")
+			return "", context.Canceled
+		}
+		e.log.Error("mobile: traffic verification failed: %v", err)
 		_ = e.machine.Transition(connection.StError, "traffic verification failed")
 		derr := fmt.Errorf("mobile: connected but no traffic flowed: %w", err)
 		e.log.Error("mobile: CONNECT FAILED %s", e.failContext("verify-traffic", derr, false))
@@ -725,13 +758,15 @@ func (e *Engine) resolveTargetLocked() *servers.Server {
 // SetUplinkMTU records the current physical network's LinkProperties MTU.
 func (e *Engine) SetUplinkMTU(mtu int32) { e.uplinkMTU.Store(mtu) }
 
-// buildConfig renders the sing-box JSON for the one manually chosen
-// server: a single outbound, no urltest/selector group for the core
-// to re-pick behind our back. VpnService.protect handles the core's dials.
+// buildConfig renders the manual default and optional app overrides.
 func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byte, error) {
 	e.mu.Lock()
 	st := e.settings
+	appRoutes, err := configgen.ResolveApps(st, e.serverList, true)
 	e.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	mode := configgen.ModeGlobal
 	switch st.RoutingMode {
 	case settings.RoutingRules:
@@ -751,7 +786,11 @@ func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byt
 		}
 		cancel()
 	}
-	pins := serverPin(ctx, target.Address, net.DefaultResolver.LookupIP, e.log)
+	hosts := []string{target.Address}
+	for _, r := range appRoutes {
+		hosts = append(hosts, r.Server.Address)
+	}
+	pins := serverPins(ctx, hosts, net.DefaultResolver.LookupIP, e.log)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -780,8 +819,9 @@ func (e *Engine) buildConfig(ctx context.Context, target *servers.Server) ([]byt
 		}
 	}
 	opts := configgen.AndroidOptions{
-		Network: st.Advanced,
-		Mode:    mode,
+		AppRoutes: appRoutes,
+		Network:   st.Advanced,
+		Mode:      mode,
 		// Avoid a JNI callback and disk log for every routed connection.
 		LogLevel:    st.CoreLogLevel(),
 		ClashPort:   st.ClashAPIPort,
@@ -1826,6 +1866,7 @@ func (e *Engine) updateSettings(payloadJSON string) (string, error) {
 	next := e.settings
 	next.DomainRules = append([]string(nil), next.DomainRules...)
 	next.SplitApps = append([]string(nil), next.SplitApps...)
+	next.AppRoutes = append([]settings.AppRoute(nil), next.AppRoutes...)
 	e.mu.Unlock()
 	if err := json.Unmarshal([]byte(payloadJSON), &next); err != nil {
 		return "", err
@@ -1854,6 +1895,12 @@ func (e *Engine) updateSettings(payloadJSON string) (string, error) {
 	}
 	if err := next.Conflict(); err != nil {
 		return "", err
+	}
+	e.mu.Lock()
+	routeErr := configgen.CheckAppUpdate(e.settings, next, e.serverList, true)
+	e.mu.Unlock()
+	if routeErr != nil {
+		return "", routeErr
 	}
 	// Reject an out-of-range MTU instead of silently normalizing it: an
 	// invalid value must never reach the generated tunnel config.

@@ -196,7 +196,7 @@ class ConnectiveState extends ChangeNotifier {
   bool get syncingSubscription => false;
 
   // Updates (settings row).
-  String get updateSubtitle => 'Connective Desktop v6.2.0 (latest)';
+  String get updateSubtitle => 'Connective Desktop v6.2.1 (latest)';
   String get updateButtonLabel => 'Check Now';
   bool get updateBusy => false;
   bool get updateAvailable => false;

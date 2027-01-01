@@ -476,6 +476,30 @@ func TestUpdateSettingsConflict(t *testing.T) {
 	}
 }
 
+func TestPerAppSettingsSurvivePartialAndRejectedWrites(t *testing.T) {
+	d := testDaemon(t)
+	s, err := servers.ParseShareLink("trojan://pw@server.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.serverList = []*servers.Server{s}
+	route := settings.AppRoute{App: "browser", ServerID: s.ID}
+	call(t, d, d.hUpdateSettings, map[string]any{"perAppServers": true, "appRoutes": []settings.AppRoute{route}})
+	if callErr(t, d, d.hUpdateSettings, json.RawMessage(`{"appRoutes":[{"app":"browser","serverId":"missing"}]}`)) == nil {
+		t.Fatal("accepted missing server")
+	}
+	got := call(t, d, d.hUpdateSettings, map[string]bool{"autoConnect": true}).(settings.Settings)
+	var saved settings.Settings
+	if ok, err := d.store.Load(persistence.DocSettings, &saved); err != nil || !ok {
+		t.Fatal("settings not saved", err)
+	}
+	for _, st := range []settings.Settings{got, saved} {
+		if !st.PerAppServers || !st.AutoConnect || len(st.AppRoutes) != 1 || st.AppRoutes[0] != route {
+			t.Fatal("lost assignment")
+		}
+	}
+}
+
 // settings.update is a partial update: fields absent from the request
 // keep their existing values instead of resetting to zero.
 func TestUpdateSettingsPartial(t *testing.T) {

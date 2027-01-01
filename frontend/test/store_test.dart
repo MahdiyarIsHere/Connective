@@ -1,6 +1,8 @@
 @Tags(['lab'])
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:connective/state/app_store.dart';
@@ -132,6 +134,128 @@ void main() {
     expect(store.testingServers, isEmpty);
     expect(store.servers.every((s) => s.latencyMs >= 0), isTrue);
   });
+
+  test(
+      'interrupt live verification and switch repeatedly to the last tapped server',
+      () async {
+    if (skipIfHostTunPolluted(lab)) return;
+    await seedServers();
+    final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => probe.close(force: true));
+    final hit = Completer<void>();
+    final release = Completer<void>();
+    probe.listen((request) async {
+      if (!hit.isCompleted) {
+        hit.complete();
+        await release.future;
+      }
+      request.response.statusCode = HttpStatus.noContent;
+      await request.response.close();
+    });
+    await store.updateSettings(store.settings.copyWith(
+      tunEnabled: false,
+      killSwitch: false,
+      mixedPort: lab.mixedPort,
+      clashApiPort: lab.clashPort,
+      corePath: lab.singBox,
+      healthIntervalSec: 30,
+      connectionTestUrl: 'http://127.0.0.1:${probe.port}/generate_204',
+    ));
+    expect(store.lastError, isNull);
+    final a = store.servers.first, b = store.servers.last;
+    Future<void> verify(String id, int port) async {
+      final state = await store.client.call('state.get');
+      expect(state['state'], 'connected', reason: store.lastError);
+      expect(state['server'], id);
+      expect(state['selectedServer'], id);
+      expect(store.selectedServerId, id);
+      expect(store.activeServerId, id);
+      expect(store.connectionState, 'connected');
+      final core =
+          jsonDecode(await File('${lab.dataDir}/core.json').readAsString());
+      final outbound = (core['outbounds'] as List)
+          .singleWhere((e) => e['type'] == 'shadowsocks');
+      expect(outbound['server_port'], port);
+    }
+
+    final first = store.connectToServer(a.id);
+    try {
+      await hit.future.timeout(const Duration(seconds: 10));
+      for (var i = 0; i < 31; i++) {
+        store.connectToServer(i.isEven ? b.id : a.id);
+      }
+      await first.timeout(const Duration(seconds: 8));
+    } finally {
+      release.complete();
+    }
+    await verify(b.id, b.port);
+    for (var i = 0; i < 3; i++) {
+      final target = i.isEven ? a : b;
+      final other = i.isEven ? b : a;
+      await Future.wait([
+        store.connectToServer(target.id),
+        store.toggleConnection(),
+        store.connectToServer(other.id),
+        store.connectToServer(target.id)
+      ]);
+      await verify(target.id, target.port);
+    }
+    await Future.wait(List.generate(25, (_) => store.toggleConnection()));
+    expect((await store.client.call('state.get'))['state'], 'disconnected');
+    expect(store.connectionState, 'disconnected');
+    expect(store.activeServerId, isEmpty);
+    expect(await File('${lab.dataDir}/core.json').exists(), isFalse);
+    expect(store.lastError, isNull);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test(
+      'real service requests survive immediate restarts without changing the live proxy',
+      () async {
+    if (skipIfHostTunPolluted(lab)) return;
+    await seedServers();
+    await store.updateSettings(store.settings.copyWith(
+      tunEnabled: false,
+      killSwitch: false,
+      mixedPort: lab.mixedPort,
+      clashApiPort: lab.clashPort,
+      corePath: lab.singBox,
+      healthIntervalSec: 30,
+      connectionTestUrl: 'http://127.0.0.1:${lab.subPort}/sub',
+    ));
+    final ids = store.servers.map((s) => s.id).toList();
+    await store.connectToServer(ids.first);
+    expect(store.connectionState, 'connected', reason: store.lastError);
+    final before = await store.client.call('servers.list');
+    final core = File('${lab.dataDir}/core.json');
+    final started = await core.lastModified();
+    const checks = [
+      {'url': 'http://service.connective.test/sub', 'marker': 'ss://'},
+      {'url': 'http://service.connective.test/missing'},
+    ];
+    for (var i = 0; i < 25; i++) {
+      await store.testServices(ids, checks);
+      await Future.wait([store.cancelTests(), store.testServices(ids, checks)]);
+    }
+    await store.cancelTests();
+    final done = store.client.events.firstWhere((e) =>
+        e['type'] == 'event.testsDone' &&
+        !store.testingServices &&
+        store.serviceResults.length == ids.length);
+    await store.testServices(ids, checks);
+    expect(store.lastError, isNull);
+    await done.timeout(const Duration(seconds: 12));
+    for (final id in ids) {
+      final results = store.serviceResults[id]!;
+      expect(results.map((e) => e['status']), [200, 404]);
+      expect(results.map((e) => e['state']), ['response', 'http']);
+    }
+    expect(await store.client.call('servers.list'), before);
+    expect(await core.lastModified(), started);
+    expect(store.activeServerId, ids.first);
+    expect(store.selectedServerId, ids.first);
+    expect((await store.client.call('state.get'))['state'], 'connected');
+    await store.toggleConnection();
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('failed test allows manual connect and a 502 outage recovers in place',
       () async {

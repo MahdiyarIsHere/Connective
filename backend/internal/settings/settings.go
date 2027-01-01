@@ -51,9 +51,42 @@ type Settings struct {
 	// (everything via VPN), "bypass" (listed apps go direct), or "only"
 	// (only listed apps use the VPN). SplitApps holds normalized
 	// executable basenames (see internal/apps); applied on next connect.
-	SplitMode   string   `json:"splitMode"`
-	SplitApps   []string `json:"splitApps"`
-	DomainRules []string `json:"domainRules"`
+	SplitMode     string     `json:"splitMode"`
+	SplitApps     []string   `json:"splitApps"`
+	DomainRules   []string   `json:"domainRules"`
+	PerAppServers bool       `json:"perAppServers"`
+	AppRoutes     []AppRoute `json:"appRoutes"`
+}
+
+type AppRoute struct {
+	App      string `json:"app"`
+	ServerID string `json:"serverId"`
+}
+
+func (s Settings) CheckAppRoutes() error {
+	if len(s.AppRoutes) > 32 {
+		return fmt.Errorf("use at most 32 per-app servers")
+	}
+	if !s.PerAppServers {
+		return nil
+	}
+	if !s.TunEnabled || s.KillSwitch || s.SplitMode == SplitOnly {
+		return fmt.Errorf("per-app servers require TUN, kill switch off and split mode off or bypass")
+	}
+	seen := map[string]bool{}
+	if s.SplitMode == SplitBypass {
+		for _, app := range s.SplitApps {
+			seen[apps.NormalizeAppID(app)] = true
+		}
+	}
+	for _, r := range s.AppRoutes {
+		app := apps.NormalizeAppID(r.App)
+		if app == "" || seen[app] || r.ServerID == "" || len(r.ServerID) > 256 {
+			return fmt.Errorf("choose a valid app and server; remove duplicate or bypassed apps")
+		}
+		seen[app] = true
+	}
+	return nil
 }
 
 // Split tunnel modes.
@@ -124,6 +157,9 @@ func Defaults() Settings {
 // settings.update handler checks this BEFORE Validate (which resolves
 // legacy combinations on load).
 func (s Settings) Conflict() error {
+	if err := s.CheckAppRoutes(); err != nil {
+		return err
+	}
 	if err := s.CheckAdvanced(); err != nil {
 		return err
 	}

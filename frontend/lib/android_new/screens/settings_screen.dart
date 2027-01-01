@@ -78,7 +78,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _splitError;
   String _logFilter = 'ALL';
   bool _logCopied = false;
-  String _versionLine = 'v6.2.0 · libbox 1.14.9 · singbox 1.14.9';
+  String _versionLine = 'v6.2.1 · libbox 1.14.9 · singbox 1.14.9';
 
   late final TextEditingController _mtuController =
       TextEditingController(text: '${store.settings.mtu}');
@@ -113,7 +113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadVersionLine() async {
     try {
       final info = await widget.bridge.debugInfo();
-      final v = info['versionName']?.toString() ?? '6.2.0';
+      final v = info['versionName']?.toString() ?? '6.2.1';
       final libbox = info['libboxVersion']?.toString() ?? '1.14.9';
       var singbox = '1.14.9';
       final eng = info['engine'];

@@ -4,10 +4,38 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connective/backend/internal/logging"
 )
+
+func TestAppServerPinBudget(t *testing.T) {
+	var count atomic.Int32
+	ready := make(chan struct{})
+	lookup := func(ctx context.Context, _, host string) ([]net.IP, error) {
+		if count.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ready:
+			return []net.IP{net.ParseIP("192.0.2.1")}, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	pins := serverPins(ctx, []string{"a.test", "a.test", "b.test", "192.0.2.2"}, lookup, logging.New(logging.DEBUG, 100))
+	if count.Load() != 2 || pins["a.test"] != "192.0.2.1" || pins["b.test"] != "192.0.2.1" {
+		t.Fatalf("lookups=%d, pins=%v", count.Load(), pins)
+	}
+	cancel()
+	if len(serverPins(ctx, []string{"a.test"}, lookup, nil)) != 0 || count.Load() != 2 {
+		t.Fatal("lookup after cancel")
+	}
+}
 
 func TestServerPin(t *testing.T) {
 	log := logging.New(logging.DEBUG, 100)

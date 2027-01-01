@@ -4,8 +4,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:file_picker/file_picker.dart';
+import '../../widgets/qr_scanner.dart';
 import '../../pages/tools_page.dart';
 import '../../l10n/labels.dart';
 import '../../components/undo_delete.dart';
@@ -33,6 +32,7 @@ import '../theme/app_tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/vpn_robot.dart';
 import '../../widgets/server_test_menu.dart';
+import '../../widgets/service_tests.dart';
 
 enum _ServerStatus { healthy, degraded, offline, untested }
 
@@ -99,7 +99,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? _dismissedUpdate;
   Timer? _toastTimer;
   int _toastSeq = 0;
-  String _versionLabel = 'v6.2.0';
+  String _versionLabel = 'v6.2.1';
 
   final ValueNotifier<Offset?> _pointer = ValueNotifier<Offset?>(null);
   final ScrollController _serverScroll = ScrollController();
@@ -108,7 +108,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // --- live derivations (store is the truth; no local mirror state) ---
 
   bool get _isConnected => ConnectionStates.isConnected(store.connectionState);
-  bool get _toggling => ConnectionStates.isBusy(store.connectionState);
+  bool get _toggling =>
+      store.connectionActionPending ||
+      ConnectionStates.isBusy(store.connectionState);
   String get _pendingStatus => switch (store.connectionState) {
         ConnectionStates.unknown => context.l10n.statusLoading,
         ConnectionStates.reconnecting => context.l10n.statusReconnecting,
@@ -285,7 +287,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   String? _lastToastError;
-  DateTime? _lastToggleTap;
 
   void _onStore() {
     if (!mounted) return;
@@ -347,13 +348,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _onRobotToggle() {
     if (store.insights.flag('haptics')) HapticFeedback.mediumImpact();
-    final now = DateTime.now();
-    if (_lastToggleTap != null &&
-        now.difference(_lastToggleTap!) < const Duration(milliseconds: 600)) {
-      return;
-    }
-    _lastToggleTap = now;
-    if (store.connectionState == ConnectionStates.disconnecting) return;
     if (_toggling) {
       // Tap during an in-flight connect = cancel (store issues a
       // disconnect; the daemon aborts the connect context). A bare
@@ -443,7 +437,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
     } else if (action == 'qr') {
       final code = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => const _QrScannerPage()),
+        MaterialPageRoute(builder: (_) => const QrScannerPage()),
       );
       if (code == null || code.isEmpty) return;
       await _importText(code);
@@ -484,6 +478,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           : tr(context, 'Add favorite', 'افزودن به علاقه‌مندی‌ها'),
       'select': tr(context, 'Select without connecting', 'انتخاب بدون اتصال'),
       'delay': labels.realDelay,
+      'services':
+          tr(context, 'Test apps & websites', 'آزمایش برنامه‌ها و وب‌سایت‌ها'),
       'download': labels.downloadSpeed,
       'edit': tr(context, 'Edit server', 'ویرایش سرور'),
       'duplicate': tr(context, 'Duplicate', 'تکثیر'),
@@ -520,6 +516,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               await store.selectServer(row.id);
             case 'delay':
               await store.testServers([row.id]);
+            case 'services':
+              await showServiceTests(context, store, [row.id]);
             case 'download':
               await store.testDownload([row.id]);
             case 'edit':
@@ -551,6 +549,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       count: ids.length,
       onDelay: () => store.testServers(ids),
       onDownload: () => store.testDownload(ids),
+      onServices: () => showServiceTests(context, store, ids),
       onStop: ids.any(store.testingServers.contains) ? store.cancelTests : null,
     );
   }
@@ -1619,10 +1618,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                       if (store.testingServers.contains(s.id))
                         Text(
-                            store.testingDownload
-                                ? tr(context, 'Downloading…', 'در حال دانلود…')
-                                : tr(
-                                    context, 'Testing delay…', 'آزمایش تأخیر…'),
+                            store.testingServices
+                                ? tr(context, 'Testing services…',
+                                    'در حال آزمایش سرویس‌ها…')
+                                : store.testingDownload
+                                    ? tr(context, 'Downloading…',
+                                        'در حال دانلود…')
+                                    : tr(context, 'Testing delay…',
+                                        'آزمایش تأخیر…'),
                             style: AppText.monoSm(scheme.primary))
                       else if (s.downloadLabel.isNotEmpty)
                         Text(s.downloadLabel,
@@ -1978,84 +1981,6 @@ class _ImportDialog extends StatelessWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// Minimal QR scanner page for the Add popover (mobile_scanner):
-/// pops with the first decoded value, or null on close/camera error.
-class _QrScannerPage extends StatefulWidget {
-  const _QrScannerPage();
-
-  @override
-  State<_QrScannerPage> createState() => _QrScannerPageState();
-}
-
-class _QrScannerPageState extends State<_QrScannerPage> {
-  bool _handled = false;
-  final scanner = MobileScannerController();
-  @override
-  void dispose() {
-    scanner.dispose();
-    super.dispose();
-  }
-
-  Future<void> gallery() async {
-    try {
-      final path = (await FilePicker.platform.pickFiles(type: FileType.image))
-          ?.files
-          .single
-          .path;
-      if (path == null || !mounted || _handled) return;
-      final result = await scanner.analyzeImage(path);
-      final code = result?.barcodes
-          .map((b) => b.rawValue)
-          .whereType<String>()
-          .where((v) => v.isNotEmpty)
-          .firstOrNull;
-      if (!mounted || _handled) return;
-      if (code != null) {
-        _handled = true;
-        Navigator.pop(context, code);
-        return;
-      }
-    } catch (_) {}
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(tr(context, 'Could not read a QR code from this image.',
-              'خواندن کد QR از تصویر ممکن نشد.'))));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        title: Text(tr(context, 'Scan QR code', 'اسکن کد QR')),
-        actions: [
-          IconButton(
-              tooltip: tr(context, 'Choose image', 'انتخاب تصویر'),
-              onPressed: gallery,
-              icon: const Icon(Icons.photo_library_outlined))
-        ],
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-      ),
-      body: MobileScanner(
-        controller: scanner,
-        onDetect: (capture) {
-          if (_handled) return;
-          final code = capture.barcodes
-              .map((b) => b.rawValue)
-              .whereType<String>()
-              .where((v) => v.isNotEmpty)
-              .firstOrNull;
-          if (code == null) return;
-          _handled = true;
-          Navigator.of(context).pop(code);
-        },
       ),
     );
   }

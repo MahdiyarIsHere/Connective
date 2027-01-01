@@ -31,8 +31,8 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | `connection.disconnect` | — | State. Also releases a desktop kill switch retained after a failed recovery. |
 | `servers.list` | — | `[Server]` |
 | `servers.select` | `{serverId}` | manual selection |
-| `servers.test` | `{serverIds[], mode?, runId?, cellular?}` | Async. `delay` (default) or `download`. Empty list selects all. `cellular: true` applies cellular test overrides. A new request cancels the previous batch. |
-| `servers.cancelTest` | — | Stops the batch and keeps completed measurements. |
+| `servers.test` | `{serverIds[], mode?, runId?, cellular?, checks?}` | Async. `delay` (default), `download` or `services`. Empty server list selects all. `cellular: true` applies cellular test overrides. A new batch cancels the previous one. Use a unique `runId` per start. |
+| `servers.cancelTest` | `{runId?}` | Stops the matching batch and keeps completed measurements. An empty or omitted ID stops the current batch. |
 | `servers.add` | `{link}` or `{server}` | Server |
 | `servers.import` | `{text}` (manual share links, one per line, up to 4 MiB and 10,000 entries) | `{added,duplicates,invalid}`; saves valid links once and leaves selection unchanged. Deduplication respects `keepDuplicates` and excludes subscription records. |
 | `servers.update` | `{server}` | Server (test results preserved for unchanged outbound settings) |
@@ -48,12 +48,13 @@ Frame: `{"v":"1","id":"<req id>","type":"<method|event>","payload":{...},"error"
 | `settings.get` | — | Settings |
 | `settings.update` | Settings | Settings |
 | `backup.snapshot` | — | `{servers, subscriptions, selectedServer, settings}`. Sensitive records for local Undo or client-side encrypted export. |
-| `backup.restore` | Snapshot fields plus `{platform?, replace?, recordsOnly?}` | `true` after offline validation and journaled writes. Merge by default. `recordsOnly` is for Undo and cannot be combined with replacement. |
+| `backup.restore` | Snapshot fields plus `{platform?, replace?, recordsOnly?, linkImport?}` | `true` after offline validation and journaled writes. Merge by default. `recordsOnly` (Undo), `replace` and `linkImport` are mutually exclusive. Link merges servers and subscriptions while keeping local settings, selection and measurements. |
 | `keyring.enable` | — | Linux only. Encrypt server and subscription records using a separate key in Secret Service. |
 | `logs.get` | `{n?, level?}` — `n` defaults to 200, `n=0` returns none, negative values are rejected and values above 2000 are clamped; `level` is `debug`/`info`/`warn`/`error` or `0..3` | `[Entry]` |
 | `logs.clear` | — | ok |
 | `stats.get` | — | `{connected, upRate, downRate, upTotal, downTotal, durationMs}` — rates in bytes/s, totals are session traffic; disconnected returns the full shape with `connected:false` and every numeric field zero |
 | `apps.list` | — | `[App]` — distinct running programs (`{id, name, count}`, most instances first) for the split-tunnel picker |
+| `apps.hosts` | `{app}` | Up to 32 distinct live port-443 hostnames attributed to this executable or Android package on the active TUN. Can be empty. No paths or history. |
 | `ui.get` / `ui.update` | — / `{state}` | UI state (collapse maps etc.) |
 | `update.check` | — | snapshot; check runs async, result via `event.update` |
 | `update.status` | — | `{state, info?, progress, error?, channel, currentVersion, lastCheckUnix}` |
@@ -77,6 +78,19 @@ uses per-action UAC.
 `direct example.com` suffixes. App exclusions and DNS interception take
 precedence. The first match wins before Iran Direct and the default route.
 App-only routing rejects domain rules. The kill switch rejects direct rules.
+`settings.perAppServers` enables up to 32 `appRoutes` entries of the form
+`{app, serverId}`. Use desktop executable IDs or exact Android package names.
+Assignments require TUN, an inactive kill switch and split mode off or bypass.
+Bypassed apps cannot be assigned. Existing DNS, LAN and domain policies take
+priority. A missing assigned server blocks the next connection until repaired
+or disabled. Unidentified traffic retains the default route.
+
+`services` requires 1–8 `checks` of the form `{url, marker?}`. Each server
+requests the specified HTTP(S) pages without following redirects. A `matched`
+result requires verified HTTPS, HTTP 200 and the expected text within the
+first 128 KiB. A generic reply does not verify app functionality. Checks leave
+the active connection, selection and ordinary server health unchanged.
+
 Desktop `logRetention` supports `session` (memory only), `small` (128 KiB),
 and the default 1 MiB history.
 
@@ -96,7 +110,9 @@ back to a direct request.
 | `event.stats` | traffic tick (1 Hz while connected) |
 | `event.log` | single log Entry (viewer tail) |
 | `event.health` | `{serverId, latencyMs, health, downloadBps, runId}` — `downloadBps` is bytes per second, 0 for untested and -1 for failed. |
-| `event.testsDone` | `{runId}` — sent after the final server snapshot on completion or cancellation. |
+| `event.service` | `{runId, serverId, checks: [{state, status?, ms}]}` in request order. Omits URLs, markers and response bodies. |
+| `event.testSnapshot` | `{runId, servers}` — final list when a delay or download batch changed health. Ignore snapshots from superseded runs. |
+| `event.testsDone` | `{runId}` — completion or cancellation of the current batch. Superseded batches may omit this event. |
 | `event.update` | update `Status` snapshot — every state/progress edge |
 
 ## Types

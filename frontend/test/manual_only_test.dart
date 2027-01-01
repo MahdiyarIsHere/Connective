@@ -107,6 +107,19 @@ void main() {
     expect(client.calls.last.$2?['serverId'], 's2');
   });
 
+  test('only enabled per-app routing changes require a rebuild', () {
+    transition(ConnectionStates.connected);
+    store.settings = store.settings.copyWith(appRoutes: {'browser': 's1'});
+    expect(store.routingPendingReconnect, isFalse);
+    store.settings = store.settings.copyWith(perAppServers: true);
+    expect(store.routingPendingReconnect, isTrue);
+    transition(ConnectionStates.connecting);
+    transition(ConnectionStates.connected);
+    expect(store.routingPendingReconnect, isFalse);
+    store.settings = store.settings.copyWith(appRoutes: {'browser': 's2'});
+    expect(store.routingPendingReconnect, isTrue);
+  });
+
   test("selectServer('auto') is refused without a backend call", () async {
     expect(await store.selectServer('auto'), isFalse);
     expect(client.named('servers.select'), isEmpty);

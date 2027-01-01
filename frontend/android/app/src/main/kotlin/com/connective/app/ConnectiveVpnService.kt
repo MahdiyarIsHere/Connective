@@ -346,6 +346,9 @@ class ConnectiveVpnService :
     /** Hands config JSON to libbox. Throws on any failure — the engine
      * turns it into an error state, never fake "Connected". */
     fun startCore(configJSON: String) {
+        if (Build.VERSION.SDK_INT < 29 && configJSON.contains("\"package_name\"")) {
+            throw IllegalStateException("Per-app servers require Android 10 or newer")
+        }
         val server = commandServer
             ?: throw IllegalStateException("libbox command server not initialized")
         DebugLog.i("Kotlin", "startCore begin configBytes=${configJSON.length} summary=[${configSummary(configJSON)}]")
@@ -822,10 +825,18 @@ class ConnectiveVpnService :
         destinationAddress: String?,
         destinationPort: Int,
     ): ConnectionOwner {
-        // Only needed for process-aware route rules, which the Android
-        // config never generates. API 29+ could answer via
-        // getConnectionOwnerUid; fail loudly instead of guessing.
-        throw UnsupportedOperationException("connection owner lookup unsupported (no process rules on Android)")
+        if (Build.VERSION.SDK_INT < 29) throw UnsupportedOperationException("Requires Android 10")
+        val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
+            ipProtocol,
+            java.net.InetSocketAddress(requireNotNull(sourceAddress), sourcePort),
+            java.net.InetSocketAddress(requireNotNull(destinationAddress), destinationPort),
+        )
+        check(uid >= 0) { "Connection owner unavailable" }
+        val packages = packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+        return ConnectionOwner().apply {
+            userId = uid
+            setAndroidPackageNames(BoxStringArray(packages))
+        }
     }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {

@@ -127,19 +127,21 @@ func parseTrojan(link string) (*Server, error) {
 
 // vmessJSON mirrors the JSON payload inside a vmess:// link.
 type vmessJSON struct {
-	V    string `json:"v"`
-	PS   string `json:"ps"`
-	Add  string `json:"add"`
-	Port any    `json:"port"`
-	ID   string `json:"id"`
-	Aid  any    `json:"aid"`
-	Net  string `json:"net"`
-	Type string `json:"type"`
-	Host string `json:"host"`
-	Path string `json:"path"`
-	TLS  string `json:"tls"`
-	SNI  string `json:"sni"`
-	FP   string `json:"fp"`
+	V           string `json:"v"`
+	PS          string `json:"ps"`
+	Add         string `json:"add"`
+	Port        any    `json:"port"`
+	ID          string `json:"id"`
+	Aid         any    `json:"aid"`
+	Net         string `json:"net"`
+	Type        string `json:"type"`
+	Host        string `json:"host"`
+	Path        string `json:"path"`
+	TLS         string `json:"tls"`
+	SNI         string `json:"sni"`
+	FP          string `json:"fp"`
+	ServiceName string `json:"serviceName"`
+	ALPN        string `json:"alpn"`
 }
 
 func parseVMess(link string) (*Server, error) {
@@ -165,6 +167,10 @@ func parseVMess(link string) (*Server, error) {
 	s.UUID = v.ID
 	s.Transport = Transport(v.Net)
 	s.Path = v.Path
+	s.ALPN = v.ALPN
+	if s.Transport == TransportGRPC {
+		s.ServiceName = firstNonEmpty(v.ServiceName, v.Path)
+	}
 	s.Host = v.Host
 	s.SNI = v.SNI
 	s.Fingerprint = v.FP

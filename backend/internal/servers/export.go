@@ -76,6 +76,15 @@ func exportTrojan(s *Server) string {
 	if s.Host != "" {
 		q.Set("host", s.Host)
 	}
+	if s.ServiceName != "" {
+		q.Set("serviceName", s.ServiceName)
+	}
+	if s.ALPN != "" {
+		q.Set("alpn", s.ALPN)
+	}
+	if s.Fingerprint != "" {
+		q.Set("fp", s.Fingerprint)
+	}
 	u.RawQuery = q.Encode()
 	u.Fragment = s.DisplayName()
 	return u.String()
@@ -83,18 +92,20 @@ func exportTrojan(s *Server) string {
 
 func exportVMess(s *Server) (string, error) {
 	payload := map[string]string{
-		"v":    "2",
-		"ps":   s.DisplayName(),
-		"add":  s.Address,
-		"port": strconv.Itoa(s.Port),
-		"id":   s.UUID,
-		"aid":  "0",
-		"net":  string(s.Transport),
-		"type": "none",
-		"host": s.Host,
-		"path": s.Path,
-		"sni":  s.SNI,
-		"fp":   s.Fingerprint,
+		"v":           "2",
+		"ps":          s.DisplayName(),
+		"add":         s.Address,
+		"port":        strconv.Itoa(s.Port),
+		"id":          s.UUID,
+		"aid":         "0",
+		"net":         string(s.Transport),
+		"type":        "none",
+		"host":        s.Host,
+		"path":        s.Path,
+		"serviceName": s.ServiceName,
+		"alpn":        s.ALPN,
+		"sni":         s.SNI,
+		"fp":          s.Fingerprint,
 	}
 	if s.Security == SecurityTLS {
 		payload["tls"] = "tls"

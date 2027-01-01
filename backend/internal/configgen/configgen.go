@@ -38,6 +38,7 @@ const (
 
 // Options tunes generation.
 type Options struct {
+	AppRoutes  []AppRoute
 	Network    settings.Advanced
 	MixedPort  int  // localhost SOCKS5+HTTP inbound; 0 disables
 	AllowLan   bool // bind the mixed inbound on 0.0.0.0 instead of 127.0.0.1
@@ -114,7 +115,7 @@ func validateDNSMode(mode string) error {
 	}
 }
 
-// Generate renders a complete sing-box config for one active server.
+// Generate renders the selected server and optional per-app outbounds.
 func Generate(s *servers.Server, opts Options) ([]byte, error) {
 	if err := validateSplitMode(opts.SplitMode, len(cleanSplitApps(opts.SplitApps))); err != nil {
 		return nil, err
@@ -129,15 +130,20 @@ func Generate(s *servers.Server, opts Options) ([]byte, error) {
 	cfg := baseConfig(opts)
 	cfg["outbounds"] = append([]any{outbound}, systemOutbounds()...)
 	cfg["route"] = routeConfig(opts.Mode, "proxy", opts.SplitMode, opts.SplitApps, opts.RuleSetDir, opts.DNSMode, opts.DomainRules...)
+	if opts.TunEnabled {
+		cfg["route"].(map[string]any)["find_process"] = true
+	}
+	if err := addAppRoutes(cfg, s, opts.AppRoutes, nil); err != nil {
+		return nil, err
+	}
 	if err := applyNetwork(cfg, opts.Network, opts.DNSMode); err != nil {
 		return nil, err
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// ProxyTag is the single outbound tag of the one manually chosen
-// server. There is deliberately no urltest/selector group: the core
-// renders exactly the server the user picked and never re-picks.
+// ProxyTag is the default server the user picked. App overrides have
+// separate static tags; there is no urltest/selector group.
 const ProxyTag = "proxy"
 
 func systemOutbounds() []any {

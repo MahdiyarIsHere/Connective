@@ -1,9 +1,31 @@
 package servers
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 )
+
+func TestMigratedGRPCRoundTrip(t *testing.T) {
+	for _, link := range []string{
+		"vmess://" + base64.RawStdEncoding.EncodeToString([]byte(`{"add":"example.org","port":443,"id":"11111111-2222-4333-8444-555555555555","net":"grpc","path":"news","tls":"tls","alpn":"h2,http/1.1","fp":"chrome"}`)),
+		"trojan://pw@example.org:443?type=grpc&serviceName=news&alpn=h2%2Chttp%2F1.1&fp=chrome",
+	} {
+		for range 2 {
+			s, err := ParseShareLink(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Transport != TransportGRPC || s.Security != SecurityTLS || s.ServiceName != "news" || s.ALPN != "h2,http/1.1" || s.Fingerprint != "chrome" {
+				t.Fatalf("lost %s transport fields", s.Protocol)
+			}
+			link, err = ExportShareLink(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
 
 func TestParseVLESS(t *testing.T) {
 	link := "vless://11111111-2222-4333-8444-555555555555@example.com:443" +

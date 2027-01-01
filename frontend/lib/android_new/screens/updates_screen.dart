@@ -45,7 +45,7 @@ class UpdatesScreen extends StatefulWidget {
 class _UpdatesScreenState extends State<UpdatesScreen> {
   AndroidUpdateService get svc => widget.updateService;
 
-  String _currentVersion = '6.2.0';
+  String _currentVersion = '6.2.1';
   String _libboxVersion = '1.14.9';
   String _singboxVersion = '1.14.9';
   String _flushLabel = 'Flush DNS';

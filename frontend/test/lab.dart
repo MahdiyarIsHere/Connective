@@ -60,8 +60,7 @@ class Lab {
   bool get hostTunPolluted {
     try {
       if (Platform.isWindows) {
-        final r =
-            Process.runSync('netsh', ['interface', 'show', 'interface']);
+        final r = Process.runSync('netsh', ['interface', 'show', 'interface']);
         return (r.stdout as String).toLowerCase().contains('connective0');
       }
       // Directory, not File: /sys/class/net/<if> is a symlink to a
@@ -104,15 +103,14 @@ class Lab {
     if (hasDaemon && hasSingBox) return;
     await Directory(labBin).create(recursive: true);
     if (!hasDaemon) {
-      final backend =
-          Directory('${Directory.current.path}/../backend');
+      final backend = Directory('${Directory.current.path}/../backend');
       if (!backend.existsSync()) {
         throw StateError(
             'lab: connectived missing and no backend checkout at ${backend.path} — '
             'stage lab binaries (see .github/workflows/ci.yml) or run from the repo');
       }
-      final r = await Process.run(
-          'go', ['build', '-tags', 'with_utls', '-o', daemonBin, './cmd/connectived'],
+      final r = await Process.run('go',
+          ['build', '-tags', 'with_utls', '-o', daemonBin, './cmd/connectived'],
           workingDirectory: backend.path);
       if (r.exitCode != 0) {
         throw StateError('lab: go build connectived failed: ${r.stderr}');
@@ -120,7 +118,8 @@ class Lab {
     }
     if (!hasSingBox) {
       final isWin = Platform.isWindows;
-      final dirName = 'sing-box-$_sbVersion-${isWin ? 'windows' : 'linux'}-amd64';
+      final dirName =
+          'sing-box-$_sbVersion-${isWin ? 'windows' : 'linux'}-amd64';
       final archive = isWin ? '$dirName.zip' : '$dirName.tar.gz';
       final url =
           'https://github.com/SagerNet/sing-box/releases/download/v$_sbVersion/$archive';
@@ -132,8 +131,8 @@ class Lab {
         if (resp.statusCode != 200) {
           throw StateError('lab: sing-box download HTTP ${resp.statusCode}');
         }
-        final bytes = await resp.fold<List<int>>(
-            <int>[], (acc, chunk) => acc..addAll(chunk));
+        final bytes = await resp
+            .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk));
         final digest = crypto.sha256.convert(bytes).toString();
         final want = isWin ? _sbWindowsSha : _sbLinuxSha;
         if (digest != want) {
@@ -146,10 +145,20 @@ class Lab {
       final dest = Directory(labBin);
       await dest.create(recursive: true);
       final r = isWin
-          ? await Process.run('tar',
-              ['-xf', archiveFile.path, '-C', dest.path, '--strip-components=1'])
-          : await Process.run(
-              'tar', ['-xzf', archiveFile.path, '-C', dest.path, '--strip-components=1']);
+          ? await Process.run('tar', [
+              '-xf',
+              archiveFile.path,
+              '-C',
+              dest.path,
+              '--strip-components=1'
+            ])
+          : await Process.run('tar', [
+              '-xzf',
+              archiveFile.path,
+              '-C',
+              dest.path,
+              '--strip-components=1'
+            ]);
       if (r.exitCode != 0) {
         throw StateError('lab: sing-box extract failed: ${r.stderr}');
       }
@@ -171,8 +180,7 @@ class Lab {
         final file = File(path);
         if (!file.existsSync()) continue;
         for (final line in file.readAsLinesSync()) {
-          final match =
-              RegExp(r'^nameserver\s+(\S+)').firstMatch(line.trim());
+          final match = RegExp(r'^nameserver\s+(\S+)').firstMatch(line.trim());
           final address = match?.group(1);
           if (address == null || address.startsWith('127.')) continue;
           if (!address.contains('.')) continue; // skip IPv6 for the harness
@@ -201,8 +209,7 @@ class Lab {
     clashPort = await _freePort();
     dir = await Directory.systemTemp.createTemp('conntest');
     final sub = File('${dir.path}/sub.txt');
-    const b64 =
-        'YWVzLTEyOC1nY206Y29ubmVjdGl2ZS1lMmUtdGVzdA==';
+    const b64 = 'YWVzLTEyOC1nY206Y29ubmVjdGl2ZS1lMmUtdGVzdA==';
     await sub.writeAsString(
         'ss://$b64@127.0.0.1:$ss1Port#T1\nss://$b64@127.0.0.1:$ss2Port#T2\n');
     final srv = await HttpServer.bind('127.0.0.1', subPort);
@@ -223,8 +230,7 @@ class Lab {
         await req.response.close();
         return;
       }
-      final count =
-          int.tryParse(req.uri.queryParameters['n'] ?? '0') ?? 0;
+      final count = int.tryParse(req.uri.queryParameters['n'] ?? '0') ?? 0;
       if (count > 0) {
         // Deterministic synthetic nodes for large-list tests.
         final buf = StringBuffer();
@@ -248,10 +254,7 @@ class Lab {
       final cfg = File('${dir.path}/ss$port.json');
       await cfg.writeAsString(json.encode({
         'log': {'level': 'warning'},
-        'dns': {
-          'servers': _labDnsServers(),
-          'final': 'local-dns'
-        },
+        'dns': {'servers': _labDnsServers(), 'final': 'local-dns'},
         'inbounds': [
           {
             'type': 'shadowsocks',
@@ -265,7 +268,20 @@ class Lab {
         'outbounds': [
           {'type': 'direct', 'tag': 'direct'}
         ],
-        'route': {'final': 'direct'}
+        // Only these loopback proxies know how to reach the .test fixture.
+        // A direct request (or accidental use of the OS resolver) must fail.
+        'route': {
+          'rules': [
+            {
+              'domain': ['service.connective.test'],
+              'action': 'route',
+              'outbound': 'direct',
+              'override_address': '127.0.0.1',
+              'override_port': subPort,
+            }
+          ],
+          'final': 'direct'
+        }
       }));
       final p = await Process.start(singBox, ['run', '-c', cfg.path]);
       procs.add(p);
@@ -288,8 +304,7 @@ class Lab {
     });
     // Daemon stderr -> file for post-mortem (flutter swallows child
     // stdio). Kept on failure via CONNECTIVE_KEEP_LAB=1.
-    _daemonLog =
-        File('${dir.path}/daemon-stderr.log').openWrite();
+    _daemonLog = File('${dir.path}/daemon-stderr.log').openWrite();
     daemon!.stderr.listen(_daemonLog!.add);
     sock = '$dataDir/connectived.sock';
     for (var i = 0; i < 50 && !await File(sock).exists(); i++) {

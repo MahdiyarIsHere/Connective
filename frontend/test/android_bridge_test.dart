@@ -125,11 +125,28 @@ void main() {
     final bridge = _ConsentBridge(false);
     await bridge.connect('android');
     calls.clear();
-    expect(
+    await expectLater(
       () => bridge.call('connection.connect', {'serverId': 's1'}),
       throwsException,
     );
     expect(calls.map((c) => c.method), isNot(contains('backend.call')));
+    await bridge.dispose();
+  });
+
+  test('late VPN approval cannot dispatch a cancelled connection', () async {
+    final bridge = _ConsentBridge(true);
+    await bridge.connect('android');
+    final first = bridge.call('connection.connect', {'serverId': 'old'});
+    await bridge.call('connection.disconnect');
+    await first;
+    await bridge.call('connection.connect', {'serverId': 'new'});
+    final sent = calls
+        .where((c) => c.method == 'backend.call')
+        .map((c) => c.arguments as Map)
+        .toList();
+    expect(sent.map((a) => a['method']),
+        ['connection.disconnect', 'connection.connect']);
+    expect(sent.last['payload']['serverId'], 'new');
     await bridge.dispose();
   });
 

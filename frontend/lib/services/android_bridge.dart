@@ -53,6 +53,12 @@ class AndroidBridge extends BackendClient {
   /// tap always failed (invisibly: the dashboard never surfaced
   /// store.lastError). Returns true when consent is (now) granted.
   Future<bool>? _consentInFlight;
+  Completer<void>? _pendingDial;
+
+  void _cancelPendingDial() {
+    _pendingDial?.complete();
+    _pendingDial = null;
+  }
 
   Future<bool> ensureVpnConsent() {
     // Single-flight: concurrent connects share one dialog/verdict.
@@ -105,8 +111,17 @@ class AndroidBridge extends BackendClient {
       );
     }
 
+    if (method == 'connection.disconnect') _cancelPendingDial();
     if (method == 'connection.connect') {
-      if (!await ensureVpnConsent() || !_attached) {
+      _cancelPendingDial();
+      final pending = _pendingDial = Completer<void>();
+      final granted = await Future.any([
+        ensureVpnConsent(),
+        pending.future.then((_) => false),
+      ]);
+      if (_pendingDial != pending) return {'state': 'disconnected'};
+      _pendingDial = null;
+      if (!granted || !_attached) {
         final err = Exception(
             'VPN permission was not granted. Tap Connect and allow the VPN prompt.');
         observe(err);
@@ -161,13 +176,12 @@ class AndroidBridge extends BackendClient {
 
   @override
   Future<void> close() async {
+    _cancelPendingDial();
     _attached = false;
   }
 
   @override
-  Future<void> dispose() async {
-    _attached = false;
-  }
+  Future<void> dispose() => close();
 
   // --- Android-only helpers (not part of the IPC vocabulary) ---
 
@@ -183,6 +197,9 @@ class AndroidBridge extends BackendClient {
   /// Launch the system VPN consent activity (no-op when granted).
   Future<void> requestVpnConsent() =>
       _methods.invokeMethod('vpn.requestConsent');
+
+  Future<Map<Object?, Object?>> installInfo() async =>
+      await _methods.invokeMapMethod<Object?, Object?>('android.install') ?? {};
 
   /// Installed launchable apps for the split-tunnel picker
   /// ([{packageName, label, icon}]). Only apps with

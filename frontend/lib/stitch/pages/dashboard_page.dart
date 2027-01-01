@@ -23,6 +23,7 @@ import '../../widgets/dial_feedback.dart';
 import '../../widgets/dismissible_notice.dart';
 import '../../widgets/flip_stat.dart';
 import '../../widgets/server_test_menu.dart';
+import '../../widgets/service_tests.dart';
 import '../widgets/traffic_chart.dart';
 
 class _Server {
@@ -290,6 +291,9 @@ class _DashboardPageState extends State<DashboardPage> {
       compact: compact,
       onDelay: () => s.onDelayTest?.call(ids),
       onDownload: () => s.onDownloadTest?.call(ids),
+      onServices: s is StitchLiveState
+          ? () => showServiceTests(context, (s as StitchLiveState).store, ids)
+          : null,
       onStop: !compact && ids.any(s.isTestingServer) ? s.onCancelTests : null,
     );
   }

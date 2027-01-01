@@ -22,6 +22,7 @@ import (
 const (
 	Delay    = "delay"
 	Download = "download"
+	Services = "services"
 	maxBytes = 10_000_000
 )
 
@@ -32,6 +33,7 @@ type Request struct {
 	ServerIDs []string `json:"serverIds"`
 	Mode      string   `json:"mode"`
 	RunID     string   `json:"runId"`
+	Checks    []Check  `json:"checks"`
 }
 
 type Result struct {
@@ -39,12 +41,13 @@ type Result struct {
 	Mode   string
 	Value  int64
 	Err    error
+	Checks []Observation
 }
 
 // Apply leaves the other measurement intact. A blocked local socket is
 // inconclusive and says nothing about the remote configuration.
 func (r Result) Apply(s *servers.Server) {
-	if errors.Is(r.Err, ErrUplink) || !s.SameOutbound(r.Server) {
+	if r.Mode == Services || errors.Is(r.Err, ErrUplink) || !s.SameOutbound(r.Server) {
 		return
 	}
 	value := r.Value
@@ -81,6 +84,15 @@ func ResetLegacy(list []*servers.Server) {
 type Runner struct {
 	cancel     context.CancelFunc
 	generation uint64
+	runID      string
+}
+
+// CancelRun scopes a user stop to the run they saw. An empty ID keeps the
+// legacy stop-all behavior. Callers hold the same lock used by Start.
+func (b *Runner) CancelRun(id string) {
+	if id == "" || id == b.runID {
+		b.Cancel()
+	}
 }
 
 func (b *Runner) Cancel() {
@@ -109,7 +121,11 @@ func (b *Runner) Start(mu *sync.Mutex, req Request, list *[]*servers.Server, st 
 	if req.Mode == "" {
 		req.Mode = Delay
 	}
-	if req.Mode != Delay && req.Mode != Download {
+	if req.Mode == Services {
+		if err := validateChecks(req.Checks); err != nil {
+			return err
+		}
+	} else if req.Mode != Delay && req.Mode != Download {
 		return fmt.Errorf("unknown test mode %q", req.Mode)
 	}
 	want := make(map[string]bool, len(req.ServerIDs))
@@ -128,15 +144,23 @@ func (b *Runner) Start(mu *sync.Mutex, req Request, list *[]*servers.Server, st 
 	gen := b.generation
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
+	b.runID = req.RunID
 	go func() {
 		defer cancel()
 		changed := false
-		for r := range run(ctx, targets, req.Mode, st, control) {
+		for r := range run(ctx, targets, req.Mode, st, control, req.Checks...) {
 			mu.Lock()
 			if ctx.Err() == nil && gen == b.generation {
 				for _, s := range *list {
 					if s.ID != r.Server.ID {
 						continue
+					}
+					if !s.SameOutbound(r.Server) {
+						break // edited or replaced while the test was in flight
+					}
+					if req.Mode == Services {
+						emit("event.service", map[string]any{"serverId": s.ID, "runId": req.RunID, "checks": r.Checks})
+						break
 					}
 					r.Apply(s)
 					changed = true
@@ -155,18 +179,22 @@ func (b *Runner) Start(mu *sync.Mutex, req Request, list *[]*servers.Server, st 
 			return
 		}
 		b.cancel = nil
-		// A final snapshot also repairs missed events on a busy mobile bridge.
-		snapshot := make([]servers.Server, len(*list))
-		for i, s := range *list {
-			snapshot[i] = *s
+		b.runID = ""
+		// Repair missed health events on a busy bridge, but never let a
+		// queued snapshot from an old test overwrite a newer run.
+		if changed {
+			snapshot := make([]servers.Server, len(*list))
+			for i, s := range *list {
+				snapshot[i] = *s
+			}
+			emit("event.testSnapshot", map[string]any{"runId": req.RunID, "servers": snapshot})
 		}
-		emit("event.servers", snapshot)
 		emit("event.testsDone", map[string]string{"runId": req.RunID})
 	}()
 	return nil
 }
 
-func run(ctx context.Context, list []*servers.Server, mode string, st settings.Settings, control Control) <-chan Result {
+func run(ctx context.Context, list []*servers.Server, mode string, st settings.Settings, control Control, checks ...Check) <-chan Result {
 	out := make(chan Result)
 	workers := min(max(st.TestConcurrency, 1), 50, len(list))
 	timeout := time.Duration(st.TestTimeoutMs) * time.Millisecond
@@ -192,12 +220,24 @@ func run(ctx context.Context, list []*servers.Server, mode string, st settings.S
 				if ctx.Err() != nil {
 					return
 				}
-				value, err := measureLimited(ctx, s, mode, url, timeout, control, limit)
-				for retry := 0; retry < st.TestRetries && err != nil && ctx.Err() == nil && !errors.Is(err, ErrUplink); retry++ {
-					value, err = measureLimited(ctx, s, mode, url, timeout, control, limit)
+				result := Result{Server: s, Mode: mode}
+				if mode == Services {
+					for _, check := range checks {
+						if ctx.Err() != nil {
+							return
+						}
+						result.Checks = append(result.Checks, observe(ctx, s, check, timeout, control))
+					}
+				} else {
+					for attempt := 0; ; attempt++ {
+						result.Value, result.Err = measureLimited(ctx, s, mode, url, timeout, control, limit)
+						if attempt >= st.TestRetries || result.Err == nil || ctx.Err() != nil || errors.Is(result.Err, ErrUplink) {
+							break
+						}
+					}
 				}
 				select {
-				case out <- Result{s, mode, value, err}:
+				case out <- result:
 				case <-ctx.Done():
 					return
 				}
@@ -223,24 +263,32 @@ func measure(parent context.Context, s *servers.Server, mode, url string, timeou
 	return measureLimited(parent, s, mode, url, timeout, control, maxBytes)
 }
 
-func measureLimited(parent context.Context, s *servers.Server, mode, url string, timeout time.Duration, control Control, limit int64) (int64, error) {
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
+func proxyClient(ctx context.Context, s *servers.Server, control Control) (*http.Client, func(), error) {
 	proxy, err := newOutbound(ctx, s, control)
 	if err != nil {
-		return -1, err
+		return nil, nil, err
 	}
-	defer common.Close(proxy)
 	tr := &http.Transport{
-		DisableCompression: true,
+		MaxResponseHeaderBytes: 64 << 10,
+		DisableCompression:     true,
 		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
 			// net/http detaches its dial context from cancellation. Use the
 			// shared deadline for the entire probe, including TLS and DNS.
 			return proxy.DialContext(ctx, network, M.ParseSocksaddr(addr))
 		},
 	}
-	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return client, func() { tr.CloseIdleConnections(); common.Close(proxy) }, nil
+}
+
+func measureLimited(parent context.Context, s *servers.Server, mode, url string, timeout time.Duration, control Control, limit int64) (int64, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	client, closeProxy, err := proxyClient(ctx, s, control)
+	if err != nil {
+		return -1, err
+	}
+	defer closeProxy()
 	if mode == Download {
 		return download(ctx, client, url, limit)
 	}

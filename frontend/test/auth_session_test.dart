@@ -111,13 +111,22 @@ void main() {
     }
   }, skip: !Platform.isLinux);
 
-  test('concurrent row and dial taps send one selection and one connect',
+  test('a stop during selection drops the pending switch and connect',
       () async {
     await Future.wait([
       store.connectToServer('first'),
       store.connectToServer('second'),
       store.toggleConnection()
     ]);
+    expect(store.selectedServerId, 'first');
+    expect(client.methods, ['servers.select']);
+    expect(store.connectionActionPending, isFalse);
+  });
+
+  test('repeated identical row taps send one selection and one connect',
+      () async {
+    await Future.wait(
+        List.generate(100, (_) => store.connectToServer('first')));
     expect(store.selectedServerId, 'first');
     expect(client.methods, ['servers.select', 'connection.connect']);
   });

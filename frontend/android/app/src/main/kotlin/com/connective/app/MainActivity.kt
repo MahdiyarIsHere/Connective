@@ -284,6 +284,13 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         }
                     }
+                    "android.install" -> {
+                        val info = packageManager.getPackageInfo(packageName, 0)
+                        val hasData = listOf("settings", "servers", "subscriptions", "selection", "ui_state").any {
+                            java.io.File(filesDir, "connective/$it.json").exists()
+                        }
+                        result.success(mapOf("fresh" to (info.firstInstallTime == info.lastUpdateTime && !hasData), "sdk" to Build.VERSION.SDK_INT))
+                    }
                     "android.apps" -> {
                         // Icon rasterization for ~100 apps belongs off
                         // the platform (main) thread.

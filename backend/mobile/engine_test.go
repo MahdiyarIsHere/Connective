@@ -147,6 +147,63 @@ func startVerifying(t *testing.T) (*Engine, *fakeController, <-chan error) {
 	return e, c, done
 }
 
+func TestPerAppSettingsReopen(t *testing.T) {
+	dir := t.TempDir()
+	e, err := Open(dir, &fakeController{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := addServer(t, e, "trojan://pw@server.example:443")
+	if _, err := e.Handle("settings.update", `{"perAppServers":true,"appRoutes":[{"app":"org.example.MyApp","serverId":`+quote(id)+`}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Handle("settings.update", `{"appRoutes":[{"app":"org.example.Other","serverId":"missing"}]}`); err == nil {
+		t.Fatal("accepted missing server")
+	}
+	if _, err := e.Handle("settings.update", `{"autoConnect":true}`); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir, &fakeController{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := reopened.settings
+	if !st.PerAppServers || !st.AutoConnect || len(st.AppRoutes) != 1 || st.AppRoutes[0].App != "org.example.MyApp" || st.AppRoutes[0].ServerID != id {
+		t.Fatal("lost package or assignment on restart")
+	}
+}
+
+func TestSwitchAfterInterruptedVerification(t *testing.T) {
+	e, c, done := startVerifying(t)
+	other := addServer(t, e, "trojan://pw@127.0.0.1:444#other")
+	if _, err := e.Handle("servers.select", `{"serverId":`+quote(other)+`}`); err != nil {
+		t.Fatal(err)
+	}
+	if e.machine.ServerID() == other || e.sel.ServerID != other {
+		t.Fatal("selection moved the in-flight session")
+	}
+	if _, err := e.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(<-done, context.Canceled) {
+		t.Fatal("old verification was not canceled")
+	}
+	if _, err := e.Connect(""); err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []struct {
+			Port int `json:"server_port"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(c.lastCfg), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if e.State() != "connected" || e.machine.ServerID() != other || c.starts != 2 || len(cfg.Outbounds) == 0 || cfg.Outbounds[0].Port != 444 {
+		t.Fatalf("wrong core after switch: state=%s starts=%d", e.State(), c.starts)
+	}
+}
+
 func TestCancelPendingInterruptsVerification(t *testing.T) {
 	e, _, done := startVerifying(t)
 	if _, err := e.Handle("connection.cancelPending", "{}"); err != nil {

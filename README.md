@@ -5,7 +5,7 @@ servers from your provider, compare their speeds and choose which apps and
 domains use the VPN. If the connection drops, automatic reconnection retries
 the server you selected.
 
-This guide covers [Connective 6.2.0](docs/RELEASE_NOTES_v6.2.0.md) on `main`.
+This guide covers [Connective 6.2.1](docs/RELEASE_NOTES_v6.2.1.md) on `main`.
 
 ## Download and install
 
@@ -22,6 +22,10 @@ For desktop updates, open **Settings → Updates**. On Android, use the same APK
 variant each time you update.
 
 ## Connect for the first time
+
+On a fresh install, choose **In another VPN app** to find profiles, **Connective Link** to receive them from another device, or **Start fresh**. Android keeps other apps’ files private, so export profiles or copy share links from your old app first. You can also import later in **Settings → Link devices & import**.
+
+To use Connective Link, join the same Wi-Fi on both devices. On the sending device, open **Settings → Link devices & import → Connective Link → Send**. Scan the QR code on Android or enter the one-time code on the receiving device. Approve the transfer on the sender, then review and merge the profiles on the receiver.
 
 Open **Servers** on the dashboard. Choose a tab based on what your provider
 sent you. Switching tabs keeps your current server and connection.
@@ -67,11 +71,15 @@ Search **Settings** in English or Persian, or browse by section. Use
 | Section | What you can change |
 | --- | --- |
 | Connection | Set retry intervals and limits, health checks, timeouts and disconnect notifications. |
+| Link devices & import | Transfer servers and subscriptions or import from another VPN app. |
+| Per-app servers | Enable TUN and assign a server to each chosen app. Reconnect to apply. Android app identification requires Android 10 or later. |
 | Server testing | Choose test URLs, download sizes, concurrent tests and separate cellular limits. Retest failed servers or test after a subscription refresh. |
 | DNS & networking | Set local and remote DNS, use DoH or DoT, prefer IPv4 or IPv6, and adjust the TUN stack, MTU and LAN access. |
 | Subscriptions | Schedule each feed, choose direct or VPN-only refresh, remove duplicates, and pin or reorder groups. |
 | Mobile (Android) | Set launch and reboot behavior, trusted Wi-Fi exceptions, the Quick Settings tile and widget server. Pause the VPN for 5, 15, 30 or 60 minutes. |
 | Advanced | Save configuration profiles, adjust logging and schedule encrypted backups. |
+
+**Test apps & websites:** Under **Server testing**, enter a public URL or choose an app to see live HTTPS hostnames while connected with TUN. A text match verifies the requested HTTPS page. Check sign-in, calls and playback in the app itself.
 
 **Trusted Wi-Fi:** Android needs precise location permission and Location
 services to read the network name. If the name is unavailable, Connective

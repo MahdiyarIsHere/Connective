@@ -111,11 +111,11 @@ func TestDownloadIndependentOfDelay(t *testing.T) {
 	if err != nil || value < 131072 || value > 5_000_000 {
 		t.Fatalf("download=%d err=%v", value, err)
 	}
-	Result{s, Download, value, nil}.Apply(s)
+	Result{Server: s, Mode: Download, Value: value}.Apply(s)
 	if s.DownloadBps != value || s.LatencyMs != 17 {
 		t.Fatal("download replaced delay")
 	}
-	Result{s, Download, -1, io.EOF}.Apply(s)
+	Result{Server: s, Mode: Download, Value: -1, Err: io.EOF}.Apply(s)
 	if s.DownloadBps != -1 || s.Health != servers.HealthHealthy {
 		t.Fatal("failed download changed health")
 	}

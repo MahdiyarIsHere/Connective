@@ -210,11 +210,13 @@ class StitchLiveState extends ConnectiveState {
       store.connectionState == ConnectionStates.reconnecting;
 
   @override
-  bool get toggling => ConnectionStates.isBusy(store.connectionState);
+  bool get toggling =>
+      store.connectionActionPending ||
+      ConnectionStates.isBusy(store.connectionState);
 
   @override
   RobotMode get robotMode {
-    if (ConnectionStates.isBusy(store.connectionState)) {
+    if (toggling) {
       return RobotMode.connecting;
     }
     return isConnected ? RobotMode.connected : RobotMode.disconnected;

@@ -12,6 +12,7 @@ class ServerTestMenu extends StatelessWidget {
     super.key,
     required this.onDelay,
     required this.onDownload,
+    this.onServices,
     required this.onStop,
     required this.color,
     this.count = 1,
@@ -21,6 +22,7 @@ class ServerTestMenu extends StatelessWidget {
 
   final VoidCallback onDelay;
   final VoidCallback onDownload;
+  final VoidCallback? onServices;
   final VoidCallback? onStop;
   final Color color;
   final int count;
@@ -38,17 +40,31 @@ class ServerTestMenu extends StatelessWidget {
         onPressed: onStop,
       );
     }
-    return PopupMenuButton<bool>(
+    return PopupMenuButton<String>(
       tooltip: labels.serverTests,
       enabled: count > 0,
       padding: EdgeInsets.zero,
       icon: Icon(compact ? Icons.more_vert : Icons.speed,
           color: color, size: compact ? 18 : 22),
-      onSelected: (download) => download ? onDownload() : onDelay(),
+      onSelected: (mode) => switch (mode) {
+        'services' => onServices?.call(),
+        'download' => onDownload(),
+        _ => onDelay()
+      },
       itemBuilder: (_) => [
-        PopupMenuItem(value: false, child: Text(labels.realDelay)),
+        if (onServices != null)
+          PopupMenuItem(
+              value: 'services',
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.travel_explore, color: color, size: 20),
+                const SizedBox(width: 10),
+                Flexible(
+                    child: Text(tr(context, 'Test apps & websites',
+                        'آزمایش برنامه‌ها و وب‌سایت‌ها')))
+              ])),
+        PopupMenuItem(value: 'delay', child: Text(labels.realDelay)),
         PopupMenuItem(
-          value: true,
+          value: 'download',
           height: 64,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

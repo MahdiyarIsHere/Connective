@@ -101,12 +101,25 @@ class Backup {
       {required bool replace, bool recordsOnly = false}) async {
     final sort = data['sort'] as String? ?? 'original';
     final accent = data['accent'] as String? ?? '';
-    await store.client.call('backup.restore',
-        {...data, 'replace': replace, 'recordsOnly': recordsOnly});
+    await store.client.call('backup.restore', {
+      ...data,
+      'replace': replace,
+      'recordsOnly': recordsOnly,
+      'linkImport': false
+    });
     if (!recordsOnly) {
       store.insights.set('accent', accent);
       store.setServerSort(sort);
     }
+    await store.refreshAll();
+  }
+
+  static Future<void> mergeLink(AppStore store, Document data) async {
+    await store.client.call('backup.restore', {
+      'linkImport': true,
+      'servers': data['servers'],
+      'subscriptions': data['subscriptions'],
+    });
     await store.refreshAll();
   }
 }

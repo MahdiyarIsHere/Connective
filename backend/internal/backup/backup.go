@@ -7,6 +7,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"time"
 
 	"connective/backend/internal/apps"
 	"connective/backend/internal/persistence"
@@ -35,13 +36,17 @@ func Restore(store *persistence.Store, old Records, raw []byte, mobile bool) (Re
 		Platform    string `json:"platform"`
 		Replace     bool   `json:"replace"`
 		RecordsOnly bool   `json:"recordsOnly"`
+		// Link imports use normal identity matching, while retaining this
+		// device's settings, selection and measurements. RecordsOnly is
+		// reserved for undo, which must preserve exact local record IDs.
+		LinkImport bool `json:"linkImport"`
 	}
 	invalid := errors.New("invalid backup records")
-	if json.Unmarshal(raw, &req) != nil || req.Servers == nil || req.Subs == nil || req.Replace && req.RecordsOnly {
+	if json.Unmarshal(raw, &req) != nil || req.Servers == nil || req.Subs == nil || req.Replace && req.RecordsOnly || req.LinkImport && (req.Replace || req.RecordsOnly) {
 		return old, invalid
 	}
 	next := Records{Settings: old.Settings, Servers: []*servers.Server{}, Subs: []*subscriptions.Subscription{}}
-	if !req.RecordsOnly {
+	if !req.RecordsOnly && !req.LinkImport {
 		st, in := &next.Settings, req.Settings
 		st.Theme, st.MTU, st.DomainRules = in.Theme, in.MTU, in.DomainRules
 		st.RoutingMode, st.DNSMode = in.RoutingMode, in.DNSMode
@@ -143,6 +148,10 @@ func Restore(store *persistence.Store, old Records, raw []byte, mobile bool) (Re
 		}
 		s.SubscriptionID = sid
 		s.Normalize()
+		if req.LinkImport {
+			s.LatencyMs, s.RealDelay, s.DownloadBps, s.Health = -1, false, 0, servers.HealthUnknown
+			s.LastTest = time.Time{}
+		}
 		k := key(s)
 		if req.RecordsOnly {
 			if serverIDs[id] || !validID(id) {
@@ -163,7 +172,7 @@ func Restore(store *persistence.Store, old Records, raw []byte, mobile bool) (Re
 		}
 		next.Servers = append(next.Servers, s)
 	}
-	if next.Selected == "" {
+	if next.Selected == "" && !req.LinkImport {
 		next.Selected = ids[req.Selected]
 	}
 	if err := store.Restore(next.Servers, next.Subs, map[string]string{"serverId": next.Selected}, next.Settings); err != nil {

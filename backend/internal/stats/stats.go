@@ -5,11 +5,15 @@
 package stats
 
 import (
+	"connective/backend/internal/apps"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -41,8 +45,49 @@ func New(port int, secret string) *Client {
 	return &Client{
 		BaseURL: fmt.Sprintf("http://127.0.0.1:%d", port),
 		Secret:  secret,
-		http:    &http.Client{Timeout: 5 * time.Second},
+		http:    &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+}
+
+var serviceHost = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]*$`)
+
+// AppHosts returns only live HTTPS origins attributed to the requested app.
+// The core's connection snapshot stays local. No URL paths or history.
+func (c *Client) AppHosts(ctx context.Context, app string, android bool) ([]string, error) {
+	raw, err := c.get(ctx, "/connections")
+	if err != nil {
+		return nil, err
+	}
+	var snapshot struct {
+		Connections []struct {
+			Metadata struct{ Host, ProcessPath, DestinationPort string }
+		}
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	hosts := []string{}
+	seen := map[string]bool{}
+	for _, conn := range snapshot.Connections {
+		m := conn.Metadata
+		name := m.ProcessPath
+		if i := strings.LastIndex(name, " ("); i >= 0 && strings.HasSuffix(name, ")") {
+			name = name[:i]
+		}
+		if !android {
+			name = apps.NormalizeAppID(name)
+		}
+		host := strings.TrimSuffix(strings.ToLower(m.Host), ".")
+		if app == "" || name != app || m.DestinationPort != "443" || seen[host] || len(host) > 253 || !serviceHost.MatchString(host) || net.ParseIP(host) != nil || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") {
+			continue
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+		if len(hosts) == 32 {
+			break
+		}
+	}
+	return hosts, nil
 }
 
 func (c *Client) get(ctx context.Context, path string) ([]byte, error) {

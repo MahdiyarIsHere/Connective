@@ -8,6 +8,9 @@ import '../state/app_store.dart';
 import 'common.dart' show DialogFields;
 import 'guide_label.dart';
 import 'server_order.dart';
+import 'app_picker.dart';
+import 'service_tests.dart';
+import 'setup.dart';
 
 part 'settings_actions.dart';
 
@@ -33,6 +36,7 @@ class _SettingsSectionsState extends State<SettingsSections> {
   bool get mobile => widget.mobile;
   final search = TextEditingController();
   final open = <String>{};
+  bool pickingApp = false;
   DateTime? pausedUntil;
   void updatePause(DateTime time) => setState(() => pausedUntil = time);
   String t(String en, String fa) => tr(context, en, fa);
@@ -128,7 +132,8 @@ class _SettingsSectionsState extends State<SettingsSections> {
         ),
         if (expanded) ...[
           ...entries,
-          if (query.isEmpty)
+          if (query.isEmpty &&
+              (fields.isNotEmpty || local.isNotEmpty || extraReset != null))
             Align(
                 alignment: AlignmentDirectional.centerEnd,
                 child: TextButton.icon(
@@ -278,7 +283,89 @@ class _SettingsSectionsState extends State<SettingsSections> {
             'جزئیات در حالت خصوصی پنهان می‌شود.'));
     finish();
 
+    start(t('Link devices & import', 'اتصال دستگاه‌ها و ورود اطلاعات'),
+        Icons.devices_rounded);
+    row(
+        'Connective Link',
+        t('Transfer servers and subscriptions over Wi-Fi.',
+            'انتقال سرورها و اشتراک‌ها با وای‌فای.'),
+        () => showLink(context, store),
+        tags: 'pair QR code');
+    row(
+        t('Import from another app', 'ورود از برنامه‌ای دیگر'),
+        t('Find profiles or open a saved export.',
+            'جستجوی نمایه‌ها یا باز کردن فایل خروجی.'),
+        () => showMigration(context, store),
+        tags: 'V2Ray Hiddify Happ V2Box Karing');
+    finish();
+
+    start(t('Per-app servers', 'سرور جداگانه برای هر برنامه'),
+        Icons.alt_route_rounded);
+    toggle('perAppServers',
+        t('Assign servers to apps', 'تعیین سرور برای برنامه‌ها'),
+        hint: t(
+            'Requires TUN. Other apps keep your selected server. Domain and bypass rules take priority.',
+            'نیاز به TUN دارد. بقیه برنامه‌ها از سرور انتخابی استفاده می‌کنند. قوانین دامنه و عبور مستقیم اولویت دارند.'));
+    keys.add('appRoutes');
+    if (store.settings.perAppServers || store.settings.appRoutes.isNotEmpty) {
+      final routes = store.settings.appRoutes;
+      final names = serverChoices(store);
+      Future<void> assign(String app, String? id) async {
+        await store.setAppServer(app, id);
+        if (store.lastError != null) message(store.lastError!);
+      }
+
+      Future<void> edit(String app) async {
+        final id = await pickItem(context, app, serverChoices(store));
+        if (id != null && mounted) await assign(app, id);
+      }
+
+      for (final e in routes.entries) {
+        row(
+            e.key,
+            [
+              if (!store.settings.perAppServers) t('Off', 'خاموش'),
+              names[e.value] ??
+                  t('Missing server • choose another',
+                      'سرور یافت نشد • سرور دیگری انتخاب کنید'),
+            ].join(' · '),
+            () => edit(e.key),
+            trailing: IconButton(
+                onPressed: () => assign(e.key, null),
+                icon: const Icon(Icons.close),
+                tooltip: t('Use default server', 'استفاده از سرور پیش‌فرض')));
+      }
+      if (store.settings.perAppServers && routes.length < 32) {
+        row(
+            t('Add app', 'افزودن برنامه'),
+            t('Reconnect to apply • unidentified traffic uses the default.',
+                'برای اعمال دوباره متصل شوید. ترافیک ناشناس از پیش‌فرض استفاده می‌کند.'),
+            () async {
+          if (names.isEmpty) {
+            message(t('Add a server first.', 'ابتدا سرور اضافه کنید.'));
+            return;
+          }
+          if (pickingApp) return;
+          pickingApp = true;
+          try {
+            final app = await pickApp(context, store);
+            if (mounted && app != null && store.settings.perAppServers) {
+              await edit(app);
+            }
+          } finally {
+            pickingApp = false;
+          }
+        }, trailing: Icon(Icons.add_circle_outline, color: colors.primary));
+      }
+    }
+    finish();
     start(t('Server testing', 'آزمایش سرورها'), Icons.speed);
+    row(
+        t('Test apps & websites', 'آزمایش برنامه‌ها و وب‌سایت‌ها'),
+        t('Compare all servers using real web requests.',
+            'مقایسه تمام سرورها با درخواست واقعی وب.'),
+        () => showServiceTests(
+            context, store, serverChoices(store).keys.toList()));
     text(
         'connectionTestUrl',
         t('Latency test URL', 'نشانی آزمایش تأخیر'),

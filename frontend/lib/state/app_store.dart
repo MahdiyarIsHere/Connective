@@ -421,7 +421,8 @@ class AppStore extends ChangeNotifier {
       _checkAlerts();
       if (insights.flag('autoTest') &&
           ['wifi', 'ethernet'].contains(network) &&
-          testingServers.isEmpty &&
+          _testRun == null &&
+          !connectionActionPending &&
           !quitInProgress) {
         final favorites =
             servers.where((s) => s.favorite).map((s) => s.id).toList();
@@ -552,7 +553,9 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  bool _reconnectingToApply = false;
+  int _stateRevision = 0;
+  int _selectionRevision = 0;
+  int _serversRevision = 0;
 
   /// Comparable projection of the routing-relevant settings fields.
   static List<Object?> _routingFingerprint(AppSettings s) => [
@@ -563,6 +566,8 @@ class AppStore extends ChangeNotifier {
         s.splitMode,
         s.splitApps.join('\n'),
         s.domainRules.join('\n'),
+        s.perAppServers,
+        if (s.perAppServers) jsonEncode(s.appRoutes),
         s.mtu,
         s.corePath,
         s.mixedPort,
@@ -651,6 +656,15 @@ class AppStore extends ChangeNotifier {
   final Set<String> expandedServers = {};
   final Set<String> testingServers = {};
   String? _testRun;
+  String? _sentTest;
+  static int _testSequence = 0;
+  Future<void>? _startingTest;
+  String? _serviceRun;
+  String? get serviceRun => _serviceRun;
+  String? _serviceStartError;
+  String? get serviceStartError => _serviceStartError;
+  bool get testingServices => _testRun != null && _testRun == _serviceRun;
+  final serviceResults = <String, List<Map<String, dynamic>>>{};
   bool testingDownload = false;
   final Map<String, bool> updatingSubs = {};
   String serverSearch = '';
@@ -1019,6 +1033,7 @@ class AppStore extends ChangeNotifier {
     switch (type) {
       case 'event.state':
         if (p is Map) {
+          _stateRevision++;
           final m = Map<String, dynamic>.from(p);
           final prev = connectionState;
           connectionState = m['to'] as String? ?? connectionState;
@@ -1067,8 +1082,16 @@ class AppStore extends ChangeNotifier {
               prev, connectionState, m['reason']?.toString() ?? '');
           notifyListeners();
         }
+      case 'event.testSnapshot':
+        if (p is Map &&
+            _testRun != null &&
+            p['runId'] == _testRun &&
+            !testingServices) {
+          applyEvent({'type': 'event.servers', 'payload': p['servers']});
+        }
       case 'event.servers':
         if (p is List) {
+          _serversRevision++;
           servers = [
             for (final e in p)
               Server.fromJson(Map<String, dynamic>.from(e as Map))
@@ -1088,11 +1111,27 @@ class AppStore extends ChangeNotifier {
           insights.traffic(activeServer, stats);
           notifyListeners();
         }
+      case 'event.service':
+        if (p is Map &&
+            testingServices &&
+            p['runId'] == _testRun &&
+            p['checks'] is List &&
+            testingServers.remove(p['serverId'])) {
+          serviceResults[p['serverId'] as String] = [
+            for (final row in (p['checks'] as List).whereType<Map>())
+              Map<String, dynamic>.from(row)
+          ];
+          notifyListeners();
+        }
       case 'event.health':
         if (p is Map) {
           final m = Map<String, dynamic>.from(p);
           // A cancelled or superseded run can still have queued bridge events.
-          if (m['runId'] != null && m['runId'] != _testRun) return;
+          if (m['runId'] != null &&
+              (m['runId'] != _testRun || testingServices)) {
+            return;
+          }
+          _serversRevision++;
           final id = m['serverId'] as String? ?? '';
           if (m.containsKey('latencyMs') || m.containsKey('downloadBps')) {
             final download = testingDownload && m['runId'] != null;
@@ -1113,7 +1152,9 @@ class AppStore extends ChangeNotifier {
           notifyListeners();
         }
       case 'event.testsDone':
-        if (p is Map && p['runId'] == _testRun) _finishTests();
+        if (_testRun != null && p is Map && p['runId'] == _testRun) {
+          _finishTests();
+        }
       case 'event.log':
         if (p is Map) {
           final e = LogEntry.fromJson(Map<String, dynamic>.from(p));
@@ -1176,7 +1217,7 @@ class AppStore extends ChangeNotifier {
       );
 
   Future<void> _guarded(Future<void> Function() fn,
-      {bool clearError = true}) async {
+      {bool clearError = true, bool connecting = false}) async {
     try {
       await fn();
       if (_disposed || quitInProgress) return;
@@ -1204,7 +1245,7 @@ class AppStore extends ChangeNotifier {
         _backendDied();
       }
       final message = friendlyError(e);
-      if (_connectCommand) _logConnectFailure(message);
+      if (connecting) _logConnectFailure(message);
       lastError = message;
       notifyListeners();
     }
@@ -1218,9 +1259,11 @@ class AppStore extends ChangeNotifier {
   /// If the transport is detached, one [reconnect] is attempted first so
   /// a dialog can recover from a transient drop rather than closing as
   /// though it had saved.
-  Future<String?> _guardedResult(Future<void> Function() fn) async {
+  Future<String?> _guardedResult(Future<void> Function() fn,
+      {bool Function()? current}) async {
     if (!client.isConnected) {
       await reconnect();
+      if (current != null && !current()) return null;
       if (!client.isConnected) {
         const msg = 'Lost connection to the backend. Retrying automatically…';
         lastError = msg;
@@ -1230,6 +1273,7 @@ class AppStore extends ChangeNotifier {
     }
     try {
       await fn();
+      if (current != null && !current()) return null;
       if (lastError != null) {
         lastError = null;
         notifyListeners();
@@ -1242,6 +1286,7 @@ class AppStore extends ChangeNotifier {
       }
       return null;
     } catch (e) {
+      if (current != null && !current()) return null;
       // Same policy as [_guarded]: only transport failures mean the
       // backend is gone; application errors prove it answered.
       if (_isTransportError(e)) {
@@ -1367,6 +1412,9 @@ class AppStore extends ChangeNotifier {
 
   Future<void> _refreshAllImpl() => _guarded(() async {
         final revision = _sudoRevision;
+        final stateRevision = _stateRevision;
+        final selectionRevision = _selectionRevision;
+        final savedSettings = settings;
         final rawState = await client.call('state.get');
         final state = rawState is Map
             ? Map<String, dynamic>.from(rawState)
@@ -1377,25 +1425,28 @@ class AppStore extends ChangeNotifier {
           sudoEnabled = state['sudoEnabled'] == true;
           sudoStored = state['sudoStored'] == true;
         }
-        connectionState = state['state'] as String? ?? connectionState;
-        _killSwitchActive = state['killSwitchActive'] == true;
-        // Stale active id: the daemon reports its last server even
-        // while disconnected; mirroring it kept a ghost "active"
-        // server (and toggle fallbacks connected to it) forever.
-        if (ConnectionStates.hasSession(connectionState)) {
-          final id = state['server'] as String? ?? activeServerId;
-          if (ConnectionStates.isConnected(connectionState) &&
-              (prevState != connectionState || activeServerId != id)) {
-            insights.rememberServer(id);
+        if (stateRevision == _stateRevision) {
+          connectionState = state['state'] as String? ?? connectionState;
+          _killSwitchActive = state['killSwitchActive'] == true;
+          // Stale active id: the daemon reports its last server even
+          // while disconnected; mirroring it kept a ghost "active"
+          // server (and toggle fallbacks connected to it) forever.
+          if (ConnectionStates.hasSession(connectionState)) {
+            final id = state['server'] as String? ?? activeServerId;
+            if (ConnectionStates.isConnected(connectionState) &&
+                (prevState != connectionState || activeServerId != id)) {
+              insights.rememberServer(id);
+            }
+            activeServerId = id;
+          } else if (!ConnectionStates.isBusy(connectionState)) {
+            activeServerId = '';
           }
-          activeServerId = id;
-        } else if (!ConnectionStates.isBusy(connectionState)) {
-          activeServerId = '';
         }
         // The daemon reports the manual selection separately from the
         // connected server. A legacy literal 'auto' (or a vanished
         // selection the daemon cleared) heals to "none selected".
-        if (state.containsKey('selectedServer')) {
+        if (selectionRevision == _selectionRevision &&
+            state.containsKey('selectedServer')) {
           selectedServerId = state['selectedServer'] as String? ?? '';
           if (selectedServerId == 'auto') selectedServerId = '';
         }
@@ -1403,13 +1454,14 @@ class AppStore extends ChangeNotifier {
         if (ft is List) {
           foreignTun = [for (final e in ft) e.toString()];
         }
-        if (state['settings'] is Map) {
+        if (identical(savedSettings, settings) && state['settings'] is Map) {
           settings = AppSettings.fromJson(
               Map<String, dynamic>.from(state['settings'] as Map));
         }
-        _trackAppliedRouting(prevState);
+        if (stateRevision == _stateRevision) _trackAppliedRouting(prevState);
+        final serversRevision = _serversRevision;
         final list = await client.call('servers.list');
-        if (list is List) {
+        if (serversRevision == _serversRevision && list is List) {
           servers = [
             for (final e in list)
               Server.fromJson(Map<String, dynamic>.from(e as Map))
@@ -1497,76 +1549,96 @@ class AppStore extends ChangeNotifier {
 
   // --- connection ---
 
-  /// Set while a connect command is in flight so a failure can be written
-  /// to the same log pipeline the Logs tab renders and the UI can return
-  /// to a clean Disconnected state instead of staying stuck mid-connect.
-  bool _connectCommand = false;
-  bool _toggleInFlight = false;
-  bool _cancelInFlight = false;
-  bool _selectingForConnect = false;
-  bool get connectionActionPending =>
-      _selectingForConnect ||
-      _toggleInFlight ||
-      _cancelInFlight ||
-      _reconnectingToApply;
+  // A burst of server taps has one destination, not a queue of tunnels.
+  // A null target is a stop, including during selection or a rebuild.
+  Completer<void>? _connectionWork;
+  String? _target;
+  bool _pinTarget = false, _dialing = false;
+  Future<String?>? _interrupt;
+  bool get connectionActionPending => _connectionWork != null;
 
-  Future<void> toggleConnection() async {
-    if (_selectingForConnect || _reconnectingToApply || _cancelInFlight) return;
-    // Single-flight: a second tap (or a server-row connect racing
-    // the robot) must not queue a duplicate connect whose busy
-    // error then flips the UI to disconnected mid-connect. A tap
-    // DURING an in-flight toggle is a cancel request instead: issue
-    // disconnect (the desktop daemon cancels the in-flight connect
-    // context; mobile queues it behind the connect call) rather
-    // than silently ignoring the user.
-    if (_toggleInFlight) {
-      if (!_connectCommand) return;
-      _cancelInFlight = true;
-      try {
-        await _guarded(() async {
-          await client.call('connection.disconnect');
-        });
-      } finally {
-        _cancelInFlight = false;
-        _scheduleTests();
-      }
-      return;
-    }
-    _toggleInFlight = true;
-    try {
-      await _toggleConnection();
-    } finally {
-      _toggleInFlight = false;
-      _scheduleTests();
-      if (sudoEnabled && !_sudoBusy) unawaited(_refreshSudoStatus());
-    }
+  Future<void> toggleConnection() {
+    final stop = connectionActionPending ||
+        ConnectionStates.isConnected(connectionState) ||
+        ConnectionStates.isBusy(connectionState);
+    return _requestConnection(stop ? null : selectedServerIdOrActive);
   }
 
-  Future<void> _toggleConnection() async {
-    if (ConnectionStates.isConnected(connectionState) ||
-        ConnectionStates.isBusy(connectionState)) {
-      // Connected: disconnect. Busy (connecting/reconnecting from
-      // any source): cancel via disconnect instead of piling a
-      // doomed second connect onto a busy state machine.
-      await _guarded(() async {
+  Future<void> _requestConnection(String? id, {bool pin = false}) {
+    final pending = _connectionWork;
+    if (pending != null && id == _target) return pending.future;
+    _target = id;
+    _pinTarget = pin;
+    if (pending != null) {
+      // Interrupt verification immediately. Wait for BOTH replies before
+      // starting another core, even if disconnect happens to return first.
+      if (_dialing) _interrupt ??= _stopSession();
+      return pending.future;
+    }
+    final work = _connectionWork = Completer<void>();
+    unawaited(_driveConnection(work));
+    notifyListeners();
+    return work.future;
+  }
+
+  Future<String?> _stopSession() => _guardedResult(() async {
         await client.call('connection.disconnect');
       });
-      return;
-    }
-    _connectCommand = true;
+
+  Future<void> _driveConnection(Completer<void> work) async {
+    var needsStop = ConnectionStates.isConnected(connectionState) ||
+        ConnectionStates.isBusy(connectionState);
     try {
-      await _guarded(() async {
-        // Manual only: connect to the user's selection (or the
-        // active server if the selection vanished). With neither,
-        // fail with guidance instead of inventing an AUTO target.
-        final target = selectedServerIdOrActive;
-        if (target.isEmpty) {
-          throw Exception('no server selected: pick a server first');
+      while (!_disposed && !quitInProgress) {
+        final id = _target;
+        if (id != null && _pinTarget) {
+          final ok = await selectServer(id);
+          if (id != _target) continue;
+          if (!ok || selectedServerId != id || _disposed || quitInProgress) {
+            return;
+          }
+          _pinTarget = false;
         }
-        await client.call('connection.connect', {'serverId': target});
-      });
+        if (needsStop) {
+          if (await _stopSession() != null) return;
+          needsStop = false;
+          continue;
+        }
+        if (id == null) return;
+        _dialing = true;
+        Object? reply;
+        await _guarded(() async {
+          if (id.isEmpty) {
+            throw Exception('no server selected: pick a server first');
+          }
+          try {
+            reply = await client.call('connection.connect', {'serverId': id});
+          } catch (e) {
+            // Mobile reports the interrupted verification as a cancelled RPC.
+            if (_interrupt == null || _isTransportError(e)) rethrow;
+          }
+        }, connecting: true);
+        _dialing = false;
+        final stop = _interrupt;
+        if (stop == null) return;
+        if (await stop != null) return;
+        _interrupt = null;
+        // Desktop handlers run concurrently. If Stop beat Connect into the
+        // daemon, a late successful start must also be torn down.
+        final result = reply;
+        needsStop =
+            result is Map && result['state'] == ConnectionStates.connected;
+      }
     } finally {
-      _connectCommand = false;
+      _dialing = false;
+      _interrupt = null;
+      _connectionWork = null;
+      work.complete();
+      _scheduleTests();
+      if (!_disposed && sudoEnabled && !_sudoBusy) {
+        unawaited(_refreshSudoStatus());
+      }
+      notifyListeners();
     }
   }
 
@@ -1602,66 +1674,34 @@ class AppStore extends ChangeNotifier {
   String get selectedServerIdOrActive =>
       selectedServerId.isNotEmpty ? selectedServerId : activeServerId;
 
-  /// Disconnect and connect again so saved routing changes take effect
-  /// (see [routingPendingReconnect]). The daemon's disconnect is
-  /// synchronous — it reaches the disconnected state before returning —
-  /// so the follow-up connect never races a busy state machine. The
-  /// flag debounces double presses while the state events catch up.
-  /// Connect to [id]: select it first, then — if a tunnel is already
-  /// up — drop and rebuild it against that server. A plain
-  /// [toggleConnection] here would only disconnect, which is exactly
-  /// what the server row's Connect/Reconnect button must not do.
-  Future<void> connectToServer(String id) async {
-    if (connectionActionPending ||
-        (ConnectionStates.isBusy(connectionState) &&
-            connectionState != ConnectionStates.reconnecting)) {
-      return;
-    }
-    _selectingForConnect = true;
-    try {
-      if (!await selectServer(id) || _disposed || selectedServerId != id) {
-        return;
-      }
-    } finally {
-      _selectingForConnect = false;
-      _scheduleTests();
-    }
-    if (ConnectionStates.hasSession(connectionState)) {
-      await reconnectToApply();
-    } else {
-      await toggleConnection();
-    }
-  }
+  Future<void> connectToServer(String id) => _requestConnection(id, pin: true);
 
   Future<void> reconnectToApply() async {
     if (connectionActionPending ||
         !ConnectionStates.hasSession(connectionState)) {
       return;
     }
-    final target = selectedServerIdOrActive;
-    _reconnectingToApply = true;
-    _connectCommand = true;
-    try {
-      await _guarded(() async {
-        if (target.isEmpty) {
-          throw Exception('no server selected: pick a server first');
-        }
-        await client.call('connection.disconnect');
-        await client.call('connection.connect', {'serverId': target});
-      });
-    } finally {
-      _connectCommand = false;
-      _reconnectingToApply = false;
-      _scheduleTests();
-      if (sudoEnabled && !_sudoBusy) unawaited(_refreshSudoStatus());
-    }
+    await _requestConnection(selectedServerIdOrActive);
   }
 
   /// Select a server; true only when the backend accepted the
   /// selection. Callers that go on to connect must check this —
   /// the old void/_guarded version swallowed select failures and
   /// connectToServer then connected the previously selected server.
-  Future<bool> selectServer(String id) async {
+  Future<bool> selectServer(String id) {
+    final previous = _selectionWrite;
+    final write = _selectionWrite = previous == null
+        ? _selectServer(id)
+        : previous.then((_) => _selectServer(id));
+    return write.whenComplete(() {
+      if (_selectionWrite == write) _selectionWrite = null;
+    });
+  }
+
+  Future<bool>? _selectionWrite;
+
+  Future<bool> _selectServer(String id) async {
+    if (_disposed || quitInProgress) return false;
     // AUTO is removed: 'auto'/'' never select anything here.
     if (id.isEmpty || id == 'auto') {
       lastError = 'Select a specific server — there is no AUTO mode.';
@@ -1670,6 +1710,7 @@ class AppStore extends ChangeNotifier {
     }
     final err = await _guardedResult(() async {
       final out = await client.call('servers.select', {'serverId': id});
+      _selectionRevision++;
       // The daemon echoes {serverId}; stay optimistic on unexpected
       // payloads, but never resurrect an auto flag from old daemons.
       if (out is Map) {
@@ -1690,6 +1731,7 @@ class AppStore extends ChangeNotifier {
 
   void _finishTests() {
     _testRun = null;
+    _sentTest = null;
     testingServers.clear();
     testingDownload = false;
     _scheduleTests();
@@ -1697,15 +1739,30 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> cancelTests() async {
-    final run = _testRun;
-    if (run == null) return;
-    final err = await _guardedResult(() async {
-      await client.call('servers.cancelTest', {});
-    });
-    if (err == null && run == _testRun) _finishTests();
+    if (_testRun == null) return;
+    final run = _sentTest;
+    final starting = _startingTest;
+    _finishTests();
+    if (run != null) await _cancelSent(run, starting);
   }
 
-  Future<void> _startTests(List<String>? ids, bool download) async {
+  Future<void> _cancelSent(String run, Future<void>? starting) async {
+    final sequence = _testSequence;
+    // Don't let Stop reach a concurrent daemon handler before Start.
+    // The next test can start as soon as that same Start is acknowledged.
+    if (starting != null) await starting;
+    if (_disposed || quitInProgress || !client.isConnected) return;
+    await _guardedResult(() async {
+      await client.call('servers.cancelTest', {'runId': run});
+    }, current: () => _testRun == null && sequence == _testSequence);
+  }
+
+  Future<void> testServices(
+          List<String> ids, List<Map<String, String>> checks) =>
+      _startTests(ids, false, checks: checks);
+
+  Future<void> _startTests(List<String>? ids, bool download,
+      {List<Map<String, String>>? checks}) async {
     if (download &&
         (insights.group('profiles')[network]?['blockDownload'] == true ||
             (insights.flag('wifiTests') &&
@@ -1722,22 +1779,49 @@ class AppStore extends ChangeNotifier {
         .where((id) => !info.contains(id))
         .toList();
     if (targets.isEmpty) return;
-    final run = DateTime.now().microsecondsSinceEpoch.toString();
+    // A queued replacement might be cancelled or rejected before it reaches
+    // the backend. Retire the actual in-flight request even in that case.
+    final sent = _sentTest;
+    _sentTest = null;
+    if (sent != null) unawaited(_cancelSent(sent, _startingTest));
+    final run = '${DateTime.now().microsecondsSinceEpoch}-${++_testSequence}';
     _testRun = run;
+    if (checks != null) {
+      _serviceRun = run;
+      _serviceStartError = null;
+      serviceResults.clear();
+    }
     testingDownload = download;
     testingServers
       ..clear()
       ..addAll(targets);
+    final previous = _startingTest;
+    final started = Completer<void>();
+    _startingTest = started.future;
     notifyListeners();
-    final err = await _guardedResult(() async {
-      await client.call('servers.test', {
-        'serverIds': targets,
-        'runId': run,
-        'mode': download ? 'download' : 'delay',
-        if (network == 'mobile') 'cellular': true,
-      });
-    });
-    if (err != null && run == _testRun) _finishTests();
+    try {
+      if (previous != null) await previous;
+      if (run != _testRun || _disposed || quitInProgress) return;
+      final err = await _guardedResult(() async {
+        _sentTest = run;
+        await client.call('servers.test', {
+          'serverIds': targets,
+          'runId': run,
+          'mode': checks != null
+              ? 'services'
+              : download
+                  ? 'download'
+                  : 'delay',
+          if (checks != null) 'checks': checks,
+          if (network == 'mobile') 'cellular': true,
+        });
+      }, current: () => run == _testRun);
+      if (err != null && run == _serviceRun) _serviceStartError = err;
+      if (err != null && run == _testRun) _finishTests();
+    } finally {
+      if (_startingTest == started.future) _startingTest = null;
+      started.complete();
+    }
   }
 
   // --- subscriptions ---
@@ -2086,15 +2170,30 @@ class AppStore extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettings next) {
     final base = settings;
-    return _enqueueSettingsWrite(() => _guarded(() async {
-          final merged = _rebaseOnto(base, next, settings);
-          final out = await client.call('settings.update', merged.toJson());
-          if (out is Map) {
-            settings = AppSettings.fromJson(Map<String, dynamic>.from(out));
-            notifyListeners();
-          }
-        }));
+    return _changeSettings(() => _rebaseOnto(base, next, settings));
   }
+
+  // Apply a single row to the last successful write. Two rapid removals
+  // must not recreate each other's entries from a stale copy of the map.
+  Future<void> setAppServer(String app, String? serverId) =>
+      _changeSettings(() {
+        final routes = {...settings.appRoutes};
+        if (serverId == null) {
+          routes.remove(app);
+        } else {
+          routes[app] = serverId;
+        }
+        return settings.copyWith(appRoutes: routes);
+      });
+
+  Future<void> _changeSettings(AppSettings Function() change) =>
+      _enqueueSettingsWrite(() => _guarded(() async {
+            final out = await client.call('settings.update', change().toJson());
+            if (out is Map) {
+              settings = AppSettings.fromJson(Map<String, dynamic>.from(out));
+              notifyListeners();
+            }
+          }));
 
   // --- split tunnel (per-app routing; backend-owned settings) ---
   List<RunningApp> runningApps = const [];

@@ -681,7 +681,8 @@ func (d *Daemon) connectLocked(ctx context.Context, serverID, reason string) err
 	if wanted != "" && wanted != "auto" {
 		for _, s := range d.serverList {
 			if s.ID == wanted {
-				manual = s
+				copy := *s
+				manual = &copy
 				break
 			}
 		}
@@ -757,8 +758,18 @@ func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st se
 		return nil, "", err
 	}
 	var excludes []string
+	d.mu.Lock()
+	appRoutes, err := configgen.ResolveApps(st, d.serverList, false)
+	d.mu.Unlock()
+	if err != nil {
+		return nil, "", err
+	}
 	if st.TunEnabled {
-		excludes = tunExcludes(ctx, []*servers.Server{target})
+		targets := []*servers.Server{target}
+		for _, r := range appRoutes {
+			targets = append(targets, r.Server)
+		}
+		excludes = tunExcludes(ctx, targets)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -776,6 +787,7 @@ func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st se
 		}
 	}
 	opts := configgen.Options{
+		AppRoutes:    appRoutes,
 		Network:      st.Advanced,
 		LogLevel:     st.CoreLogLevel(),
 		MixedPort:    st.MixedPort,
@@ -792,8 +804,7 @@ func (d *Daemon) renderConfig(ctx context.Context, target *servers.Server, st se
 		DNSMode:      st.DNSMode,
 		RuleSetDir:   ruleSetDir,
 	}
-	// Exactly one outbound: the manually chosen server. No urltest or
-	// selector group exists for the core to re-pick behind our back.
+	// The default and all app overrides are explicit user choices.
 	cfg, err := configgen.Generate(target, opts)
 	return cfg, secret, err
 }
@@ -1699,6 +1710,7 @@ func (d *Daemon) helperCommand(args []string) (bin string, full []string, stdin 
 
 // monSet is one generation of monitor loops.
 type monSet struct {
+	clash     *stats.Client
 	settings  settings.Settings
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -1722,7 +1734,7 @@ func (d *Daemon) monActive(m *monSet) bool {
 func (d *Daemon) startMonitors(st settings.Settings) {
 	d.monMu.Lock()
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &monSet{settings: st, ctx: ctx, cancel: cancel, core: d.coreMgr, tracker: d.tracker, connectAt: d.connectAt}
+	m := &monSet{clash: d.clash, settings: st, ctx: ctx, cancel: cancel, core: d.coreMgr, tracker: d.tracker, connectAt: d.connectAt}
 	d.mons = m
 	d.monMu.Unlock()
 	select {
@@ -2186,7 +2198,8 @@ func (d *Daemon) reconnectWith(ctx context.Context, serverID string, st settings
 	if wanted != "" && wanted != "auto" {
 		for _, s := range d.serverList {
 			if s.ID == wanted {
-				target = s
+				copy := *s
+				target = &copy
 				break
 			}
 		}
@@ -2445,6 +2458,19 @@ func (d *Daemon) registerHandlers() {
 	d.ipc.Handle(ipc.MethodPing, d.hPing)
 	d.ipc.Handle(ipc.MethodGetState, d.hGetState)
 	d.ipc.Handle(ipc.MethodGetSettings, d.hGetSettings)
+	d.ipc.Handle("apps.hosts", func(p json.RawMessage) (any, error) {
+		var req struct{ App string }
+		if err := json.Unmarshal(p, &req); err != nil {
+			return nil, err
+		}
+		d.monMu.Lock()
+		m := d.mons
+		d.monMu.Unlock()
+		if m == nil || m.clash == nil || !m.settings.TunEnabled {
+			return nil, fmt.Errorf("connect with TUN first")
+		}
+		return m.clash.AppHosts(m.ctx, req.App, false)
+	})
 	d.ipc.Handle(ipc.MethodUpdateSettings, d.hUpdateSettings)
 	d.ipc.Handle("keyring.enable", func(p json.RawMessage) (any, error) {
 		if err := d.store.Unlock(true); err != nil {
@@ -2459,7 +2485,7 @@ func (d *Daemon) registerHandlers() {
 	d.ipc.Handle(ipc.MethodListServers, d.hListServers)
 	d.ipc.Handle(ipc.MethodSelectServer, d.hSelectServer)
 	d.ipc.Handle(ipc.MethodTestServer, d.hTestServer)
-	d.ipc.Handle("servers.cancelTest", func(json.RawMessage) (any, error) { d.cancelTests(); return struct{}{}, nil })
+	d.ipc.Handle("servers.cancelTest", d.hCancelTest)
 	d.ipc.Handle(ipc.MethodAddServer, d.hAddServer)
 	d.ipc.Handle(ipc.MethodImportServers, d.hImportServers)
 	d.ipc.Handle(ipc.MethodUpdateServer, d.hUpdateServer)
@@ -2578,6 +2604,7 @@ func (d *Daemon) hUpdateSettings(p json.RawMessage) (any, error) {
 	d.mu.Unlock()
 	s.DomainRules = append([]string(nil), s.DomainRules...)
 	s.SplitApps = append([]string(nil), s.SplitApps...)
+	s.AppRoutes = append([]settings.AppRoute(nil), s.AppRoutes...)
 	if err := json.Unmarshal(p, &s); err != nil {
 		return nil, fmt.Errorf("bad settings: %w", err)
 	}
@@ -2586,6 +2613,12 @@ func (d *Daemon) hUpdateSettings(p json.RawMessage) (any, error) {
 	// split apps stopped working.
 	if err := s.Conflict(); err != nil {
 		return nil, err
+	}
+	d.mu.Lock()
+	routeErr := configgen.CheckAppUpdate(d.settings, s, d.serverList, false)
+	d.mu.Unlock()
+	if routeErr != nil {
+		return nil, routeErr
 	}
 	// Reject an out-of-range MTU instead of silently normalizing it.
 	if err := s.ValidateMTU(); err != nil {
@@ -2788,6 +2821,21 @@ func (d *Daemon) cancelTests() {
 	d.mu.Lock()
 	d.tests.Cancel()
 	d.mu.Unlock()
+}
+
+func (d *Daemon) hCancelTest(p json.RawMessage) (any, error) {
+	var req struct {
+		RunID string `json:"runId"`
+	}
+	if len(p) != 0 {
+		if err := json.Unmarshal(p, &req); err != nil {
+			return nil, err
+		}
+	}
+	d.mu.Lock()
+	d.tests.CancelRun(req.RunID)
+	d.mu.Unlock()
+	return struct{}{}, nil
 }
 
 func (d *Daemon) hTestServer(p json.RawMessage) (any, error) {

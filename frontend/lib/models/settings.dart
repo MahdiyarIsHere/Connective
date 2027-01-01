@@ -72,6 +72,8 @@ class AppSettings {
   final String splitMode;
   final List<String> splitApps;
   final List<String> domainRules;
+  final bool perAppServers;
+  final Map<String, String> appRoutes;
 
   const AppSettings({
     this.advanced = const {},
@@ -100,6 +102,8 @@ class AppSettings {
     this.splitMode = 'off',
     this.splitApps = const [],
     this.domainRules = const [],
+    this.perAppServers = false,
+    this.appRoutes = const {},
   });
 
   AppSettings copyWith({
@@ -128,6 +132,8 @@ class AppSettings {
     String? splitMode,
     List<String>? splitApps,
     List<String>? domainRules,
+    bool? perAppServers,
+    Map<String, String>? appRoutes,
   }) =>
       AppSettings(
         advanced: advanced ?? this.advanced,
@@ -155,6 +161,8 @@ class AppSettings {
         splitMode: splitMode ?? this.splitMode,
         splitApps: splitApps ?? this.splitApps,
         domainRules: domainRules ?? this.domainRules,
+        perAppServers: perAppServers ?? this.perAppServers,
+        appRoutes: appRoutes ?? this.appRoutes,
       );
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -187,6 +195,12 @@ class AppSettings {
         autoSyncSubs: j['autoSyncSubs'] as bool? ?? true,
         splitMode: j['splitMode'] as String? ?? 'off',
         domainRules: List<String>.from(j['domainRules'] as List? ?? []),
+        perAppServers: j['perAppServers'] == true,
+        appRoutes: Map.unmodifiable({
+          for (final row in (j['appRoutes'] as List? ?? []).whereType<Map>())
+            if (row['app'] is String && row['serverId'] is String)
+              row['app'] as String: row['serverId'] as String,
+        }),
         splitApps: [
           for (final e in (j['splitApps'] as List? ?? [])) e.toString()
         ],
@@ -218,5 +232,9 @@ class AppSettings {
         'splitMode': splitMode,
         'splitApps': splitApps,
         'domainRules': domainRules,
+        'perAppServers': perAppServers,
+        'appRoutes': [
+          for (final e in appRoutes.entries) {'app': e.key, 'serverId': e.value}
+        ],
       };
 }

@@ -26,6 +26,8 @@ import 'stitch/widgets/tab_lift.dart';
 import 'services/android_bridge.dart';
 import 'services/android_update_service.dart';
 import 'services/backend_launcher.dart';
+import 'services/first_run.dart';
+import 'widgets/setup.dart';
 import 'services/debug_log_store.dart';
 import 'services/notifier.dart';
 import 'state/app_store.dart';
@@ -46,12 +48,13 @@ Future<void> main() async {
     await _bootAndroid();
     return;
   }
+  final fresh = await FirstRun.check();
   final store = AppStore();
   await Notifier.init();
   await _initDesktop(store);
   await _bootBackend(store);
   await store.startInsights();
-  runApp(ConnectiveApp(store: store, launcher: _launcher));
+  runApp(ConnectiveApp(store: store, launcher: _launcher, welcome: fresh));
   unawaited(store.connectOnLaunch());
 }
 
@@ -61,6 +64,7 @@ Future<void> main() async {
 Future<void> _bootAndroid() async {
   final store = AppStore();
   final bridge = AndroidBridge();
+  final fresh = await FirstRun.check(bridge: bridge);
   final debug = DebugLogStore(bridge: bridge, store: store);
   FlutterError.onError = (details) {
     debug.error('Flutter',
@@ -86,7 +90,8 @@ Future<void> _bootAndroid() async {
     store.lastError = 'Could not reach the VPN service. Restart the app. ($e)';
   }
   await store.startInsights();
-  runApp(ConnectiveAndroidApp(store: store, bridge: bridge, debug: debug));
+  runApp(ConnectiveAndroidApp(
+      store: store, bridge: bridge, debug: debug, welcome: fresh));
 }
 
 Future<void> _bootBackend(AppStore store) async {
@@ -195,7 +200,9 @@ class ConnectiveApp extends StatefulWidget {
   final AppStore store;
   final BackendLauncher? launcher;
 
-  const ConnectiveApp({super.key, required this.store, this.launcher});
+  final bool welcome;
+  const ConnectiveApp(
+      {super.key, required this.store, this.launcher, this.welcome = false});
 
   @override
   State<ConnectiveApp> createState() => _ConnectiveAppState();
@@ -701,45 +708,48 @@ class _ConnectiveAppState extends State<ConnectiveApp>
                 builder: (context, child) =>
                     AppPreferences(widget.store, child!),
                 debugShowCheckedModeBanner: false,
-                home: Focus(
-                  autofocus: true,
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.keyK,
-                              control: true):
-                          () => showCommands(
-                              _navigatorKey.currentState!.overlay!.context,
-                              widget.store,
-                              selectPage,
-                              _toggleCompact),
-                      const SingleActivator(LogicalKeyboardKey.keyM,
-                          control: true): _toggleCompact,
-                      const SingleActivator(LogicalKeyboardKey.keyD,
-                          control: true): widget.store.toggleConnection,
-                      const SingleActivator(LogicalKeyboardKey.keyQ,
-                          control: true): _quit,
-                    },
-                    child: Stack(
-                      children: [
-                        Scaffold(
-                          body: _compact
-                              ? CompactPanel(widget.store, _toggleCompact)
-                              : ValueListenableBuilder<int>(
-                                  valueListenable: _index,
-                                  builder: (context, index, child) =>
-                                      DesktopFrame(
-                                          currentIndex: index,
-                                          state: _stitchState,
-                                          onNavigate: selectPage,
-                                          child: TabLift(
-                                              index: index, pages: pages)),
-                                ),
+                home: SetupGate(
+                    store: widget.store,
+                    welcome: widget.welcome,
+                    child: Focus(
+                      autofocus: true,
+                      child: CallbackShortcuts(
+                        bindings: {
+                          const SingleActivator(LogicalKeyboardKey.keyK,
+                                  control: true):
+                              () => showCommands(
+                                  _navigatorKey.currentState!.overlay!.context,
+                                  widget.store,
+                                  selectPage,
+                                  _toggleCompact),
+                          const SingleActivator(LogicalKeyboardKey.keyM,
+                              control: true): _toggleCompact,
+                          const SingleActivator(LogicalKeyboardKey.keyD,
+                              control: true): widget.store.toggleConnection,
+                          const SingleActivator(LogicalKeyboardKey.keyQ,
+                              control: true): _quit,
+                        },
+                        child: Stack(
+                          children: [
+                            Scaffold(
+                              body: _compact
+                                  ? CompactPanel(widget.store, _toggleCompact)
+                                  : ValueListenableBuilder<int>(
+                                      valueListenable: _index,
+                                      builder: (context, index, child) =>
+                                          DesktopFrame(
+                                              currentIndex: index,
+                                              state: _stitchState,
+                                              onNavigate: selectPage,
+                                              child: TabLift(
+                                                  index: index, pages: pages)),
+                                    ),
+                            ),
+                            if (_closing) const _ClosingOverlay(),
+                          ],
                         ),
-                        if (_closing) const _ClosingOverlay(),
-                      ],
-                    ),
-                  ),
-                ),
+                      ),
+                    )),
               ));
     }
   }
@@ -790,11 +800,13 @@ class ConnectiveAndroidApp extends StatefulWidget {
   final AppStore store;
   final AndroidBridge bridge;
   final DebugLogStore debug;
+  final bool welcome;
 
   const ConnectiveAndroidApp(
       {super.key,
       required this.store,
       required this.bridge,
+      this.welcome = false,
       required this.debug});
 
   @override
@@ -966,11 +978,14 @@ class _ConnectiveAndroidAppState extends State<ConnectiveAndroidApp>
                   case '/':
                   default:
                     return MaterialPageRoute(
-                      builder: (_) => DashboardScreen(
-                        store: widget.store,
-                        bridge: widget.bridge,
-                        updateService: _updates,
-                      ),
+                      builder: (_) => SetupGate(
+                          store: widget.store,
+                          welcome: widget.welcome,
+                          child: DashboardScreen(
+                            store: widget.store,
+                            bridge: widget.bridge,
+                            updateService: _updates,
+                          )),
                       settings: settings,
                     );
                 }
